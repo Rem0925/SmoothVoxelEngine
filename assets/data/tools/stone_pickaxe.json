@@ -3,6 +3,6 @@
   "tier": "stone",
   "name": "Pico de Piedra",
   "durability": 200,
-  "mining_speed": 1.5,
+  "mining_speed": 4.0,
   "texture": "item/stone_pickaxe"
 }

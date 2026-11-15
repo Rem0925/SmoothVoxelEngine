@@ -8,7 +8,7 @@
   "tool": {
     "ideal": "pickaxe",
     "required_tool": "pickaxe",
-    "required_tier": 3
+    "required_tier": 2
   },
   "drop": {
     "id": 20,

@@ -3,6 +3,6 @@
   "tier": "gold",
   "name": "Hacha de Oro",
   "durability": 50,
-  "mining_speed": 5.25,
+  "mining_speed": 12.0,
   "texture": "item/golden_axe"
 }

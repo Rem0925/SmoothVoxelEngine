@@ -2,12 +2,12 @@
   "id": 29,
   "name": "Horno",
   "shape": "furnace",
-  "hardness": 2.0,
+  "hardness": 3.5,
   "transparent": false,
   "is_waving": false,
   "tool": {
     "ideal": "pickaxe",
-    "required_tool": "none",
+    "required_tool": "pickaxe",
     "required_tier": 0
   },
   "drop": {

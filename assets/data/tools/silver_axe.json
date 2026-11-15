@@ -3,6 +3,6 @@
   "tier": "silver",
   "name": "Hacha de Plata",
   "durability": 250,
-  "mining_speed": 3.75,
+  "mining_speed": 7.0,
   "texture": "item/netherite_axe"
 }

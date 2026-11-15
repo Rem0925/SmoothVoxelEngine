@@ -2,7 +2,7 @@
   "id": 26,
   "name": "Valla de Madera",
   "shape": "fence",
-  "hardness": 1.0,
+  "hardness": 2.0,
   "transparent": false,
   "is_waving": false,
   "tool": {

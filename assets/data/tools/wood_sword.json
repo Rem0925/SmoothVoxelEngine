@@ -3,6 +3,6 @@
   "tier": "wood",
   "name": "Espada de Madera",
   "durability": 90,
-  "mining_speed": 1.0,
+  "mining_speed": 1.5,
   "texture": "item/wooden_sword"
 }

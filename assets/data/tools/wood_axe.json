@@ -3,6 +3,6 @@
   "tier": "wood",
   "name": "Hacha de Madera",
   "durability": 100,
-  "mining_speed": 1.5,
+  "mining_speed": 2.0,
   "texture": "item/wooden_axe"
 }

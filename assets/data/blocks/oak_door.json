@@ -2,7 +2,7 @@
   "id": 27,
   "name": "Puerta de Madera",
   "shape": "door",
-  "hardness": 1.5,
+  "hardness": 3.0,
   "transparent": true,
   "is_waving": false,
   "light_filter": 1,

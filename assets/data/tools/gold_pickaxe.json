@@ -3,6 +3,6 @@
   "tier": "gold",
   "name": "Pico de Oro",
   "durability": 50,
-  "mining_speed": 3.5,
+  "mining_speed": 12.0,
   "texture": "item/golden_pickaxe"
 }

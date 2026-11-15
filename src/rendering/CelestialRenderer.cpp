@@ -9,7 +9,7 @@
 void DrawCelestialScene(Camera3D camera, float day_time, float light_intensity,
                         Texture2D tex_sun, Texture2D tex_moon, Texture2D tex_clouds,
                         Texture2D sky_side, Texture2D sky_top, Texture2D sky_bottom,
-                        Shader skyboxShader, int skyboxSunDirLoc, int skyboxViewRotLoc,
+                        Shader skyboxShader, int skyboxSunDirLoc, int skyboxViewRotLoc, int skyboxCamPosLoc,
                         Material mat_solid, int solidSunDirLoc,
                         Material mat_plants, int plantsSunDirLoc,
                         Material mat_water, int waterSunDirLoc)
@@ -18,6 +18,7 @@ void DrawCelestialScene(Camera3D camera, float day_time, float light_intensity,
     Vector3 sun_dir_vec = Vector3Normalize(Vector3Subtract(sun_center, camera.position));
 
     SetShaderValue(skyboxShader, skyboxSunDirLoc, &sun_dir_vec, SHADER_UNIFORM_VEC3);
+    SetShaderValue(skyboxShader, skyboxCamPosLoc, &camera.position, SHADER_UNIFORM_VEC3);
 
     Vector3 cam_forward = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
     Vector3 cam_right = Vector3Normalize(Vector3CrossProduct(cam_forward, camera.up));

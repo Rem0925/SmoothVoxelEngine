@@ -1794,8 +1794,11 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
 
     // Determine whether water at (x, y, z) is part of a flat hydrostatic pool/lake at ANY layer Y
     auto is_contained_pool_cell = [&](int x, int y, int z, uint8_t L) -> bool {
-        if (L == 0) return false;
+        if (L < 7) return false;
+        uint8_t w_up = get_raw_water(x, y + 1, z);
+        if (w_up > 0 && w_up < 8) return false; // Waterfall landing cell, not a hydrostatic pool
         if (L >= 8) return true;
+        if (w_up > 0) return false;
         if (get_raw_water(x, y - 1, z) > 0) return false;
         if (!is_solid_voxel(get_voxel(x, y - 1, z))) return false;
         const int dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
@@ -1805,25 +1808,37 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
             int nx = x + dirs[d][0];
             int nz = z + dirs[d][1];
             uint8_t nw = get_raw_water(nx, y, nz);
-            if (nw == 8) full_nb++;
-            if (nw > 0 && get_raw_water(nx, y - 1, nz) == 0) {
+            uint8_t nw_up = get_raw_water(nx, y + 1, nz);
+            if (nw == 8 && (nw_up == 0 || nw_up == 8)) full_nb++;
+            if (nw >= 7 && get_raw_water(nx, y - 1, nz) == 0) {
                 contained_sides++;
             } else if (is_solid_voxel(get_voxel(nx, y, nz))) {
                 contained_sides++;
             }
         }
-        return (full_nb >= 1 && contained_sides >= 3) || (contained_sides == 4 && L >= 6);
+        return (full_nb >= 1 && contained_sides == 4);
+    };
+
+    // Detect a 1-block cascade step cell (not a multi-block vertical waterfall shaft from a ceiling hole)
+    auto is_one_block_step_cell = [&](int x, int y, int z) -> bool {
+        uint8_t L = get_raw_water(x, y, z);
+        uint8_t w_up = get_raw_water(x, y + 1, z);
+        if (L == 0 || w_up == 0) return false;
+        if (is_contained_pool_cell(x, y, z, L)) return false;
+        if (get_raw_water(x, y + 2, z) > 0) return false; // Vertical waterfall shaft from ceiling
+        if (get_raw_water(x, y - 1, z) > 0) return false; // Continues falling below
+        return true;
     };
 
     // Hydrostatic surface height at ANY height Y (0..127): strictly flat for pools/lakes, smooth gradient for streams/puddles
     auto get_cell_surface_y = [&](int x, int y, int z) -> float {
         uint8_t L = get_raw_water(x, y, z);
         if (L == 0) return -1000.0f;
-        if (get_raw_water(x, y + 1, z) > 0) {
-            return (float)y + 0.5f;
-        }
         if (is_contained_pool_cell(x, y, z, L)) {
-            return (float)y - 0.06f;
+            return (get_raw_water(x, y + 1, z) > 0) ? ((float)y + 0.5f) : ((float)y - 0.06f);
+        }
+        if (is_one_block_step_cell(x, y, z)) {
+            return (float)y + 0.5f;
         }
         float y_floor = get_terrain_floor_y(x, y, z);
         float h_hydro = (float)y - 0.44f + ((float)L / 8.0f) * 0.38f;
@@ -1863,14 +1878,18 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
 
                 if (w_up > 0) {
                     if (w_same > 0) {
-                        // Full waterfall column at (nx, iy, nz)
-                        sum_h += ((float)iy + 0.5f) * 1.5f;
-                        sum_w += 1.5f;
-                        if (!is_contained_pool_cell(nx, iy, nz, w_same) || !is_contained_pool_cell(nx, iy + 1, nz, w_up)) {
+                        if (is_contained_pool_cell(nx, iy, nz, w_same)) {
+                            has_pool = true;
+                            max_pool_h = std::max(max_pool_h, get_cell_surface_y(nx, iy, nz));
+                        } else if (is_one_block_step_cell(nx, iy, nz)) {
                             has_upper_stream_feeding = true;
+                        } else {
+                            // Vertical waterfall shaft landing on floor: contribute floor stream height without pulling corners into a tent spike
+                            sum_h += get_cell_surface_y(nx, iy, nz);
+                            sum_w += 1.0f;
                         }
-                    } else {
-                        // Neighbor cell (nx, iy + 1, nz) is an upstream step pouring down into our layer iy!
+                    } else if (is_solid_voxel(v_same) || is_smooth_terrain_solid(v_same)) {
+                        // Neighbor cell (nx, iy + 1, nz) sits on solid step and pours down 1 block into our layer iy
                         has_upper_stream_feeding = true;
                     }
                 } else if (w_same > 0) {
@@ -2136,40 +2155,63 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                 // 2. Side Walls (for waterfalls and open-air edges; NEVER inside horizontal lake/pool terrain banks!)
                 auto is_face_fully_buried_in_rock = [&](int dx, int dz) -> bool {
                     Config::VoxelData nv = get_voxel(ix + dx, iy, iz + dz);
-                    return is_solid_voxel(nv) || is_smooth_terrain_solid(nv);
+                    if (!is_waterfall) {
+                        return is_solid_voxel(nv) || is_smooth_terrain_solid(nv);
+                    }
+                    if (is_solid_voxel(nv) && nv.density >= 200) return true;
+                    int px = (dz != 0) ? 1 : 0;
+                    int pz = (dx != 0) ? 1 : 0;
+                    bool n_mid = is_smooth_terrain_solid(nv);
+                    bool n_neg = is_smooth_terrain_solid(get_voxel(ix + dx - px, iy, iz + dz - pz));
+                    bool n_pos = is_smooth_terrain_solid(get_voxel(ix + dx + px, iy, iz + dz + pz));
+                    bool n_low = is_smooth_terrain_solid(get_voxel(ix + dx, iy - 1, iz + dz));
+                    return n_mid && n_neg && n_pos && n_low;
                 };
 
+                const int node_ix[4] = {ix, ix, ix + 1, ix + 1};
+                const int node_iz[4] = {iz, iz + 1, iz + 1, iz};
                 const float cx_arr[4] = {x_nw, x_sw, x_se, x_ne};
                 const float cz_arr[4] = {z_nw, z_sw, z_se, z_ne};
-                const float cbx_arr[4] = {bx_nw, bx_sw, bx_se, bx_ne};
-                const float cbz_arr[4] = {bz_nw, bz_sw, bz_se, bz_ne};
                 const float ch_arr[4] = {h_nw, h_sw, h_se, h_ne};
                 const float cb_arr[4] = {b_nw, b_sw, b_se, b_ne};
+                bool is_shaft_waterfall = has_w_above && !is_submerged_pool && !is_one_block_step_cell(ix, iy, iz);
 
                 auto emit_side_wall = [&](int dx, int dz, int k0, int k1) {
                     int nx = ix + dx;
                     int nz = iz + dz;
                     uint8_t nb_w = get_raw_water(nx, iy, nz);
-                    float ta = ch_arr[k0], ba = cb_arr[k0];
-                    float tb = ch_arr[k1], bb = cb_arr[k1];
+                    float ta = is_shaft_waterfall ? ((float)iy + 0.5f) : ch_arr[k0];
+                    float tb = is_shaft_waterfall ? ((float)iy + 0.5f) : ch_arr[k1];
+                    float ba = cb_arr[k0];
+                    float bb = cb_arr[k1];
                     if (nb_w > 0) {
-                        bool nb_is_pool = is_contained_pool_cell(nx, iy, nz, nb_w);
-                        bool nb_air_above = (get_raw_water(nx, iy + 1, nz) == 0 && !is_solid_voxel(get_voxel(nx, iy + 1, nz)));
-                        if (!has_w_above || is_submerged_pool || !nb_is_pool || !nb_air_above) return;
-                        float pool_surf = get_cell_surface_y(nx, iy, nz);
-                        ba = std::max(ba, pool_surf);
-                        bb = std::max(bb, pool_surf);
-                    } else if (!is_pool && get_raw_water(nx, iy - 1, nz) > 0 && !has_w_above) {
-                        // Stream ramp connects directly to (nx, iy - 1, nz) at the shared edge
-                        return;
+                        if (!has_w_above || is_submerged_pool || get_raw_water(nx, iy + 1, nz) > 0 || is_solid_voxel(get_voxel(nx, iy + 1, nz))) return;
+                        float dummy_shore0 = 0.0f, dummy_shore1 = 0.0f;
+                        float nb_ta = is_contained_pool_cell(nx, iy, nz, nb_w)
+                            ? get_cell_surface_y(nx, iy, nz)
+                            : compute_node_height(node_ix[k0], iy, node_iz[k0], dummy_shore0);
+                        float nb_tb = is_contained_pool_cell(nx, iy, nz, nb_w)
+                            ? get_cell_surface_y(nx, iy, nz)
+                            : compute_node_height(node_ix[k1], iy, node_iz[k1], dummy_shore1);
+                        ba = std::max(ba, nb_ta);
+                        bb = std::max(bb, nb_tb);
+                    } else if (!is_pool && get_raw_water(nx, iy - 1, nz) > 0) {
+                        // Clamp bottom to shared edge with lower stream; naturally skips flat 1-block ramps while emitting multi-step vertical walls
+                        ba = std::max(ba, (float)iy - 0.5f);
+                        bb = std::max(bb, (float)iy - 0.5f);
                     }
                     if (is_face_fully_buried_in_rock(dx, dz)) return;
 
                     if (ta - ba < 0.015f && tb - bb < 0.015f) return;
 
+                    float bot_xa = cx_arr[k0], bot_za = cz_arr[k0];
+                    float bot_xb = cx_arr[k1], bot_zb = cz_arr[k1];
+                    adjust_corner_xz(node_ix[k0], node_iz[k0], ba, bot_xa, bot_za);
+                    adjust_corner_xz(node_ix[k1], node_iz[k1], bb, bot_xb, bot_zb);
+
                     Color side_col = make_water_color({0.0f, -1.0f}, true, is_waterfall ? 0.45f : 0.20f);
-                    Vector3 va_bot = {cbx_arr[k0], ba, cbz_arr[k0]};
-                    Vector3 vb_bot = {cbx_arr[k1], bb, cbz_arr[k1]};
+                    Vector3 va_bot = {bot_xa, ba, bot_za};
+                    Vector3 vb_bot = {bot_xb, bb, bot_zb};
                     Vector3 vb_top = {cx_arr[k1], tb, cz_arr[k1]};
                     Vector3 va_top = {cx_arr[k0], ta, cz_arr[k0]};
 

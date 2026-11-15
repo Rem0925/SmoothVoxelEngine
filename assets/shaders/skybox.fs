@@ -3,11 +3,12 @@ in vec3 fragPosition;
 in vec2 fragTexCoord;
 out vec4 finalColor;
 uniform vec3 sunDir;
+uniform vec3 cameraPos;
 uniform sampler2D texture0;
 
 void main() {
     vec4 texColor = texture(texture0, fragTexCoord);
-    vec3 viewDir = normalize(fragPosition);
+    vec3 viewDir = normalize(fragPosition - cameraPos);
     vec3 sun = normalize(sunDir);
     
     float sunHeight = sun.y;

@@ -3,6 +3,6 @@
   "tier": "diamond",
   "name": "Martillo de Diamante",
   "durability": 2250,
-  "mining_speed": 3.0,
+  "mining_speed": 8.0,
   "texture": "item/diamond_hoe"
 }

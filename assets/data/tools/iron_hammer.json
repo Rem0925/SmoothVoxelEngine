@@ -3,6 +3,6 @@
   "tier": "iron",
   "name": "Martillo de Hierro",
   "durability": 450,
-  "mining_speed": 2.0,
+  "mining_speed": 6.0,
   "texture": "item/iron_hoe"
 }

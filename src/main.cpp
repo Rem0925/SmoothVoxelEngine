@@ -72,6 +72,7 @@ int main() {
     
     int skyboxSunDirLoc = GetShaderLocation(skyboxShader, "sunDir");
     int skyboxViewRotLoc = GetShaderLocation(skyboxShader, "viewRotation");
+    int skyboxCamPosLoc = GetShaderLocation(skyboxShader, "cameraPos");
     int terrainSolidSunDirLoc = GetShaderLocation(terrainSolidShader, "sunDir");
     int terrainPlantsSunDirLoc = GetShaderLocation(terrainPlantsShader, "sunDir");
     int waterSunDirLoc = GetShaderLocation(waterShader, "sunDir");
@@ -191,6 +192,8 @@ int main() {
         float autosave_timer = 0.0f;
         float tick_accumulator = 0.0f;
         float mining_hit_timer = 0.0f;
+        int mining_cooldown = 0;
+        bool head_in_water = false;
 
         // Supervivencia (estilo Minecraft Beta pre-adventure)
         int health = 20;
@@ -414,6 +417,7 @@ int main() {
                     }
                 }
 
+                gs.head_in_water = false;
                 if (!gs.spectator_mode) {
                     float dx = camera.position.x - old_pos.x;
                     float dz = camera.position.z - old_pos.z;
@@ -426,6 +430,7 @@ int main() {
 
                     bool feet_in_water = false, body_in_water = false, head_in_water = false;
                     world.query_water_state(camera.position, feet_bottom, feet_in_water, body_in_water, head_in_water);
+                    gs.head_in_water = head_in_water;
 
                     uint8_t block_below = world.get_block(cam_x, (int)std::floor(feet_bottom - 0.1f + 0.5f), cam_z);
                     if (block_below == Config::AIR) {
@@ -533,8 +538,8 @@ int main() {
             if (ray_hit_valid) {
                 // === SLOT 0: HERRAMIENTAS ===
                 if (ui.selected_slot == 0) {
-                    // Iniciar minado al presionar click
-                    if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
+                    // Iniciar o continuar minado al presionar o mantener click (con cooldown estilo Minecraft)
+                    if (IsMouseButtonDown(MOUSE_LEFT_BUTTON) && !gs.is_mining && (IsMouseButtonPressed(MOUSE_LEFT_BUTTON) || gs.mining_cooldown <= 0)) {
                         uint8_t target_block = world.get_block(target_solid.x, target_solid.y, target_solid.z);
                         if (target_block != AIR && target_block != WATER) {
                             gs.mining_progress = 0.0f;
@@ -564,6 +569,7 @@ int main() {
                     if (IsMouseButtonReleased(MOUSE_LEFT_BUTTON)) {
                         gs.mining_progress = 0.0f;
                         gs.is_mining = false;
+                        gs.mining_cooldown = 0;
                     }
                 }
                 // === SLOTS 1-9: COLOCAR BLOQUES O INTERACTUAR ===
@@ -667,6 +673,13 @@ int main() {
                     AudioManager::get().play(SoundType::PLAYER_EAT);
                 }
             }
+            if (!ray_hit_valid || ui.selected_slot != 0 || IsMouseButtonReleased(MOUSE_LEFT_BUTTON)) {
+                gs.mining_progress = 0.0f;
+                gs.is_mining = false;
+                if (IsMouseButtonReleased(MOUSE_LEFT_BUTTON) || ui.selected_slot != 0) {
+                    gs.mining_cooldown = 0;
+                }
+            }
         }
         
         if (!chat.is_open && !ui.is_open && !menu.is_paused()) {
@@ -703,6 +716,7 @@ int main() {
 
         while (gs.tick_accumulator >= TICK_TIME && !menu.is_paused()) {
             gs.tick_accumulator -= TICK_TIME;
+            if (gs.mining_cooldown > 0) gs.mining_cooldown--;
 
             // 1. Progresión del ciclo día/noche en ticks (24000 ticks = 20 minutos de día completo)
             gs.day_time += (PI / 12000.0f);
@@ -715,7 +729,7 @@ int main() {
             // 3. Procesamiento de hornos en tiempo real
             ui.tick_furnaces();
 
-            // 4. Daño de minado exacto por tick
+            // 4. Daño de minado exacto por tick (fórmula y multiplicadores de Minecraft)
             if (gs.is_mining && IsMouseButtonDown(MOUSE_LEFT_BUTTON) && ui.selected_slot == 0) {
                 uint8_t target_block = world.get_block((int)gs.mining_block.x, (int)gs.mining_block.y, (int)gs.mining_block.z);
                 if (target_block != AIR && target_block != WATER) {
@@ -730,32 +744,41 @@ int main() {
                     bool can_break = (bt.require_tier != 255);
                     bool can_harvest = true;
                     if (can_break && bt.require_tool != 255) {
-                        if (!tool || (int)tool->type != (int)bt.require_tool || (int)tool->tier < (int)bt.require_tier) {
+                        if (!tool || (int)tool->type != (int)bt.require_tool) {
                             can_harvest = false;
+                        } else {
+                            // En Minecraft las herramientas de oro cosechan al nivel de madera (tier 0)
+                            int eff_tier = (tool->tier == TIER_GOLD) ? 0 : (int)tool->tier;
+                            if (eff_tier < (int)bt.require_tier) {
+                                can_harvest = false;
+                            }
                         }
                     }
 
                     if (can_break) {
                         float tool_speed = 1.0f;
                         if (tool) {
-                            tool_speed = tool->type == TOOL_PICKAXE ? 2.0f :
-                                         tool->type == TOOL_SHOVEL ? 2.0f :
-                                         tool->type == TOOL_AXE ? 2.0f :
-                                         tool->type == TOOL_SWORD ? 1.5f :
-                                         tool->type == TOOL_HAMMER ? 1.2f : 1.0f;
-                            
-                            float tier_mult = tool->tier == TIER_WOOD ? 1.0f :
-                                              tool->tier == TIER_STONE ? 2.0f :
-                                              tool->tier == TIER_IRON ? 3.0f :
-                                              tool->tier == TIER_SILVER ? 4.0f :
-                                              tool->tier == TIER_GOLD ? 6.0f :
-                                              tool->tier == TIER_DIAMOND ? 5.0f : 1.0f;
-                            tool_speed *= tier_mult;
+                            float tier_speed = (tool->tier == TIER_WOOD)    ? 2.0f :
+                                               (tool->tier == TIER_STONE)   ? 4.0f :
+                                               (tool->tier == TIER_IRON)    ? 6.0f :
+                                               (tool->tier == TIER_SILVER)  ? 7.0f :
+                                               (tool->tier == TIER_DIAMOND) ? 8.0f :
+                                               (tool->tier == TIER_GOLD)    ? 12.0f : 1.0f;
+
+                            if (tool->type == TOOL_HAMMER) {
+                                if (bt.ideal_tool == TOOL_PICKAXE || bt.ideal_tool == TOOL_SHOVEL) {
+                                    tool_speed = tier_speed;
+                                }
+                            } else if (bt.ideal_tool != 255 && (int)tool->type == (int)bt.ideal_tool) {
+                                tool_speed = tier_speed;
+                            } else if (tool->type == TOOL_SWORD && (target_block == Config::LEAVES || target_block == Config::TALL_GRASS || target_block == Config::DEAD_BUSH)) {
+                                tool_speed = 1.5f;
+                            }
                         }
 
-                        if (tool && bt.ideal_tool != 255 && (int)tool->type == (int)bt.ideal_tool) {
-                            tool_speed *= 1.5f;
-                        }
+                        // Penalización de Minecraft bajo el agua (0.2x) y en el aire (0.2x)
+                        if (gs.head_in_water) tool_speed *= 0.2f;
+                        if (!gs.is_grounded && !gs.spectator_mode) tool_speed *= 0.2f;
 
                         float hardness = bt.hardness;
                         HammerArea hammer_area;
@@ -764,8 +787,11 @@ int main() {
                             hardness = world.get_hammer_mining_hardness((int)gs.mining_block.x, (int)gs.mining_block.y, (int)gs.mining_block.z, hammer_area, (int)tool->tier);
                         }
 
-                        float divisor = can_harvest ? 30.0f : 100.0f;
-                        float damage_per_tick = tool_speed / std::max(hardness, 0.1f) / divisor;
+                        float damage_per_tick = 1.0f;
+                        if (hardness > 0.0f) {
+                            float divisor = can_harvest ? 30.0f : 100.0f;
+                            damage_per_tick = (tool_speed / hardness) / divisor;
+                        }
 
                         gs.mining_progress += damage_per_tick;
 
@@ -775,11 +801,13 @@ int main() {
                                 int broken = (ui.hammer_mode == 1)
                                     ? world.smooth_terrain_density((int)gs.mining_block.x, (int)gs.mining_block.y, (int)gs.mining_block.z, hammer_area, (int)tool->tier, &item_drops)
                                     : world.flatten_terrain((int)gs.mining_block.x, (int)gs.mining_block.y, (int)gs.mining_block.z, hammer_area, (int)tool->tier, &item_drops);
-                                int uses = std::max(1, broken);
-                                tool->durability_current -= uses;
-                                if (tool->durability_current <= 0) ui.remove_active_tool();
+                                if (hardness > 0.0f) {
+                                    int uses = std::max(1, broken);
+                                    tool->durability_current -= uses;
+                                    if (tool->durability_current <= 0) ui.remove_active_tool();
+                                }
                             } else {
-                                if (bt.drop_id != 255) {
+                                if (can_harvest && bt.drop_id != 255) {
                                     Vector3 drop_pos = { (float)gs.mining_block.x + 0.5f, (float)gs.mining_block.y + 0.5f, (float)gs.mining_block.z + 0.5f };
                                     Vector3 drop_vel = {
                                         Config::rand_float(-1.0f, 1.0f),
@@ -806,13 +834,14 @@ int main() {
                                         world.set_block(mx, my - 1, mz, AIR);
                                     }
                                 }
-                                if (tool) {
+                                if (tool && hardness > 0.0f) {
                                     tool->durability_current--;
                                     if (tool->durability_current <= 0) ui.remove_active_tool();
                                 }
                             }
                             gs.mining_progress = 0.0f;
                             gs.is_mining = false;
+                            gs.mining_cooldown = (hardness <= 0.0f) ? 1 : 5;
                         }
                     } else {
                         gs.mining_progress = 0.0f;
@@ -909,7 +938,7 @@ int main() {
         BeginMode3D(camera);
         
         DrawCelestialScene(camera, gs.day_time, light_intensity, tex_sun, tex_moon, tex_clouds,
-                           sky_side, sky_top, sky_bottom, skyboxShader, skyboxSunDirLoc, skyboxViewRotLoc,
+                           sky_side, sky_top, sky_bottom, skyboxShader, skyboxSunDirLoc, skyboxViewRotLoc, skyboxCamPosLoc,
                            world.mat_solid, terrainSolidSunDirLoc, world.mat_plants, terrainPlantsSunDirLoc,
                            world.mat_water, waterSunDirLoc);
 
