@@ -309,9 +309,8 @@ void ItemDropManager::draw(Texture2D spritesheet_tiles, float light, float alpha
                 } else if (bt.shape == Config::SHAPE_TERRAIN) {
                     // === BLOQUE NATURAL: ROCA FACETADA 8 LADOS ===
                     if (d.id == Config::GRASS) {
-                        top_tx = 6; top_ty = 8;
-                        def_tx = 6; def_ty = 8;
-                        bot_tx = 7; bot_ty = 4;
+                        def_tx = top_tx;
+                        def_ty = top_ty;
                     }
 
                     float n_scale = 1.8f;

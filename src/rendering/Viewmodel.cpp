@@ -355,9 +355,8 @@ void DrawFirstPersonViewmodel(
                 int bot_ty = (bt.tex_bottom_y >= 0) ? bt.tex_bottom_y : def_ty;
 
                 if (held_block == Config::GRASS) {
-                    top_tx = 6; top_ty = 8;
-                    def_tx = 6; def_ty = 8;
-                    bot_tx = 7; bot_ty = 4;
+                    def_tx = top_tx;
+                    def_ty = top_ty;
                 }
 
                 rlPushMatrix();

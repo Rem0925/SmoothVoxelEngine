@@ -85,10 +85,14 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
                 for (int dy = -1; dy <= 1; dy++) {
                     int by = (int)std::floor(ref_feet_y + 0.5f) + dy;
                     uint8_t b = world.get_block(bx, by, bz);
-                    if (b != Config::AIR && b != Config::WATER && Config::BLOCKS.count(b) && Config::BLOCKS.at(b).shape != Config::SHAPE_TERRAIN) {
-                        float block_top = (float)by + 0.5f;
-                        if (block_top > ground_y && block_top <= ref_feet_y + 0.80f) {
-                            ground_y = block_top;
+                    if (b != Config::AIR && b != Config::WATER && Config::BLOCKS.count(b)) {
+                        const auto& bt = Config::BLOCKS.at(b);
+                        if (bt.shape != Config::SHAPE_TERRAIN && bt.shape != Config::SHAPE_TORCH && bt.shape != Config::SHAPE_FLUID) {
+                            if (b == Config::DOOR_WOOD && (world.get_rotation(bx, by, bz) & 4)) continue;
+                            float block_top = (float)by + 0.5f;
+                            if (block_top > ground_y && block_top <= ref_feet_y + 0.80f) {
+                                ground_y = block_top;
+                            }
                         }
                     }
                 }
@@ -137,14 +141,10 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
             state.just_landed = false;
             state.landed_fall_distance = 0.0f;
 
-            // Comprobar si está en agua para frenar y anular daño de caída
-            int check_cx = std::floor(camera.position.x);
-            int check_cy = std::floor(camera.position.y);
-            int check_cz = std::floor(camera.position.z);
-            int check_fy = std::floor(camera.position.y - Config::PLAYER_EYE_HEIGHT);
-            bool in_water = (world.get_block(check_cx, check_fy, check_cz) == Config::WATER ||
-                             world.get_block(check_cx, check_cy, check_cz) == Config::WATER ||
-                             camera.position.y < (Config::WATER_LEVEL + 0.1f));
+            // Comprobar estado de inmersión 3D exacto (pies en charcos, cuerpo en agua, cabeza sumergida)
+            bool feet_in_water = false, body_in_water = false, head_underwater = false;
+            world.query_water_state(camera.position, feet_bottom, feet_in_water, body_in_water, head_underwater);
+            bool in_water = (feet_in_water || body_in_water);
             if (in_water) {
                 state.fall_distance = 0.0f;
                 if (state.player_vel_y < -4.5f) state.player_vel_y = -4.5f;
@@ -189,7 +189,11 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
                 }
             }
 
-            if (state.is_grounded && IsKeyPressed(KEY_SPACE)) {
+            if (state.is_grounded && !body_in_water && IsKeyPressed(KEY_SPACE)) {
+                state.player_vel_y = 10.5f;
+            } else if (body_in_water && IsKeyDown(KEY_SPACE)) {
+                state.player_vel_y = 4.2f;
+            } else if (state.is_grounded && IsKeyPressed(KEY_SPACE)) {
                 state.player_vel_y = 10.5f;
             }
 
@@ -202,20 +206,5 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
         camera.target.x += (camera.position.x - post_move_pos.x);
         camera.target.y += (camera.position.y - post_move_pos.y);
         camera.target.z += (camera.position.z - post_move_pos.z);
-    } else {
-        if (IsKeyDown(KEY_LEFT_SHIFT)) {
-            Vector3 forward = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
-            Vector3 right = Vector3Normalize(Vector3CrossProduct(forward, camera.up));
-
-            float ds = 40.0f * GetFrameTime();
-            Vector3 move = {0,0,0};
-            if (IsKeyDown(KEY_W)) move = Vector3Add(move, Vector3Scale(forward, ds));
-            if (IsKeyDown(KEY_S)) move = Vector3Subtract(move, Vector3Scale(forward, ds));
-            if (IsKeyDown(KEY_D)) move = Vector3Add(move, Vector3Scale(right, ds));
-            if (IsKeyDown(KEY_A)) move = Vector3Subtract(move, Vector3Scale(right, ds));
-
-            camera.position = Vector3Add(camera.position, move);
-            camera.target = Vector3Add(camera.target, move);
-        }
     }
 }

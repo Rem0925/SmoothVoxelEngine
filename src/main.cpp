@@ -291,7 +291,11 @@ int main() {
                 if (ui.slots[i].count > 0 && ui.slots[i].id != Config::AIR) {
                     Vector3 drop_pos = camera.position;
                     Vector3 drop_vel = { Config::rand_float(-2.0f, 2.0f), Config::rand_float(3.0f, 5.0f), Config::rand_float(-2.0f, 2.0f) };
-                    item_drops.spawn(drop_pos, ui.slots[i].id, (ui.slots[i].id == 254), ui.slots[i].count, drop_vel, 2.0f);
+                    bool is_item = (ui.slots[i].id == 254);
+                    int actual_id = is_item ? ui.resolve_item_id(ui.slots[i]) : (int)ui.slots[i].id;
+                    if (actual_id >= 0) {
+                        item_drops.spawn(drop_pos, (uint8_t)actual_id, is_item, ui.slots[i].count, drop_vel, 2.0f);
+                    }
                     ui.slots[i].count = 0;
                     ui.slots[i].id = Config::AIR;
                     ui.slots[i].name = "";
@@ -301,7 +305,11 @@ int main() {
                 if (ui.storage[i].count > 0 && ui.storage[i].id != Config::AIR) {
                     Vector3 drop_pos = camera.position;
                     Vector3 drop_vel = { Config::rand_float(-2.0f, 2.0f), Config::rand_float(3.0f, 5.0f), Config::rand_float(-2.0f, 2.0f) };
-                    item_drops.spawn(drop_pos, ui.storage[i].id, (ui.storage[i].id == 254), ui.storage[i].count, drop_vel, 2.0f);
+                    bool is_item = (ui.storage[i].id == 254);
+                    int actual_id = is_item ? ui.resolve_item_id(ui.storage[i]) : (int)ui.storage[i].id;
+                    if (actual_id >= 0) {
+                        item_drops.spawn(drop_pos, (uint8_t)actual_id, is_item, ui.storage[i].count, drop_vel, 2.0f);
+                    }
                     ui.storage[i].count = 0;
                     ui.storage[i].id = Config::AIR;
                     ui.storage[i].name = "";
@@ -350,9 +358,12 @@ int main() {
                     }
                 } else if (ui.selected_slot > 0 && ui.selected_slot < (int)ui.slots.size()) {
                     if (ui.slots[ui.selected_slot].count > 0 && ui.slots[ui.selected_slot].id != Config::AIR) {
-                        uint8_t drop_id = ui.slots[ui.selected_slot].id;
+                        bool is_item = (ui.slots[ui.selected_slot].id == 254);
+                        int actual_id = is_item ? ui.resolve_item_id(ui.slots[ui.selected_slot]) : (int)ui.slots[ui.selected_slot].id;
                         ui.consume_held_item();
-                        item_drops.spawn(throw_pos, drop_id, false, 1, throw_vel, 0.8f);
+                        if (actual_id >= 0) {
+                            item_drops.spawn(throw_pos, (uint8_t)actual_id, is_item, 1, throw_vel, 0.8f);
+                        }
                     }
                 }
             }
@@ -409,27 +420,21 @@ int main() {
                     float horiz_dist = std::sqrt(dx * dx + dz * dz);
                     float horiz_speed = (dt_cam > 1e-4f) ? (horiz_dist / dt_cam) : 0.0f;
 
-                    int cam_x = std::floor(camera.position.x);
-                    int cam_y = std::floor(camera.position.y);
-                    int cam_z = std::floor(camera.position.z);
-                    int feet_y = std::floor(camera.position.y - Config::PLAYER_EYE_HEIGHT);
+                    int cam_x = (int)std::floor(camera.position.x + 0.5f);
+                    int cam_z = (int)std::floor(camera.position.z + 0.5f);
+                    float feet_bottom = camera.position.y - Config::PLAYER_EYE_HEIGHT;
 
-                    bool in_water = (world.get_block(cam_x, feet_y, cam_z) == Config::WATER ||
-                                     world.get_block(cam_x, cam_y, cam_z) == Config::WATER ||
-                                     camera.position.y < (Config::WATER_LEVEL + 0.1f));
+                    bool feet_in_water = false, body_in_water = false, head_in_water = false;
+                    world.query_water_state(camera.position, feet_bottom, feet_in_water, body_in_water, head_in_water);
 
-                    uint8_t block_below = world.get_block(cam_x, std::floor(camera.position.y - Config::PLAYER_EYE_HEIGHT - 0.1f), cam_z);
+                    uint8_t block_below = world.get_block(cam_x, (int)std::floor(feet_bottom - 0.1f + 0.5f), cam_z);
                     if (block_below == Config::AIR) {
-                        block_below = world.get_block(cam_x, std::floor(camera.position.y - Config::PLAYER_EYE_HEIGHT - 0.5f), cam_z);
+                        block_below = world.get_block(cam_x, (int)std::floor(feet_bottom - 0.5f + 0.5f), cam_z);
                     }
 
-                    AudioManager::get().update_footsteps(dt_cam, gs.is_grounded, in_water, horiz_speed, block_below);
+                    AudioManager::get().update_footsteps(dt_cam, gs.is_grounded, feet_in_water, horiz_speed, block_below);
 
-                    // Daño por ahogamiento
-                    int head_x = std::floor(camera.position.x);
-                    int head_y = std::floor(camera.position.y);
-                    int head_z = std::floor(camera.position.z);
-                    bool head_in_water = (world.get_block(head_x, head_y, head_z) == Config::WATER);
+                    // Daño por ahogamiento (únicamente cuando la cabeza está realmente bajo la superficie 3D del agua)
                     if (head_in_water && !gs.is_dead) {
                         gs.air_supply -= dt_cam;
                         if (gs.air_supply <= 0.0f) {
@@ -454,6 +459,77 @@ int main() {
 
             Vector3 forward = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
             ray_hit_valid = VoxelRaycastSmooth(world, camera.position, forward, 4.5f, hit, target_solid, target_empty);
+
+            // === MARTILLO: alternar modo Aplanar / Densidad con R o Click Derecho ===
+            if (ui.selected_slot == 0) {
+                ToolSlot* ht = ui.get_active_tool();
+                if (ht && ht->type == TOOL_HAMMER) {
+                    bool toggle = IsKeyPressed(KEY_R);
+                    if (!toggle && IsMouseButtonPressed(MOUSE_RIGHT_BUTTON)) {
+                        uint8_t lb = ray_hit_valid ? world.get_block((int)std::round(target_solid.x), (int)std::round(target_solid.y), (int)std::round(target_solid.z)) : (uint8_t)Config::AIR;
+                        bool is_interactive = (lb == Config::CHEST || lb == Config::CRAFTING_TABLE ||
+                                               lb == Config::FURNACE || lb == Config::DOOR_WOOD);
+                        toggle = !is_interactive;
+                    }
+                    if (toggle) {
+                        ui.hammer_mode ^= 1;
+                        gs.mining_progress = 0.0f;
+                        gs.is_mining = false;
+                        chat.add_message(ui.hammer_mode == 1 ? "[Martillo] Modo Densidad: suaviza y esculpe el terreno (malla azul)."
+                                                             : "[Martillo] Modo Aplanar: nivela por bloques (malla dorada).");
+                    }
+                }
+            }
+
+            // === CUBO DE AGUA: Click derecho recoge agua fuente o la vierte a cualquier altura ===
+            if (IsMouseButtonPressed(MOUSE_RIGHT_BUTTON) && ui.selected_slot > 0 &&
+                ui.selected_slot < (int)ui.slots.size() && ui.slots[ui.selected_slot].count > 0 &&
+                ui.slots[ui.selected_slot].id == 254) {
+                int held_item = ui.resolve_item_id(ui.slots[ui.selected_slot]);
+                auto swap_held_bucket = [&](uint8_t new_item) {
+                    InventorySlot& hs = ui.slots[ui.selected_slot];
+                    if (hs.count == 1 && Config::ITEMS.count(new_item)) {
+                        hs.name = Config::ITEMS.at(new_item).name; // Se transforma en el mismo slot
+                    } else {
+                        ui.consume_held_item();
+                        ui.add_item(new_item, 1);
+                    }
+                };
+                if (held_item == Config::ITEM_BUCKET_EMPTY) {
+                    float max_d = ray_hit_valid ? Vector3Distance(camera.position, hit) : 4.5f;
+                    bool scooped = false;
+                    for (float t = 0.15f; t <= max_d + 0.1f && !scooped; t += 0.08f) {
+                        Vector3 p = Vector3Add(camera.position, Vector3Scale(forward, t));
+                        int wx = (int)std::round(p.x), wy = (int)std::round(p.y), wz = (int)std::round(p.z);
+                        uint8_t wl = world.get_water_level(wx, wy, wz);
+                        if (wl == 0) continue;
+                        if (wl >= 8) {
+                            world.set_block(wx, wy, wz, Config::AIR);
+                            swap_held_bucket(Config::ITEM_BUCKET_WATER);
+                            AudioManager::get().play(SoundType::STEP_WATER, 1.0f, 0.1f);
+                            scooped = true;
+                        } else {
+                            chat.add_message("[Cubo] Apunta a agua fuente (la corriente no se puede recoger).");
+                            scooped = true;
+                        }
+                    }
+                } else if (held_item == Config::ITEM_BUCKET_WATER && ray_hit_valid) {
+                    uint8_t look_b = world.get_block((int)std::round(target_solid.x), (int)std::round(target_solid.y), (int)std::round(target_solid.z));
+                    bool is_interactive = (look_b == Config::CHEST || look_b == Config::CRAFTING_TABLE ||
+                                           look_b == Config::FURNACE || look_b == Config::DOOR_WOOD);
+                    int px = (int)std::round(target_empty.x), py = (int)std::round(target_empty.y), pz = (int)std::round(target_empty.z);
+                    if (!is_interactive && py >= 1 && py < Config::GRID_Y - 1) {
+                        uint8_t tb = world.get_block(px, py, pz);
+                        bool free_cell = (tb == Config::AIR || tb == Config::WATER || tb == Config::TALL_GRASS || tb == Config::DEAD_BUSH) &&
+                                         world.get_density(px, py, pz) < Config::ISO_SURFACE;
+                        if (free_cell) {
+                            world.set_block(px, py, pz, Config::WATER);
+                            swap_held_bucket(Config::ITEM_BUCKET_EMPTY);
+                            AudioManager::get().play(SoundType::STEP_WATER, 1.0f, 0.1f);
+                        }
+                    }
+                }
+            }
             if (ray_hit_valid) {
                 // === SLOT 0: HERRAMIENTAS ===
                 if (ui.selected_slot == 0) {
@@ -696,7 +772,9 @@ int main() {
                         if (gs.mining_progress >= 1.0f) {
                             AudioManager::get().play_break(target_block);
                             if (tool && tool->type == TOOL_HAMMER) {
-                                int broken = world.flatten_terrain((int)gs.mining_block.x, (int)gs.mining_block.y, (int)gs.mining_block.z, hammer_area, (int)tool->tier, &item_drops);
+                                int broken = (ui.hammer_mode == 1)
+                                    ? world.smooth_terrain_density((int)gs.mining_block.x, (int)gs.mining_block.y, (int)gs.mining_block.z, hammer_area, (int)tool->tier, &item_drops)
+                                    : world.flatten_terrain((int)gs.mining_block.x, (int)gs.mining_block.y, (int)gs.mining_block.z, hammer_area, (int)tool->tier, &item_drops);
                                 int uses = std::max(1, broken);
                                 tool->durability_current -= uses;
                                 if (tool->durability_current <= 0) ui.remove_active_tool();
@@ -768,6 +846,31 @@ int main() {
             (1.0f - dayFactor) * 0.02f + dayFactor * (206.0f / 255.0f),
             (1.0f - dayFactor) * 0.05f + dayFactor * (235.0f / 255.0f)
         };
+        // Bruma por bioma: tinte suave y suavizado en el tiempo segun el bioma bajo el jugador
+        {
+            static float biome_haze[3] = {1.0f, 1.0f, 1.0f};
+            static int haze_frame = 0;
+            static float haze_target[3] = {1.0f, 1.0f, 1.0f};
+            if ((haze_frame++ % 20) == 0) {
+                int seed_off = static_cast<int>(static_cast<uint32_t>(Config::WORLD_SEED) * 1000U);
+                BiomeConfig bc = Biome::get_blended_biome(camera.position.x, camera.position.z, seed_off, 4);
+                float tr = 1.0f, tg = 1.0f, tb = 1.0f;
+                switch (bc.type) {
+                    case BIOME_DESERT:    tr = 1.00f; tg = 0.90f; tb = 0.74f; break; // calima dorada
+                    case BIOME_JUNGLE:    tr = 0.80f; tg = 0.96f; tb = 0.88f; break; // neblina humeda verdosa
+                    case BIOME_TAIGA:     tr = 0.84f; tg = 0.92f; tb = 1.00f; break; // aire frio azulado
+                    case BIOME_MOUNTAINS: tr = 0.88f; tg = 0.94f; tb = 1.00f; break;
+                    case BIOME_FOREST:    tr = 0.95f; tg = 1.00f; tb = 0.96f; break;
+                    default: break;
+                }
+                haze_target[0] = tr; haze_target[1] = tg; haze_target[2] = tb;
+            }
+            float k = std::min(1.0f, GetFrameTime() * 0.8f);
+            for (int c = 0; c < 3; ++c) {
+                biome_haze[c] += (haze_target[c] - biome_haze[c]) * k;
+                fogColorVec[c] *= biome_haze[c];
+            }
+        }
         Color sky_color = { 
             (unsigned char)(fogColorVec[0] * 255.0f), 
             (unsigned char)(fogColorVec[1] * 255.0f), 
@@ -829,11 +932,12 @@ int main() {
             DrawFirstPersonViewmodel(g_viewmodel_state, ui, spritesheet, spritesheet_items, light_intensity, gs.is_mining, gs.mining_progress, gs.is_grounded, GetFrameTime());
         }
 
-        int cam_x = std::floor(camera.position.x);
-        int cam_y = std::floor(camera.position.y);
-        int cam_z = std::floor(camera.position.z);
-        if (world.get_block(cam_x, cam_y, cam_z) == WATER && camera.position.y < (WATER_LEVEL - 0.05f)) {
-            DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), { 10, 50, 150, 100 });
+        int cam_x = (int)std::floor(camera.position.x + 0.5f);
+        int cam_z = (int)std::floor(camera.position.z + 0.5f);
+        bool hud_feet_water = false, hud_body_water = false, hud_head_underwater = false;
+        world.query_water_state(camera.position, camera.position.y - Config::PLAYER_EYE_HEIGHT, hud_feet_water, hud_body_water, hud_head_underwater);
+        if (hud_head_underwater) {
+            DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), { 10, 55, 145, 95 });
         }
 
         // Destello rojo de daño en pantalla
@@ -844,12 +948,10 @@ int main() {
 
         ui.draw();
 
-        // HUD de supervivencia (Corazones puros estilo Beta y burbujas)
+        // HUD de supervivencia (Corazones puros estilo Beta y burbujas sólo si la cabeza está bajo el agua)
         if (!gs.spectator_mode) {
-            bool in_water = (world.get_block(cam_x, cam_y, cam_z) == Config::WATER ||
-                             world.get_block(cam_x, std::floor(camera.position.y - Config::PLAYER_EYE_HEIGHT), cam_z) == Config::WATER ||
-                             camera.position.y < (Config::WATER_LEVEL + 0.1f));
-            ui.draw_survival_hud(gs.health, gs.max_health, gs.air_supply, gs.max_air, in_water, gs.hurt_flash_timer);
+            bool show_air_bubbles = hud_head_underwater || (gs.air_supply < gs.max_air);
+            ui.draw_survival_hud(gs.health, gs.max_health, gs.air_supply, gs.max_air, show_air_bubbles, gs.hurt_flash_timer);
         }
         
         // Barra de progreso de minado

@@ -265,6 +265,18 @@ void UI::draw_tool_hud() {
                 DrawRectangleLines(bar_x, bar_y, bar_w, bar_h, Fade(BLACK, 0.6f));
                 
                 DrawText(TextFormat("%d/%d", tool->durability_current, tool->durability_max), bar_x + bar_w + 6, bar_y - 2, 10, Color{200, 210, 225, 255});
+
+                if (tool->type == Config::TOOL_HAMMER) {
+                    bool dens = (hammer_mode == 1);
+                    const char* mode_txt = dens ? "Modo: Densidad / Suavizar  [R / Clic Der]" : "Modo: Aplanar  [R / Clic Der]";
+                    Color mode_col = dens ? Color{70, 205, 250, 255} : Color{245, 175, 50, 255};
+                    int tw_mode = MeasureText(mode_txt, 12);
+                    Rectangle badge = { (float)hud_x - 6, (float)hud_y - 28, (float)tw_mode + 20, 20 };
+                    DrawRectangleRounded(badge, 0.4f, 4, Fade(Color{16, 20, 26, 255}, 0.85f));
+                    DrawRectangleRoundedLines(badge, 0.4f, 4, Fade(mode_col, 0.7f));
+                    DrawCircle(hud_x + 4, hud_y - 18, 4, mode_col);
+                    DrawText(mode_txt, hud_x + 14, hud_y - 24, 12, mode_col);
+                }
             }
         } else {
             DrawRectangleRounded({ (float)hud_x - 6, (float)hud_y - 4, (float)hud_w, (float)hud_h }, 0.25f, 4, Fade(Color{16, 20, 26, 255}, 0.85f));
@@ -334,7 +346,7 @@ void UI::draw_player_inventory_section(int px, int py, int mouse_x, int mouse_y,
                 if (i < (int)tool_inventory.size()) {
                     const auto& t = tool_inventory[i];
                     static const char* TIER_N[] = { "Madera", "Piedra", "Hierro", "Plata", "Oro", "Diamante" };
-                    static const char* TYPE_N[] = { "Pico", "Hacha", "Pala", "Martillo", "Mangual", "Espada" };
+                    static const char* TYPE_N[] = { "Pico", "Hacha", "Pala", "Martillo", "Espada" };
                     tooltip_text = std::string(TYPE_N[t.type]) + " de " + TIER_N[t.tier] + "\nDurabilidad: " + std::to_string(t.durability_current) + "/" + std::to_string(t.durability_max);
                 }
 
@@ -704,7 +716,7 @@ void UI::draw_chest_panel() {
                 auto& cs = chest.slots[i];
                 if (cs.is_tool) {
                     static const char* TIER_N[] = { "Madera", "Piedra", "Hierro", "Plata", "Oro", "Diamante" };
-                    static const char* TYPE_N[] = { "Pico", "Hacha", "Pala", "Martillo", "Mangual", "Espada" };
+                    static const char* TYPE_N[] = { "Pico", "Hacha", "Pala", "Martillo", "Espada" };
                     tooltip_text = std::string(TYPE_N[cs.tool.type]) + " de " + TIER_N[cs.tool.tier] + "\nDurabilidad: " + std::to_string(cs.tool.durability_current) + "/" + std::to_string(cs.tool.durability_max);
                 } else if (cs.item.count > 0 && cs.item.id != Config::AIR) {
                     tooltip_text = cs.item.name + " (x" + std::to_string(cs.item.count) + ")";
@@ -1083,7 +1095,7 @@ void UI::draw_inventory_panel() {
             for (size_t j = 0; j < rec.ingredients.size(); j++) {
                 if (j > 0) ttip += ", ";
                 std::string iname = rec.ingredients[j].is_item ? Config::ITEMS.at(rec.ingredients[j].id).name : Config::BLOCKS.at(rec.ingredients[j].id).name;
-                int player_has = rec.ingredients[j].is_item ? (has_item(rec.ingredients[j].id, 1) ? 1 : 0) : count_block(rec.ingredients[j].id);
+                int player_has = rec.ingredients[j].is_item ? count_item(rec.ingredients[j].id) : count_block(rec.ingredients[j].id);
                 ttip += std::to_string(rec.ingredients[j].count) + " " + iname + " (" + std::to_string(player_has) + "/" + std::to_string(rec.ingredients[j].count) + ")";
             }
             if (craftable) ttip += "\n[Clic: Craftear x1 | Shift+Clic: Craftear x5]";
@@ -1203,7 +1215,7 @@ void UI::draw_crafting_table_panel() {
         int ing_y = ry + 26;
         for (const auto& ing : rec.ingredients) {
             std::string ing_name = ing.is_item ? Config::ITEMS.at(ing.id).name : Config::BLOCKS.at(ing.id).name;
-            int player_has = ing.is_item ? (has_item(ing.id, 1) ? 1 : 0) : count_block(ing.id);
+            int player_has = ing.is_item ? count_item(ing.id) : count_block(ing.id);
             Color ing_col = (player_has >= ing.count) ? Color{150, 230, 150, 255} : Color{230, 120, 120, 255};
             DrawText(TextFormat("%s x%d", ing_name.c_str(), ing.count), ing_x, ing_y, 10, ing_col);
             ing_x += (int)ing_name.length() * 6 + 32;

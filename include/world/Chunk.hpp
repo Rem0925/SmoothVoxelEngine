@@ -111,6 +111,8 @@ public:
     }
 
     void set_block(int x, int y, int z, uint8_t type, uint8_t rotation = 0);
+    // Edita solo la densidad (escultura suave del martillo). Devuelve true si el bloque pasó de solido a aire.
+    bool set_density(int x, int y, int z, float density, uint8_t new_solid_block);
     uint8_t get_rotation(int x, int y, int z);
     void set_water_node(int x, int y, int z, uint8_t level);
     void rebuild_mesh(bool water_only = false, uint8_t sub_mask = 0xFF);
@@ -135,7 +137,7 @@ private:
     void build_construction_mesh(const Config::VoxelData* voxels_ptr, const uint8_t* light_grid = nullptr, uint8_t sub_mask = 0xFF,
                                  const Config::VoxelData* north = nullptr, const Config::VoxelData* south = nullptr,
                                  const Config::VoxelData* west = nullptr, const Config::VoxelData* east = nullptr);
-    void build_water_mesh(const Config::VoxelData* voxels_ptr, int lod = 1, uint8_t sub_mask = 0xFF);
+    void build_water_mesh(const Config::VoxelData* voxels_ptr, int lod = 1, uint8_t sub_mask = 0xFF, const uint8_t* light_grid_ptr = nullptr);
     void pack_meshes(int mask, uint8_t sub_mask = 0xFF);
     void upload_meshes();
 };

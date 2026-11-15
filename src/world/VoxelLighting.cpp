@@ -39,8 +39,8 @@ void compute_chunk_lighting(const LightCache& cache, uint8_t* out_light_grid) {
 
         if (Config::BLOCKS.count(b)) {
             const auto& bt = Config::BLOCKS.at(b);
-            if (bt.shape == Config::SHAPE_TERRAIN && d >= Config::ISO_SURFACE) {
-                return bt.light_filter;
+            if (bt.shape == Config::SHAPE_TERRAIN) {
+                return (d >= Config::ISO_SURFACE) ? bt.light_filter : 0;
             }
             return bt.light_filter;
         }

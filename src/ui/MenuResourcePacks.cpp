@@ -34,7 +34,7 @@ std::string strip_minecraft_formatting(const std::string& text) {
     result.reserve(text.size());
     for (size_t i = 0; i < text.size(); ++i) {
         if ((unsigned char)text[i] == 0xC2 && i + 1 < text.size() && (unsigned char)text[i + 1] == 0xA7) {
-            i += 1;
+            i += 2;
             continue;
         }
         result += text[i];

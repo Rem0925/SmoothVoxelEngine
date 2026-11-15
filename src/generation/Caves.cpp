@@ -109,9 +109,9 @@ void CaveMap::generate(int chunk_cx, int chunk_cz, uint32_t world_seed) {
     gx0 = wx0;
     gy0 = wy0;
     gz0 = wz0;
-    gnx = (wx1 - wx0) / CELL;
-    gny = (wy1 - wy0) / CELL;
-    gnz = (wz1 - wz0) / CELL;
+    gnx = (wx1 - wx0 + CELL - 1) / CELL;
+    gny = (wy1 - wy0 + CELL - 1) / CELL;
+    gnz = (wz1 - wz0 + CELL - 1) / CELL;
     cells.resize((size_t)gnx * gny * gnz);
 
     for (int ocx = chunk_cx - cell_range; ocx <= chunk_cx + cell_range; ++ocx) {

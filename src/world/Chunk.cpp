@@ -110,6 +110,9 @@ void Chunk::generate_thread() {
         std::vector<bool> has_solid( (CHUNK_SIZE + 1) * (CHUNK_SIZE + 1), false );
         std::vector<BiomeConfig> col_biomes( (CHUNK_SIZE + 1) * (CHUNK_SIZE + 1) );
         std::vector<bool> cave_air( (CHUNK_SIZE + 1) * GRID_Y * (CHUNK_SIZE + 1), false );
+        std::vector<float> river_cols( (CHUNK_SIZE + 1) * (CHUNK_SIZE + 1), 0.0f );
+        std::vector<bool> alpine_cols( (CHUNK_SIZE + 1) * (CHUNK_SIZE + 1), false );
+        const int ALPINE_LAKE_Y = 70;
 
         Caves::CaveMap cave_map;
         cave_map.generate(cx, cz, (uint32_t)Config::WORLD_SEED);
@@ -145,6 +148,34 @@ void Chunk::generate_thread() {
                 
                 double raw_h = biome.base_height + valley_base + (n_detail * biome.detail_scale) + mountain_elevation;
                 float base_h = (float)raw_h; // 100% suave, sin saltos de redondeo
+
+                // --- Rios conectados: el contorno n==0 de un ruido 2D forma cauces continuos y sinuosos ---
+                {
+                    double n_river = std::abs(pnoise3(sx * 0.0016, 910.0, sz * 0.0016, 2, 0.5));
+                    float rt = 1.0f - std::clamp((float)((n_river - 0.010) / 0.040), 0.0f, 1.0f);
+                    rt = rt * rt * (3.0f - 2.0f * rt);
+                    bool river_biome = (biome.type != BIOME_OCEAN && biome.type != BIOME_MOUNTAINS);
+                    float lowland = 1.0f - std::clamp((base_h - (WATER_LEVEL + 5.0f)) / 9.0f, 0.0f, 1.0f);
+                    float river_w = river_biome ? rt * lowland : 0.0f;
+                    if (river_w > 0.0f) {
+                        float bed = WATER_LEVEL - 2.6f;
+                        if (base_h > bed) base_h = base_h + (bed - base_h) * river_w;
+                    }
+                    river_cols[lz * (CHUNK_SIZE + 1) + lx] = river_w;
+                }
+
+                // --- Lagos alpinos: cuencas suaves en macizos altos rellenas hasta ALPINE_LAKE_Y ---
+                {
+                    double n_alp = pnoise3(sx * 0.0065, 1300.0, sz * 0.0065, 2, 0.5);
+                    float at = std::clamp((float)((n_alp - 0.22) / 0.22), 0.0f, 1.0f);
+                    at = at * at * (3.0f - 2.0f * at);
+                    float high = std::clamp((base_h - (ALPINE_LAKE_Y + 2.0f)) / 8.0f, 0.0f, 1.0f);
+                    float aw = (biome.type == BIOME_MOUNTAINS) ? at * high : 0.0f;
+                    if (aw > 0.0f) {
+                        base_h = base_h + ((ALPINE_LAKE_Y - 3.0f) - base_h) * aw;
+                        if (aw > 0.45f) alpine_cols[lz * (CHUNK_SIZE + 1) + lx] = true;
+                    }
+                }
                 
                 int highest_y = 0;
 
@@ -235,7 +266,12 @@ void Chunk::generate_thread() {
                                     voxels[i].block = Config::RED_CLAY; // Arcilla roja en el desierto
                                 }
                             } else {
-                                if (y > top - 2 && y <= top) {
+                                float rw = river_cols[col_idx];
+                                if (rw > 0.55f && y > top - 3 && y <= top) {
+                                    voxels[i].block = Config::GRAVEL; // Lecho del rio
+                                } else if (rw > 0.18f && top <= (int)WATER_LEVEL + 1 && y > top - 3 && y <= top) {
+                                    voxels[i].block = Config::SAND; // Orillas arenosas
+                                } else if (y > top - 2 && y <= top) {
                                     voxels[i].block = biome.surface_block;
                                 } else if (y > top - 6 && y <= top - 2) {
                                     voxels[i].block = biome.subsurface_block;
@@ -245,6 +281,10 @@ void Chunk::generate_thread() {
                     }
                     
                     if (y <= (int)WATER_LEVEL && voxels[i].density < ISO_SURFACE && y >= top && !cave_air[i]) {
+                        voxels[i].block = WATER;
+                        is_water[i] = true;
+                        water_columns[col_idx] = true;
+                    } else if (alpine_cols[col_idx] && y <= ALPINE_LAKE_Y && voxels[i].density < ISO_SURFACE && y >= top && !cave_air[i]) {
                         voxels[i].block = WATER;
                         is_water[i] = true;
                         water_columns[col_idx] = true;
@@ -419,28 +459,103 @@ void Chunk::generate_thread() {
                             bool is_birch = (biome.birch_tree_ratio > 0.0f) && (species_val < (int)(biome.birch_tree_ratio * 100.0f));
                             uint8_t trunk_block = is_birch ? Config::BIRCH_WOOD : Config::WOOD;
                             
-                            for (int ty = 1; ty <= tree_h; ++ty) {
-                                if (top + ty < GRID_Y) {
-                                    voxels[get_idx(lx, top + ty, lz)].block = trunk_block;
-                                    voxels[get_idx(lx, top + ty, lz)].density = 1.0f;
+                            // Densidad fina del tronco: Marching Cubes lo interpola como un cilindro delgado
+                            // (en vez de un cono que se ensancha en la base) y el follaje menos "inflado".
+                            const float TRUNK_DENSITY = 0.38f;
+                            const float LEAF_DENSITY  = 0.55f;
+                            uint32_t th2 = th * 2246822519U + 3266489917U;
+                            th2 ^= th2 >> 15;
+                            auto rnd = [&](int salt, int mod) -> int {
+                                uint32_t h = (th2 + (uint32_t)salt * 2654435761U);
+                                h ^= h >> 13; h *= 1274126177U; h ^= h >> 16;
+                                return (int)(h % (uint32_t)mod);
+                            };
+                            auto put_leaf = [&](int nx, int ny, int nz) {
+                                if (nx < 0 || nx > CHUNK_SIZE || nz < 0 || nz > CHUNK_SIZE || ny < 0 || ny >= GRID_Y) return;
+                                auto& v = voxels[get_idx(nx, ny, nz)];
+                                if (v.density < 0.0f) {
+                                    v.density = LEAF_DENSITY;
+                                    v.block = Config::LEAVES;
                                 }
-                            }
-                            int r = (biome.type == BIOME_JUNGLE) ? 3 : 2;
-                            for (int dx = -r; dx <= r; ++dx) {
-                                for (int dy = -r; dy <= r; ++dy) {
+                            };
+                            auto put_wood = [&](int nx, int ny, int nz) {
+                                if (nx < 0 || nx > CHUNK_SIZE || nz < 0 || nz > CHUNK_SIZE || ny < 0 || ny >= GRID_Y) return;
+                                auto& v = voxels[get_idx(nx, ny, nz)];
+                                v.block = trunk_block;
+                                v.density = TRUNK_DENSITY;
+                            };
+                            // Disco de hojas en el plano y con radio r (circular, con esquinas opcionalmente recortadas)
+                            auto leaf_disc = [&](int cx0, int ny, int cz0, int r, int salt, bool trim_corners) {
+                                for (int dx = -r; dx <= r; ++dx) {
                                     for (int dz = -r; dz <= r; ++dz) {
-                                        if (dx*dx + dy*dy + dz*dz <= r*r + 1) {
-                                            int nx = lx + dx;
-                                            int ny = top + tree_h + dy;
-                                            int nz = lz + dz;
-                                            if (nx >= 0 && nx <= CHUNK_SIZE && nz >= 0 && nz <= CHUNK_SIZE && ny >= 0 && ny < GRID_Y) {
-                                                if (voxels[get_idx(nx, ny, nz)].density < 0.0f) {
-                                                    voxels[get_idx(nx, ny, nz)].density = 1.0f;
-                                                    voxels[get_idx(nx, ny, nz)].block = Config::LEAVES;
-                                                }
-                                            }
-                                        }
+                                        int d2 = dx * dx + dz * dz;
+                                        if (d2 > r * r + 1) continue;
+                                        if (trim_corners && r >= 2 && d2 >= r * r + 1 && rnd(salt + dx * 7 + dz * 13 + 31, 3) != 0) continue;
+                                        put_leaf(cx0 + dx, ny, cz0 + dz);
                                     }
+                                }
+                            };
+
+                            for (int ty = 1; ty <= tree_h; ++ty) {
+                                if (top + ty < GRID_Y) put_wood(lx, top + ty, lz);
+                            }
+
+                            const int crown_y = top + tree_h;
+                            if (biome.type == BIOME_TAIGA) {
+                                // Pino/abeto: copa cónica en capas alternas desde un poco sobre el suelo hasta la punta
+                                int layers = std::max(5, tree_h - 1);
+                                for (int k = 0; k < layers; ++k) {
+                                    int ny = crown_y + 2 - k;
+                                    if (ny <= top + 2) break;
+                                    int rad = (k == 0) ? 0 : std::max(1, std::min(3, 1 + k / 2) - ((k % 2 == 0) ? 1 : 0));
+                                    leaf_disc(lx, ny, lz, rad, 100 + k, false);
+                                }
+                            } else if (biome.type == BIOME_JUNGLE) {
+                                // Árbol de selva: copa ancha en varias capas, raíces tablares y lianas colgantes
+                                leaf_disc(lx, crown_y + 2, lz, 1, 200, false);
+                                leaf_disc(lx, crown_y + 1, lz, 2, 201, true);
+                                leaf_disc(lx, crown_y,     lz, 3, 202, true);
+                                leaf_disc(lx, crown_y - 1, lz, 3, 203, true);
+                                leaf_disc(lx, crown_y - 2, lz, 2, 204, true);
+                                // Lianas de hojas colgando desde el borde de la copa
+                                for (int dx = -3; dx <= 3; ++dx) {
+                                    for (int dz = -3; dz <= 3; ++dz) {
+                                        int d2 = dx * dx + dz * dz;
+                                        if (d2 < 7 || d2 > 10) continue;
+                                        int rv = rnd(300 + dx * 11 + dz * 17, 5);
+                                        if (rv >= 2) continue;
+                                        for (int hy = 0; hy < 1 + rv + 1; ++hy) put_leaf(lx + dx, crown_y - 2 - hy, lz + dz);
+                                    }
+                                }
+                                // Raíces tablares en la base del tronco
+                                const int rdirs[4][2] = {{1,0},{-1,0},{0,1},{0,-1}};
+                                for (int d = 0; d < 4; ++d) {
+                                    if (rnd(400 + d, 2) != 0) continue;
+                                    int rx = lx + rdirs[d][0], rz = lz + rdirs[d][1];
+                                    if (rx < 0 || rx > CHUNK_SIZE || rz < 0 || rz > CHUNK_SIZE) continue;
+                                    if (voxels[get_idx(rx, top + 1, rz)].density < 0.0f &&
+                                        voxels[get_idx(rx, top, rz)].density >= 0.0f) {
+                                        put_wood(rx, top + 1, rz);
+                                    }
+                                }
+                            } else {
+                                // Roble/abedul: copa por capas redondeada (no una esfera perfecta) con rama lateral opcional
+                                leaf_disc(lx, crown_y + 2, lz, 1, 500, false);
+                                leaf_disc(lx, crown_y + 1, lz, 2, 501, true);
+                                leaf_disc(lx, crown_y,     lz, 2, 502, false);
+                                leaf_disc(lx, crown_y - 1, lz, (tree_h >= 5) ? 3 : 2, 503, true);
+                                leaf_disc(lx, crown_y - 2, lz, 2, 504, true);
+                                if (tree_h >= 5 && rnd(600, 3) != 0) {
+                                    static const int bd[4][2] = {{1,0},{-1,0},{0,1},{0,-1}};
+                                    int d = rnd(601, 4);
+                                    int by = top + tree_h - 2;
+                                    int bx = lx + bd[d][0], bz = lz + bd[d][1];
+                                    put_wood(bx, by, bz);
+                                    bx += bd[d][0]; bz += bd[d][1];
+                                    put_wood(bx, by + 1, bz);
+                                    leaf_disc(bx, by + 2, bz, 1, 610, false);
+                                    leaf_disc(bx, by + 1, bz, 2, 611, true);
+                                    leaf_disc(bx, by,     bz, 1, 612, false);
                                 }
                             }
                         }
@@ -456,6 +571,177 @@ void Chunk::generate_thread() {
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // --- Decoracion de superficie: rocas y troncos caidos (solo bloques existentes) ---
+        for (int lx = 3; lx < CHUNK_SIZE - 3; ++lx) {
+            for (int lz = 3; lz < CHUNK_SIZE - 3; ++lz) {
+                int col_idx = lz * (CHUNK_SIZE + 1) + lx;
+                int top = top_solid_y[col_idx];
+                const BiomeConfig& biome = col_biomes[col_idx];
+                if (top <= WATER_LEVEL + 1 || top + 3 >= GRID_Y) continue;
+                if (river_cols[col_idx] > 0.1f || alpine_cols[col_idx]) continue;
+
+                int g_wx = cx * CHUNK_SIZE + lx;
+                int g_wz = cz * CHUNK_SIZE + lz;
+                uint32_t dh = (static_cast<uint32_t>(g_wx) * 2246822519U) ^
+                              (static_cast<uint32_t>(g_wz) * 3266489917U) ^
+                              (static_cast<uint32_t>(seed_offset) * 668265263U);
+                dh ^= dh >> 15; dh *= 2654435761U; dh ^= dh >> 13;
+                int roll = (int)(dh % 10000U);
+
+                const auto& sv = voxels[get_idx(lx, top, lz)];
+                bool grassy = (sv.block == Config::GRASS || sv.block == Config::DIRT);
+                bool rocky  = (sv.block == Config::STONE);
+                if (voxels[get_idx(lx, top + 1, lz)].density >= 0.0f) continue; // ya ocupado (arbol, planta solida)
+
+                // Rocas redondeadas: Marching Cubes las suaviza como bloques de piedra naturales
+                bool boulder_biome = (biome.type == BIOME_PLAINS || biome.type == BIOME_TAIGA ||
+                                      biome.type == BIOME_MOUNTAINS || biome.type == BIOME_FOREST);
+                int boulder_chance = (biome.type == BIOME_MOUNTAINS) ? 55 : (biome.type == BIOME_TAIGA ? 40 : 14);
+                if (boulder_biome && (grassy || rocky) && roll < boulder_chance) {
+                    auto set_rock = [&](int bx, int by, int bz, float d) {
+                        if (bx < 0 || bx > CHUNK_SIZE || bz < 0 || bz > CHUNK_SIZE || by < 0 || by >= GRID_Y) return;
+                        auto& v = voxels[get_idx(bx, by, bz)];
+                        if (v.density < 0.0f && v.block == Config::AIR) {
+                            v.block = Config::STONE;
+                            v.density = d;
+                        }
+                    };
+                    bool big = ((dh >> 20) & 3U) == 0U;
+                    set_rock(lx, top + 1, lz, 0.95f);
+                    set_rock(lx + 1, top + 1, lz, 0.5f);
+                    set_rock(lx - 1, top + 1, lz, 0.5f);
+                    set_rock(lx, top + 1, lz + 1, 0.5f);
+                    set_rock(lx, top + 1, lz - 1, 0.5f);
+                    set_rock(lx, top + 2, lz, big ? 0.7f : 0.4f);
+                    if (big) {
+                        set_rock(lx + 1, top + 1, lz + 1, 0.3f);
+                        set_rock(lx - 1, top + 1, lz - 1, 0.3f);
+                        set_rock(lx + 1, top + 2, lz, 0.3f);
+                        set_rock(lx, top + 2, lz + 1, 0.3f);
+                    }
+                    continue;
+                }
+
+                // Troncos caidos horizontales (3-4 bloques) sobre suelo parejo
+                bool log_biome = (biome.type == BIOME_FOREST || biome.type == BIOME_TAIGA || biome.type == BIOME_JUNGLE);
+                if (log_biome && grassy && roll >= 9000 && roll < 9000 + 22) {
+                    bool along_x = ((dh >> 18) & 1U) != 0U;
+                    int len = 3 + (int)((dh >> 22) & 1U);
+                    bool birch = biome.birch_tree_ratio > 0.0f && ((dh >> 24) & 3U) == 0U;
+                    uint8_t log_block = birch ? Config::BIRCH_WOOD : Config::WOOD;
+                    bool ok = true;
+                    for (int s = 0; s < len && ok; ++s) {
+                        int bx = lx + (along_x ? s : 0);
+                        int bz = lz + (along_x ? 0 : s);
+                        if (bx > CHUNK_SIZE - 3 || bz > CHUNK_SIZE - 3) { ok = false; break; }
+                        if (top_solid_y[bz * (CHUNK_SIZE + 1) + bx] != top) { ok = false; break; }
+                        if (voxels[get_idx(bx, top + 1, bz)].density >= 0.0f) ok = false;
+                        if (voxels[get_idx(bx, top, bz)].block == Config::WATER) ok = false;
+                    }
+                    if (ok) {
+                        for (int s = 0; s < len; ++s) {
+                            int bx = lx + (along_x ? s : 0);
+                            int bz = lz + (along_x ? 0 : s);
+                            auto& v = voxels[get_idx(bx, top + 1, bz)];
+                            v.block = log_block;
+                            v.density = 0.55f;
+                        }
+                    }
+                }
+            }
+        }
+
+        // --- Cuevas: estalactitas, estalagmitas y charcas subterraneas ---
+        {
+            struct Spel { int x, y, z; int len; bool hang; };
+            std::vector<Spel> spels;
+            for (int lx = 1; lx < CHUNK_SIZE; ++lx) {
+                for (int lz = 1; lz < CHUNK_SIZE; ++lz) {
+                    int g_wx = cx * CHUNK_SIZE + lx;
+                    int g_wz = cz * CHUNK_SIZE + lz;
+                    int top = top_solid_y[lz * (CHUNK_SIZE + 1) + lx];
+                    for (int y = 8; y <= 70 && y < top - 3; ++y) {
+                        const auto& vc = voxels[get_idx(lx, y, lz)];
+                        if (vc.block != Config::AIR || vc.density >= ISO_SURFACE) continue;
+                        uint32_t sh = (static_cast<uint32_t>(g_wx) * 374761393U) ^
+                                      (static_cast<uint32_t>(g_wz) * 668265263U) ^
+                                      (static_cast<uint32_t>(y) * 2246822519U) ^
+                                      (static_cast<uint32_t>(seed_offset) * 1274126177U);
+                        sh ^= sh >> 13; sh *= 1274126177U; sh ^= sh >> 16;
+                        int roll = (int)(sh % 100U);
+                        const auto& up = voxels[get_idx(lx, y + 1, lz)];
+                        const auto& dn = voxels[get_idx(lx, y - 1, lz)];
+                        if (roll < 6 && up.block == Config::STONE && up.density >= ISO_SURFACE) {
+                            spels.push_back({lx, y, lz, 1 + (int)((sh >> 8) % 3U), true});
+                        } else if (roll >= 94 && dn.block == Config::STONE && dn.density >= ISO_SURFACE) {
+                            spels.push_back({lx, y, lz, 1 + (int)((sh >> 8) % 3U), false});
+                        }
+                    }
+                }
+            }
+            for (const auto& sp : spels) {
+                for (int i = 0; i < sp.len; ++i) {
+                    int yy = sp.hang ? (sp.y - i) : (sp.y + i);
+                    if (yy < 1 || yy >= GRID_Y - 1) break;
+                    auto& v = voxels[get_idx(sp.x, yy, sp.z)];
+                    if (v.block != Config::AIR || v.density >= ISO_SURFACE) break;
+                    v.block = Config::STONE;
+                    v.density = std::max(0.12f, 0.75f - 0.28f * (float)i);
+                }
+            }
+
+            // Charcas: 1-2 sitios por chunk, relleno horizontal acotado (si se fuga, se cancela)
+            for (int site = 0; site < 3; ++site) {
+                uint32_t ph2 = (static_cast<uint32_t>(cx) * 73856093U) ^
+                               (static_cast<uint32_t>(cz) * 19349663U) ^
+                               (static_cast<uint32_t>(site + 1) * 83492791U) ^
+                               (static_cast<uint32_t>(Config::WORLD_SEED) * 2654435761U);
+                ph2 ^= ph2 >> 15; ph2 *= 2246822519U; ph2 ^= ph2 >> 13;
+                int sx0 = 3 + (int)(ph2 % (uint32_t)(CHUNK_SIZE - 5));
+                int sz0 = 3 + (int)((ph2 >> 8) % (uint32_t)(CHUNK_SIZE - 5));
+                if (((ph2 >> 20) % 3U) == 0U) continue;
+                int top = top_solid_y[sz0 * (CHUNK_SIZE + 1) + sx0];
+                for (int y = 10; y <= 28 && y < top - 4; ++y) {
+                    const auto& vc = voxels[get_idx(sx0, y, sz0)];
+                    const auto& dn = voxels[get_idx(sx0, y - 1, sz0)];
+                    if (vc.block != Config::AIR || vc.density >= ISO_SURFACE) continue;
+                    if (dn.density < ISO_SURFACE || dn.block == Config::WATER) continue;
+                    // BFS horizontal en el nivel y
+                    std::vector<int> cells;
+                    std::vector<char> seen((CHUNK_SIZE + 1) * (CHUNK_SIZE + 1), 0);
+                    cells.push_back(sz0 * (CHUNK_SIZE + 1) + sx0);
+                    seen[cells[0]] = 1;
+                    bool leak = false;
+                    for (size_t qi = 0; qi < cells.size() && !leak; ++qi) {
+                        int cxl = cells[qi] % (CHUNK_SIZE + 1);
+                        int czl = cells[qi] / (CHUNK_SIZE + 1);
+                        if (cxl <= 1 || cxl >= CHUNK_SIZE - 1 || czl <= 1 || czl >= CHUNK_SIZE - 1 || cells.size() > 70) { leak = true; break; }
+                        const auto& under = voxels[get_idx(cxl, y - 1, czl)];
+                        if (under.density < ISO_SURFACE) { leak = true; break; }
+                        const int nd[4][2] = {{1,0},{-1,0},{0,1},{0,-1}};
+                        for (int d = 0; d < 4; ++d) {
+                            int nx = cxl + nd[d][0], nz = czl + nd[d][1];
+                            int ni = nz * (CHUNK_SIZE + 1) + nx;
+                            if (seen[ni]) continue;
+                            const auto& nv = voxels[get_idx(nx, y, nz)];
+                            if (nv.block == Config::AIR && nv.density < ISO_SURFACE) {
+                                seen[ni] = 1;
+                                cells.push_back(ni);
+                            }
+                        }
+                    }
+                    if (!leak && cells.size() >= 3) {
+                        for (int ci : cells) {
+                            int cxl = ci % (CHUNK_SIZE + 1);
+                            int czl = ci / (CHUNK_SIZE + 1);
+                            voxels[get_idx(cxl, y, czl)].block = Config::WATER;
+                        }
+                    }
+                    break;
                 }
             }
         }
@@ -484,8 +770,18 @@ void Chunk::generate_thread() {
         }
     }
 
-    for (int i = 0; i < total_blocks; ++i) {
-        voxels[i].water = (voxels[i].block == Config::WATER) ? 8 : 0;
+    if (!loaded) {
+        for (int i = 0; i < total_blocks; ++i) {
+            voxels[i].water = (voxels[i].block == Config::WATER) ? 8 : 0;
+        }
+    } else {
+        for (int i = 0; i < total_blocks; ++i) {
+            if (voxels[i].block == Config::WATER && voxels[i].water == 0) {
+                voxels[i].water = 8;
+            } else if (voxels[i].block != Config::WATER) {
+                voxels[i].water = 0;
+            }
+        }
     }
 
     {
@@ -495,7 +791,11 @@ void Chunk::generate_thread() {
                 int i = get_idx(e.x, e.y, e.z);
                 voxels[i].block = e.type;
                 voxels[i].rotation = e.rotation;
-                voxels[i].density = (e.type == Config::AIR || e.type == Config::WATER) ? -1.0f : 1.0f;
+                if (e.type == Config::AIR || e.type == Config::WATER) {
+                    if (voxels[i].density >= Config::ISO_SURFACE) voxels[i].density = -1.0f;
+                } else {
+                    voxels[i].density = 1.0f;
+                }
                 voxels[i].water = (e.type == Config::WATER) ? 8 : 0;
             }
             pending_edits.clear();
@@ -575,10 +875,12 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
             if (dx == 0 && dz == 0) {
                 l_cache.chunks[1][1] = voxels_ptr;
             } else {
-                neighbors[dx + 1][dz + 1] = g_world->get_chunk_shared(cx + dx, cz + dz);
-                if (neighbors[dx + 1][dz + 1] && !neighbors[dx + 1][dz + 1]->voxels.empty()) {
-                    l_cache.chunks[dx + 1][dz + 1] = neighbors[dx + 1][dz + 1]->voxels.data();
+                auto nb = g_world->get_chunk_shared(cx + dx, cz + dz);
+                if (nb && nb->is_ready.load() && !nb->voxels.empty()) {
+                    neighbors[dx + 1][dz + 1] = nb;
+                    l_cache.chunks[dx + 1][dz + 1] = nb->voxels.data();
                 } else {
+                    neighbors[dx + 1][dz + 1] = nullptr;
                     l_cache.chunks[dx + 1][dz + 1] = nullptr;
                 }
             }
@@ -883,7 +1185,7 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
     if (neighbors[0][1]) n_data[2] = neighbors[0][1]->voxels.data();
     if (neighbors[2][1]) n_data[3] = neighbors[2][1]->voxels.data();
     build_construction_mesh(voxels_ptr, local_light_grid.data(), sub_mask, n_data[0], n_data[1], n_data[2], n_data[3]);
-    build_water_mesh(voxels_ptr, lod, sub_mask);
+    build_water_mesh(voxels_ptr, lod, sub_mask, local_light_grid.data());
 }
 
 void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const uint8_t* light_grid, uint8_t sub_mask,
@@ -1390,238 +1692,522 @@ void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const u
     }
 }
 
-void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8_t sub_mask) {
-    std::vector<Vector3> lw_vertices, lw_normals;
-    std::vector<Vector2> lw_uvs, lw_uvs2;
-    std::vector<Color> lw_colors;
+void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8_t sub_mask, const uint8_t* light_grid_ptr) {
+    (void)lod;
+    int min_sub = 0;
+    while (min_sub < Config::NUM_SUBCHUNKS && !(sub_mask & (1 << min_sub))) min_sub++;
+    int max_sub = Config::NUM_SUBCHUNKS - 1;
+    while (max_sub >= 0 && !(sub_mask & (1 << max_sub))) max_sub--;
+    if (min_sub > max_sub) return;
 
-    int wx = CHUNK_SIZE + 1;
-    int wz = CHUNK_SIZE + 1;
-    std::vector<float> col_height(wx * wz, -100.0f);
-    
-    for (int x = 0; x < wx; ++x) {
-        for (int z = 0; z < wz; ++z) {
-            float water_top = -100.0f;
-            for (int y = GRID_Y - 1; y >= 0; --y) {
-                int i = get_idx(x, y, z);
-                if (water_top < -50.0f && voxels_ptr[i].water > 0) {
-                    float drop = 0.05f + (8 - voxels_ptr[i].water) * 0.10f;
-                    water_top = (float)y - drop;
+    int ly_start = std::max(1, min_sub * Config::SUBCHUNK_SIZE);
+    int ly_end = std::min(Config::GRID_Y - 1, (max_sub + 1) * Config::SUBCHUNK_SIZE);
+
+    std::vector<uint8_t> light_copy;
+    const uint8_t* active_light = light_grid_ptr;
+    if (!active_light) {
+        std::lock_guard<std::mutex> lock(mesh_mutex);
+        if (!light_grid.empty()) {
+            light_copy = light_grid;
+            active_light = light_copy.data();
+        }
+    }
+
+    // Grab neighbor chunks for seamless water across chunk borders
+    std::shared_ptr<Chunk> nb_chunks[3][3];
+    const Config::VoxelData* nb_data[3][3] = {};
+    nb_data[1][1] = voxels_ptr;
+    if (g_world) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            for (int dz = -1; dz <= 1; ++dz) {
+                if (dx == 0 && dz == 0) continue;
+                auto nb = g_world->get_chunk_shared(cx + dx, cz + dz);
+                if (nb && nb->is_ready.load() && !nb->voxels.empty()) {
+                    nb_chunks[dx + 1][dz + 1] = nb;
+                    nb_data[dx + 1][dz + 1] = nb->voxels.data();
                 }
-                
-                if (voxels_ptr[i].density >= ISO_SURFACE) {
-                    break;
-                }
-            }
-            if (water_top > -50.0f) {
-                col_height[z * wx + x] = water_top;
             }
         }
     }
 
-    // Extend water heights to adjacent land columns so shore bilinear interpolation remains flat
-    std::vector<float> smoothed_height = col_height;
-    for (int pass = 0; pass < 3; ++pass) {
-        std::vector<float> temp = smoothed_height;
-        for (int x = 0; x < wx; ++x) {
-            for (int z = 0; z < wz; ++z) {
-                if (smoothed_height[z * wx + x] < -50.0f) {
-                    float max_h = -100.0f;
-                    for (int dx = -1; dx <= 1; ++dx) {
-                        for (int dz = -1; dz <= 1; ++dz) {
-                            int nx = x + dx;
-                            int nz = z + dz;
-                            if (nx >= 0 && nx < wx && nz >= 0 && nz < wz) {
-                                if (smoothed_height[nz * wx + nx] > -50.0f) {
-                                    max_h = std::max(max_h, smoothed_height[nz * wx + nx]);
-                                }
-                            }
+    const int stride_z = Config::CHUNK_SIZE + 1;
+    const int stride_y = stride_z * stride_z;
+
+    auto get_voxel = [&](int lx, int ly, int lz) -> Config::VoxelData {
+        if (ly < 0 || ly >= Config::GRID_Y) return {-1.0f, Config::AIR, 0, 0};
+        if (lx >= 0 && lx <= Config::CHUNK_SIZE && lz >= 0 && lz <= Config::CHUNK_SIZE) {
+            return voxels_ptr[ly * stride_y + lz * stride_z + lx];
+        }
+        int dcx = 0, dcz = 0;
+        int nlx = lx, nlz = lz;
+        if (lx < 0) { dcx = -1; nlx = lx + Config::CHUNK_SIZE; }
+        else if (lx > Config::CHUNK_SIZE) { dcx = 1; nlx = lx - Config::CHUNK_SIZE; }
+        if (lz < 0) { dcz = -1; nlz = lz + Config::CHUNK_SIZE; }
+        else if (lz > Config::CHUNK_SIZE) { dcz = 1; nlz = lz - Config::CHUNK_SIZE; }
+        if (nlx >= 0 && nlx <= Config::CHUNK_SIZE && nlz >= 0 && nlz <= Config::CHUNK_SIZE) {
+            const Config::VoxelData* ptr = nb_data[dcx + 1][dcz + 1];
+            if (ptr) return ptr[ly * stride_y + nlz * stride_z + nlx];
+        }
+        int clx = std::clamp(lx, 0, Config::CHUNK_SIZE);
+        int clz = std::clamp(lz, 0, Config::CHUNK_SIZE);
+        return voxels_ptr[ly * stride_y + clz * stride_z + clx];
+    };
+
+    auto is_solid_voxel = [&](const Config::VoxelData& v) -> bool {
+        if (v.block == Config::AIR || v.block == Config::WATER || v.water > 0) return false;
+        if (v.block == Config::TALL_GRASS || v.block == Config::RED_MUSHROOM ||
+            v.block == Config::BROWN_MUSHROOM || v.block == Config::DEAD_BUSH ||
+            v.block == Config::TORCH) return false;
+        auto it = Config::BLOCKS.find(v.block);
+        if (it == Config::BLOCKS.end()) return v.density >= Config::ISO_SURFACE;
+        const auto& bt = it->second;
+        if (bt.shape == Config::SHAPE_TORCH || bt.shape == Config::SHAPE_FLUID) return false;
+        if (bt.shape == Config::SHAPE_TERRAIN) return v.density >= Config::ISO_SURFACE;
+        return true;
+    };
+
+    auto is_smooth_terrain_solid = [&](const Config::VoxelData& v) -> bool {
+        if (v.block == Config::AIR || v.block == Config::WATER || v.water > 0) return false;
+        if (v.density < Config::ISO_SURFACE) return false;
+        auto it = Config::BLOCKS.find(v.block);
+        if (it == Config::BLOCKS.end()) return true;
+        return it->second.shape == Config::SHAPE_TERRAIN;
+    };
+
+    // Exact Marching Cubes terrain floor height below (x, y, z)
+    auto get_terrain_floor_y = [&](int x, int y, int z) -> float {
+        Config::VoxelData v_hi = get_voxel(x, y, z);
+        Config::VoxelData v_lo = get_voxel(x, y - 1, z);
+        float d_hi = v_hi.density;
+        float d_lo = v_lo.density;
+        if (d_lo >= Config::ISO_SURFACE && d_hi < Config::ISO_SURFACE) {
+            float denom = d_lo - d_hi;
+            float t = (denom > 1e-4f) ? (d_lo - Config::ISO_SURFACE) / denom : 0.5f;
+            return (float)(y - 1) + std::clamp(t, 0.0f, 1.0f);
+        }
+        return (float)y - 0.5f;
+    };
+
+    auto get_raw_water = [&](int x, int y, int z) -> uint8_t {
+        return get_voxel(x, y, z).water;
+    };
+
+    // Determine whether water at (x, y, z) is part of a flat hydrostatic pool/lake at ANY layer Y
+    auto is_contained_pool_cell = [&](int x, int y, int z, uint8_t L) -> bool {
+        if (L == 0) return false;
+        if (L >= 8) return true;
+        if (get_raw_water(x, y - 1, z) > 0) return false;
+        if (!is_solid_voxel(get_voxel(x, y - 1, z))) return false;
+        const int dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        int full_nb = 0;
+        int contained_sides = 0;
+        for (int d = 0; d < 4; ++d) {
+            int nx = x + dirs[d][0];
+            int nz = z + dirs[d][1];
+            uint8_t nw = get_raw_water(nx, y, nz);
+            if (nw == 8) full_nb++;
+            if (nw > 0 && get_raw_water(nx, y - 1, nz) == 0) {
+                contained_sides++;
+            } else if (is_solid_voxel(get_voxel(nx, y, nz))) {
+                contained_sides++;
+            }
+        }
+        return (full_nb >= 1 && contained_sides >= 3) || (contained_sides == 4 && L >= 6);
+    };
+
+    // Hydrostatic surface height at ANY height Y (0..127): strictly flat for pools/lakes, smooth gradient for streams/puddles
+    auto get_cell_surface_y = [&](int x, int y, int z) -> float {
+        uint8_t L = get_raw_water(x, y, z);
+        if (L == 0) return -1000.0f;
+        if (get_raw_water(x, y + 1, z) > 0) {
+            return (float)y + 0.5f;
+        }
+        if (is_contained_pool_cell(x, y, z, L)) {
+            return (float)y - 0.06f;
+        }
+        float y_floor = get_terrain_floor_y(x, y, z);
+        float h_hydro = (float)y - 0.44f + ((float)L / 8.0f) * 0.38f;
+        float min_film = 0.10f + ((float)L / 8.0f) * 0.12f;
+        float clamped_floor = std::min((float)y + 0.25f, y_floor);
+        return std::min((float)y + 0.46f, std::max(h_hydro, clamped_floor + min_film));
+    };
+
+    // Compute corner height for node (cx_node, cz_node) at world (cx_node - 0.5, cz_node - 0.5)
+    // shared by cells (cx_node - 1 .. cx_node, cz_node - 1 .. cz_node) around layer iy
+    auto compute_node_height = [&](int cx_node, int iy, int cz_node, float& out_shore_factor) -> float {
+        float sum_h = 0.0f;
+        float sum_w = 0.0f;
+        float max_pool_h = -1000.0f;
+        bool has_pool = false;
+        bool has_drop_to_lower_stream = false;
+        bool has_upper_stream_feeding = false;
+
+        int solid_at_iy = 0;
+        int solid_below_iy = 0;
+
+        for (int dx = -1; dx <= 0; ++dx) {
+            for (int dz = -1; dz <= 0; ++dz) {
+                int nx = cx_node + dx;
+                int nz = cz_node + dz;
+                Config::VoxelData v_same = get_voxel(nx, iy, nz);
+                Config::VoxelData v_down = get_voxel(nx, iy - 1, nz);
+                uint8_t w_same = v_same.water;
+                uint8_t w_up   = get_raw_water(nx, iy + 1, nz);
+                uint8_t w_down = v_down.water;
+
+                if (is_smooth_terrain_solid(v_same)) {
+                    solid_at_iy++;
+                } else if (is_smooth_terrain_solid(v_down)) {
+                    solid_below_iy++;
+                }
+
+                if (w_up > 0) {
+                    if (w_same > 0) {
+                        // Full waterfall column at (nx, iy, nz)
+                        sum_h += ((float)iy + 0.5f) * 1.5f;
+                        sum_w += 1.5f;
+                        if (!is_contained_pool_cell(nx, iy, nz, w_same) || !is_contained_pool_cell(nx, iy + 1, nz, w_up)) {
+                            has_upper_stream_feeding = true;
                         }
+                    } else {
+                        // Neighbor cell (nx, iy + 1, nz) is an upstream step pouring down into our layer iy!
+                        has_upper_stream_feeding = true;
                     }
-                    if (max_h > -50.0f) {
-                        temp[z * wx + x] = max_h;
+                } else if (w_same > 0) {
+                    float ch = get_cell_surface_y(nx, iy, nz);
+                    if (is_contained_pool_cell(nx, iy, nz, w_same)) {
+                        has_pool = true;
+                        max_pool_h = std::max(max_pool_h, ch);
                     }
+                    sum_h += ch;
+                    sum_w += 1.0f;
+                } else if (w_down > 0 && !is_solid_voxel(v_same)) {
+                    // Neighbor cell has no water at iy, but has water at iy - 1 (stream drops down across this edge)
+                    has_drop_to_lower_stream = true;
                 }
             }
         }
-        smoothed_height = temp;
-    }
-    col_height = smoothed_height;
 
-    // 3D volumetric Marching Cubes
-    int total_blocks = wx * GRID_Y * wz;
-    std::vector<float> water_density(total_blocks, 1.0f);
-    for (int i = 0; i < total_blocks; ++i) {
-        if (voxels_ptr[i].block == Config::WATER) {
-            water_density[i] = -1.0f;
+        // Smooth shoreline & depth factor:
+        // - Corners directly touching solid terrain at iy: 0.75 (shoreline edge)
+        // - Corners over 1-block-deep water (solid at iy - 1): 0.28 (shallow shelf)
+        // - Corners over 2+ blocks of water: 0.0 (deep water)
+        if (solid_at_iy > 0) {
+            out_shore_factor = 0.75f;
+        } else if (solid_below_iy > 0) {
+            out_shore_factor = 0.28f * ((float)solid_below_iy / 4.0f) + 0.12f;
+        } else {
+            out_shore_factor = 0.0f;
         }
-    }
 
-    std::vector<Vector3> dummy_t_verts, dummy_t_norms;
-    std::vector<Vector2> dummy_t_uvs, dummy_t_uvs2;
-    std::vector<Color> dummy_t_cols;
-    mc::generate(voxels_ptr, water_density.data(), wx, GRID_Y, wz, ISO_SURFACE, Config::WATER, 
-                 lw_vertices, lw_normals, lw_uvs, lw_uvs2, lw_colors, 
-                 dummy_t_verts, dummy_t_norms, dummy_t_uvs, dummy_t_uvs2, dummy_t_cols,
-                 0.0f, 0.0f, 0, lod);
+        // Flat hydrostatic pools and lakes always stay strictly flat at max_pool_h (never dip in deep water!)
+        if (has_pool) return max_pool_h;
+
+        // Stream flowing down a 1-block trench/slope:
+        // Upper cell lowers its downstream edge to (iy - 0.5f), and lower cell raises its upstream edge to (iy + 0.5f)
+        // so both cells meet seamlessly at the exact same Y height!
+        if (has_upper_stream_feeding) return (float)iy + 0.5f;
+        if (has_drop_to_lower_stream) return (float)iy - 0.5f;
+
+        if (sum_w > 0.0f) return sum_h / sum_w;
+        return (float)iy - 0.15f;
+    };
+
+    // Compute 2D horizontal flow direction for UV scrolling & normal ripple orientation
+    auto compute_flow_dir = [&](int x, int y, int z, float h_nw, float h_ne, float h_sw, float h_se) -> Vector2 {
+        float fx = (h_nw + h_sw) * 0.5f - (h_ne + h_se) * 0.5f;
+        float fz = (h_nw + h_ne) * 0.5f - (h_sw + h_se) * 0.5f;
+
+        const int dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        int cur_w = (int)get_raw_water(x, y, z);
+        for (int d = 0; d < 4; ++d) {
+            int nx = x + dirs[d][0];
+            int nz = z + dirs[d][1];
+            int nw = (int)get_raw_water(nx, y, nz);
+            if (nw > 0) {
+                float diff = (float)(cur_w - nw) * 0.14f;
+                fx += dirs[d][0] * diff;
+                fz += dirs[d][1] * diff;
+            } else if (get_raw_water(nx, y - 1, nz) > 0) {
+                fx += dirs[d][0] * 0.55f;
+                fz += dirs[d][1] * 0.55f;
+            }
+        }
+        float len = std::sqrt(fx * fx + fz * fz);
+        if (len > 1.0f) {
+            fx /= len;
+            fz /= len;
+        }
+        return {fx, fz};
+    };
+
+    const auto& water_bt = Config::BLOCKS.at(Config::WATER);
+    const float tw = 1.0f / (float)Config::TILES_ATLAS_COLS;
+    const float th = 1.0f / (float)Config::TILES_ATLAS_ROWS;
+    const float tile_u0 = water_bt.tex_x * tw;
+    const float tile_v0 = ((float)Config::TILES_ATLAS_ROWS - 1.0f - (float)water_bt.tex_y) * th;
+    const float pad_u = tw * 0.08f;
+    const float pad_v = th * 0.08f;
+    const float u_min = tile_u0 + pad_u;
+    const float u_max = tile_u0 + tw - pad_u;
+    const float v_min = tile_v0 + pad_v;
+    const float v_max = tile_v0 + th - pad_v;
 
     std::vector<Vector3> fw_vertices, fw_normals;
     std::vector<Vector2> fw_uvs, fw_uvs2;
     std::vector<Color> fw_colors;
 
-    auto sample_height = [&](float px, float pz) -> float {
-        px = std::max(0.0f, std::min((float)Config::CHUNK_SIZE, px));
-        pz = std::max(0.0f, std::min((float)Config::CHUNK_SIZE, pz));
-        int x0 = (int)px;
-        int z0 = (int)pz;
-        int x1 = std::min(x0 + 1, (int)Config::CHUNK_SIZE);
-        int z1 = std::min(z0 + 1, (int)Config::CHUNK_SIZE);
-        float tx = px - x0;
-        float tz = pz - z0;
-        float h00 = col_height[z0 * wx + x0];
-        float h10 = col_height[z0 * wx + x1];
-        float h01 = col_height[z1 * wx + x0];
-        float h11 = col_height[z1 * wx + x1];
-        float h0 = h00 * (1.0f - tx) + h10 * tx;
-        float h1 = h01 * (1.0f - tx) + h11 * tx;
-        return h0 * (1.0f - tz) + h1 * tz;
+    auto sample_vert_light = [&](const Vector3& local_v, const Vector3& n) -> Vector2 {
+        if (!active_light) return {1.0f, 0.0f};
+        float sx = std::clamp(local_v.x, 0.0f, (float)Config::CHUNK_SIZE);
+        float sy = std::clamp(local_v.y, 0.0f, (float)(Config::GRID_Y - 1));
+        float sz = std::clamp(local_v.z, 0.0f, (float)Config::CHUNK_SIZE);
+        auto lv = VoxelLighting::sample_smooth_light(active_light, Config::CHUNK_SIZE + 1, Config::GRID_Y, Config::CHUNK_SIZE + 1, sx, sy, sz, n);
+        return {lv.sunlight, lv.blocklight};
     };
 
-    auto get_foam_alpha = [&](Vector3 v) -> unsigned char {
-        float fx = std::max(0.0f, std::min((float)Config::CHUNK_SIZE, v.x));
-        float fz = std::max(0.0f, std::min((float)Config::CHUNK_SIZE, v.z));
-        
-        int x0 = (int)fx;
-        int z0 = (int)fz;
-        int x1 = std::min(x0 + 1, (int)Config::CHUNK_SIZE);
-        int z1 = std::min(z0 + 1, (int)Config::CHUNK_SIZE);
-        
-        float tx = fx - x0;
-        float tz = fz - z0;
-        
-        int w = Config::CHUNK_SIZE + 1;
-        auto get_d = [&](int x, int y, int z) {
-            if (y < 0 || y >= Config::GRID_Y) return 0.0f;
-            int idx = y * w * w + z * w + x;
-            return voxels_ptr[idx].density;
-        };
-        
-        float exact_depth = 3.0f; // Default deep
-        int base_y = std::round(v.y);
-        
-        for (int dy = 0; dy <= 2; ++dy) {
-            int y = base_y - dy;
-            float d00 = get_d(x0, y, z0);
-            float d10 = get_d(x1, y, z0);
-            float d01 = get_d(x0, y, z1);
-            float d11 = get_d(x1, y, z1);
-            
-            float d0 = d00 * (1.0f - tx) + d10 * tx;
-            float d1 = d01 * (1.0f - tx) + d11 * tx;
-            float d = d0 * (1.0f - tz) + d1 * tz;
-            
-            if (d >= 0.0f) {
-                exact_depth = (float)dy - d;
-                if (exact_depth < 0.0f) exact_depth = 0.0f;
-                break;
-            }
-        }
-        
-        float max_depth = 2.0f; 
-        float normalized = exact_depth / max_depth;
-        normalized = std::max(0.0f, std::min(1.0f, normalized));
-        
-        return (unsigned char)((1.0f - normalized) * 255.0f);
-    };
-
-    auto is_flowing_water = [&](int x, int y, int z) -> bool {
-        if (x < 0 || x > Config::CHUNK_SIZE || z < 0 || z > Config::CHUNK_SIZE || y < 0 || y >= Config::GRID_Y) return false;
-        int idx = y * wx * wx + z * wx + x;
-        if (voxels_ptr[idx].block != Config::WATER) return false;
-        if (voxels_ptr[idx].water < 8) return true;
-        if (y > 0) {
-            int down_idx = (y - 1) * wx * wx + z * wx + x;
-            if (voxels_ptr[down_idx].block == Config::AIR) return true;
-        }
-        return false;
-    };
-
-    for (size_t i = 0; i < lw_vertices.size(); i += 3) {
-        Vector3 v0 = lw_vertices[i];
-        Vector3 v1 = lw_vertices[i+1];
-        Vector3 v2 = lw_vertices[i+2];
-
-        Vector3 u_init = { v1.x - v0.x, v1.y - v0.y, v1.z - v0.z };
-        Vector3 v_init = { v2.x - v0.x, v2.y - v0.y, v2.z - v0.z };
-        Vector3 n_init = {
-            u_init.y * v_init.z - u_init.z * v_init.y,
-            u_init.z * v_init.x - u_init.x * v_init.z,
-            u_init.x * v_init.y - u_init.y * v_init.x
-        };
-        float len_init = std::sqrt(n_init.x * n_init.x + n_init.y * n_init.y + n_init.z * n_init.z);
-        if (len_init < 0.0001f) continue;
-        n_init.x /= len_init; n_init.y /= len_init; n_init.z /= len_init;
-
-        Vector3 vc = { (v0.x + v1.x + v2.x) / 3.0f, (v0.y + v1.y + v2.y) / 3.0f, (v0.z + v1.z + v2.z) / 3.0f };
-        int ix = std::clamp((int)std::floor(vc.x), 0, Config::CHUNK_SIZE);
-        int iy = std::clamp((int)std::floor(vc.y), 0, Config::GRID_Y - 1);
-        int iz = std::clamp((int)std::floor(vc.z), 0, Config::CHUNK_SIZE);
-
-        bool flowing = is_flowing_water(ix, iy, iz);
-
-        // En lagos (agua en reposo): eliminar toda la geometría 3D (paredes laterales y fondo)
-        // Conservar EXCLUSIVAMENTE la superficie superior horizontal
-        if (!flowing) {
-            float sh = sample_height(vc.x, vc.z);
-            bool is_top_surface = (n_init.y < -0.5f && vc.y > sh - 0.5f);
-            if (!is_top_surface) {
-                continue;
-            }
-            v0.y = sample_height(v0.x, v0.z);
-            v1.y = sample_height(v1.x, v1.z);
-            v2.y = sample_height(v2.x, v2.z);
+    auto emit_tri = [&](const Vector3& a, const Vector3& b, const Vector3& c,
+                        const Vector2& uva, const Vector2& uvb, const Vector2& uvc,
+                        const Color& ca, const Color& cb, const Color& cc,
+                        const Vector3* custom_n = nullptr) {
+        Vector3 n;
+        if (custom_n) {
+            n = *custom_n;
         } else {
-            auto apply_slant = [&](Vector3& v) {
-                float sh = sample_height(v.x, v.z);
-                if (sh > 0.0f && v.y > sh - 0.5f) {
-                    v.y = sh;
-                }
+            Vector3 u = {b.x - a.x, b.y - a.y, b.z - a.z};
+            Vector3 v = {c.x - a.x, c.y - a.y, c.z - a.z};
+            n = {
+                u.y * v.z - u.z * v.y,
+                u.z * v.x - u.x * v.z,
+                u.x * v.y - u.y * v.x
             };
-
-            apply_slant(v0);
-            apply_slant(v1);
-            apply_slant(v2);
+            float len = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+            if (len < 1e-5f) return;
+            n.x /= len; n.y /= len; n.z /= len;
         }
 
-        // Recalculate normal for triangles
-        Vector3 u = { v1.x - v0.x, v1.y - v0.y, v1.z - v0.z };
-        Vector3 v = { v2.x - v0.x, v2.y - v0.y, v2.z - v0.z };
-        Vector3 n = {
-            u.y * v.z - u.z * v.y,
-            u.z * v.x - u.x * v.z,
-            u.x * v.y - u.y * v.x
+        fw_vertices.push_back(a); fw_vertices.push_back(b); fw_vertices.push_back(c);
+        fw_normals.push_back(n);  fw_normals.push_back(n);  fw_normals.push_back(n);
+        fw_uvs.push_back(uva);    fw_uvs.push_back(uvb);    fw_uvs.push_back(uvc);
+        fw_uvs2.push_back(sample_vert_light(a, n));
+        fw_uvs2.push_back(sample_vert_light(b, n));
+        fw_uvs2.push_back(sample_vert_light(c, n));
+        fw_colors.push_back(ca);  fw_colors.push_back(cb);  fw_colors.push_back(cc);
+    };
+
+    auto make_water_color = [&](Vector2 flow, bool is_flowing_cell, float shore_foam) -> Color {
+        uint8_t r = (uint8_t)std::clamp((int)((flow.x * 0.5f + 0.5f) * 255.0f), 0, 255);
+        uint8_t g = (uint8_t)std::clamp((int)((flow.y * 0.5f + 0.5f) * 255.0f), 0, 255);
+        uint8_t b = is_flowing_cell ? 255 : 0;
+        uint8_t a = (uint8_t)std::clamp((int)(shore_foam * 255.0f), 0, 255);
+        return {r, g, b, a};
+    };
+
+    // Adjust corner XZ at height y_vert: push shoreline corners into smooth terrain so the water surface
+    // tucks seamlessly under Marching Cubes banks without jagged teeth or shoreline gaps.
+    auto adjust_corner_xz = [&](int cx_node, int cz_node, float y_vert,
+                                float& io_x, float& io_z) {
+        io_x = (float)cx_node - 0.5f;
+        io_z = (float)cz_node - 0.5f;
+
+        int y0 = (int)std::floor(y_vert);
+        float t = std::clamp(y_vert - (float)y0, 0.0f, 1.0f);
+        auto is_smooth_solid_at_y = [&](int vx, int vz) -> bool {
+            Config::VoxelData v0 = get_voxel(vx, y0, vz);
+            Config::VoxelData v1 = get_voxel(vx, y0 + 1, vz);
+            if (!is_smooth_terrain_solid(v0) && !is_smooth_terrain_solid(v1)) return false;
+            float d = v0.density * (1.0f - t) + v1.density * t;
+            return d >= Config::ISO_SURFACE;
         };
-        float len = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
-        if (len < 0.0001f) {
-            continue;
-        }
-        n.x /= len; n.y /= len; n.z /= len;
 
-        fw_vertices.push_back(v0); fw_vertices.push_back(v1); fw_vertices.push_back(v2);
-        fw_normals.push_back(n); fw_normals.push_back(n); fw_normals.push_back(n);
-        fw_uvs.push_back(lw_uvs[i]); fw_uvs.push_back(lw_uvs[i+1]); fw_uvs.push_back(lw_uvs[i+2]);
-        fw_uvs2.push_back(lw_uvs2[i]); fw_uvs2.push_back(lw_uvs2[i+1]); fw_uvs2.push_back(lw_uvs2[i+2]);
-        
-        Color c0 = lw_colors[i]; c0.a = get_foam_alpha(v0);
-        Color c1 = lw_colors[i+1]; c1.a = get_foam_alpha(v1);
-        Color c2 = lw_colors[i+2]; c2.a = get_foam_alpha(v2);
-        fw_colors.push_back(c0); fw_colors.push_back(c1); fw_colors.push_back(c2);
+        bool s00 = is_smooth_solid_at_y(cx_node - 1, cz_node - 1);
+        bool s10 = is_smooth_solid_at_y(cx_node,     cz_node - 1);
+        bool s01 = is_smooth_solid_at_y(cx_node - 1, cz_node);
+        bool s11 = is_smooth_solid_at_y(cx_node,     cz_node);
+
+        int solid_cnt = (s00 ? 1 : 0) + (s10 ? 1 : 0) + (s01 ? 1 : 0) + (s11 ? 1 : 0);
+        if (solid_cnt > 0 && solid_cnt < 4) {
+            float push_x = 0.0f, push_z = 0.0f;
+            if (s00) { push_x -= 1.0f; push_z -= 1.0f; }
+            if (s10) { push_x += 1.0f; push_z -= 1.0f; }
+            if (s01) { push_x -= 1.0f; push_z += 1.0f; }
+            if (s11) { push_x += 1.0f; push_z += 1.0f; }
+            const float extend = (solid_cnt == 1) ? 0.22f : 0.50f;
+            if (push_x < -0.1f) io_x -= extend;
+            else if (push_x > 0.1f) io_x += extend;
+            if (push_z < -0.1f) io_z -= extend;
+            else if (push_z > 0.1f) io_z += extend;
+        }
+    };
+
+    for (int iy = ly_start; iy < ly_end; ++iy) {
+        for (int iz = 0; iz < Config::CHUNK_SIZE; ++iz) {
+            for (int ix = 0; ix < Config::CHUNK_SIZE; ++ix) {
+                uint8_t wL = get_raw_water(ix, iy, iz);
+                if (wL == 0) continue;
+
+                uint8_t w_above = get_raw_water(ix, iy + 1, iz);
+                bool has_w_above = (w_above > 0);
+                bool has_w_below = (get_raw_water(ix, iy - 1, iz) > 0);
+                bool is_pool = is_contained_pool_cell(ix, iy, iz, wL);
+                bool is_submerged_pool = is_pool && has_w_above && is_contained_pool_cell(ix, iy + 1, iz, w_above);
+                bool is_waterfall = (!is_submerged_pool) && (has_w_above || (!is_pool && has_w_below && !is_solid_voxel(get_voxel(ix, iy - 1, iz))));
+
+                float s_nw = 0.0f, s_sw = 0.0f, s_se = 0.0f, s_ne = 0.0f;
+                float h_nw, h_sw, h_se, h_ne;
+
+                if (has_w_above) {
+                    h_nw = h_sw = h_se = h_ne = (float)iy + 0.5f;
+                } else {
+                    h_nw = compute_node_height(ix,     iy, iz,     s_nw);
+                    h_sw = compute_node_height(ix,     iy, iz + 1, s_sw);
+                    h_se = compute_node_height(ix + 1, iy, iz + 1, s_se);
+                    h_ne = compute_node_height(ix + 1, iy, iz,     s_ne);
+                }
+
+                float x_nw, z_nw, x_sw, z_sw, x_se, z_se, x_ne, z_ne;
+                adjust_corner_xz(ix,     iz,     h_nw, x_nw, z_nw);
+                adjust_corner_xz(ix,     iz + 1, h_sw, x_sw, z_sw);
+                adjust_corner_xz(ix + 1, iz + 1, h_se, x_se, z_se);
+                adjust_corner_xz(ix + 1, iz,     h_ne, x_ne, z_ne);
+
+                Vector2 flow = compute_flow_dir(ix, iy, iz, h_nw, h_ne, h_sw, h_se);
+                float flow_mag = std::sqrt(flow.x * flow.x + flow.y * flow.y);
+                bool flowing_flag = (!is_pool && wL < 8) || is_waterfall || (flow_mag > 0.12f);
+
+                // 1. Top Surface (shared-corner quad with smooth bilinear normal so there are zero diagonal creases)
+                if (!has_w_above) {
+                    Vector3 p_nw = {x_nw, h_nw, z_nw};
+                    Vector3 p_sw = {x_sw, h_sw, z_sw};
+                    Vector3 p_se = {x_se, h_se, z_se};
+                    Vector3 p_ne = {x_ne, h_ne, z_ne};
+
+                    Vector3 smooth_top_n = {
+                        (h_nw + h_sw) * 0.5f - (h_ne + h_se) * 0.5f,
+                        1.0f,
+                        (h_nw + h_ne) * 0.5f - (h_sw + h_se) * 0.5f
+                    };
+                    float n_len = std::sqrt(smooth_top_n.x * smooth_top_n.x + smooth_top_n.y * smooth_top_n.y + smooth_top_n.z * smooth_top_n.z);
+                    if (n_len > 1e-5f) {
+                        smooth_top_n.x /= n_len;
+                        smooth_top_n.y /= n_len;
+                        smooth_top_n.z /= n_len;
+                    } else {
+                        smooth_top_n = {0.0f, 1.0f, 0.0f};
+                    }
+
+                    Color c_nw = make_water_color(flow, flowing_flag, s_nw);
+                    Color c_sw = make_water_color(flow, flowing_flag, s_sw);
+                    Color c_se = make_water_color(flow, flowing_flag, s_se);
+                    Color c_ne = make_water_color(flow, flowing_flag, s_ne);
+
+                    Vector2 uv_nw = {u_min, v_min};
+                    Vector2 uv_sw = {u_min, v_max};
+                    Vector2 uv_se = {u_max, v_max};
+                    Vector2 uv_ne = {u_max, v_min};
+
+                    emit_tri(p_nw, p_sw, p_se, uv_nw, uv_sw, uv_se, c_nw, c_sw, c_se, &smooth_top_n);
+                    emit_tri(p_nw, p_se, p_ne, uv_nw, uv_se, uv_ne, c_nw, c_se, c_ne, &smooth_top_n);
+                }
+
+                // Bottom heights for the 4 corners
+                float b_nw, b_sw, b_se, b_ne;
+                if (has_w_above && has_w_below) {
+                    b_nw = b_sw = b_se = b_ne = (float)iy - 0.5f;
+                } else if (has_w_below) {
+                    b_nw = std::min((float)iy - 0.5f, h_nw);
+                    b_sw = std::min((float)iy - 0.5f, h_sw);
+                    b_se = std::min((float)iy - 0.5f, h_se);
+                    b_ne = std::min((float)iy - 0.5f, h_ne);
+                } else {
+                    float fy = get_terrain_floor_y(ix, iy, iz);
+                    b_nw = std::max((float)iy - 0.5f, std::min(h_nw - 0.05f, fy - 0.10f));
+                    b_sw = std::max((float)iy - 0.5f, std::min(h_sw - 0.05f, fy - 0.10f));
+                    b_se = std::max((float)iy - 0.5f, std::min(h_se - 0.05f, fy - 0.10f));
+                    b_ne = std::max((float)iy - 0.5f, std::min(h_ne - 0.05f, fy - 0.10f));
+                }
+
+                float bx_nw, bz_nw, bx_sw, bz_sw, bx_se, bz_se, bx_ne, bz_ne;
+                adjust_corner_xz(ix,     iz,     b_nw, bx_nw, bz_nw);
+                adjust_corner_xz(ix,     iz + 1, b_sw, bx_sw, bz_sw);
+                adjust_corner_xz(ix + 1, iz + 1, b_se, bx_se, bz_se);
+                adjust_corner_xz(ix + 1, iz,     b_ne, bx_ne, bz_ne);
+
+                // 2. Side Walls (for waterfalls and open-air edges; NEVER inside horizontal lake/pool terrain banks!)
+                auto is_face_fully_buried_in_rock = [&](int dx, int dz) -> bool {
+                    Config::VoxelData nv = get_voxel(ix + dx, iy, iz + dz);
+                    return is_solid_voxel(nv) || is_smooth_terrain_solid(nv);
+                };
+
+                const float cx_arr[4] = {x_nw, x_sw, x_se, x_ne};
+                const float cz_arr[4] = {z_nw, z_sw, z_se, z_ne};
+                const float cbx_arr[4] = {bx_nw, bx_sw, bx_se, bx_ne};
+                const float cbz_arr[4] = {bz_nw, bz_sw, bz_se, bz_ne};
+                const float ch_arr[4] = {h_nw, h_sw, h_se, h_ne};
+                const float cb_arr[4] = {b_nw, b_sw, b_se, b_ne};
+
+                auto emit_side_wall = [&](int dx, int dz, int k0, int k1) {
+                    int nx = ix + dx;
+                    int nz = iz + dz;
+                    uint8_t nb_w = get_raw_water(nx, iy, nz);
+                    float ta = ch_arr[k0], ba = cb_arr[k0];
+                    float tb = ch_arr[k1], bb = cb_arr[k1];
+                    if (nb_w > 0) {
+                        bool nb_is_pool = is_contained_pool_cell(nx, iy, nz, nb_w);
+                        bool nb_air_above = (get_raw_water(nx, iy + 1, nz) == 0 && !is_solid_voxel(get_voxel(nx, iy + 1, nz)));
+                        if (!has_w_above || is_submerged_pool || !nb_is_pool || !nb_air_above) return;
+                        float pool_surf = get_cell_surface_y(nx, iy, nz);
+                        ba = std::max(ba, pool_surf);
+                        bb = std::max(bb, pool_surf);
+                    } else if (!is_pool && get_raw_water(nx, iy - 1, nz) > 0 && !has_w_above) {
+                        // Stream ramp connects directly to (nx, iy - 1, nz) at the shared edge
+                        return;
+                    }
+                    if (is_face_fully_buried_in_rock(dx, dz)) return;
+
+                    if (ta - ba < 0.015f && tb - bb < 0.015f) return;
+
+                    Color side_col = make_water_color({0.0f, -1.0f}, true, is_waterfall ? 0.45f : 0.20f);
+                    Vector3 va_bot = {cbx_arr[k0], ba, cbz_arr[k0]};
+                    Vector3 vb_bot = {cbx_arr[k1], bb, cbz_arr[k1]};
+                    Vector3 vb_top = {cx_arr[k1], tb, cz_arr[k1]};
+                    Vector3 va_top = {cx_arr[k0], ta, cz_arr[k0]};
+
+                    Vector2 uv_ab = {u_min, v_max};
+                    Vector2 uv_bb = {u_max, v_max};
+                    Vector2 uv_bt = {u_max, v_min};
+                    Vector2 uv_at = {u_min, v_min};
+
+                    emit_tri(va_bot, vb_bot, vb_top, uv_ab, uv_bb, uv_bt, side_col, side_col, side_col);
+                    emit_tri(va_bot, vb_top, va_top, uv_ab, uv_bt, uv_at, side_col, side_col, side_col);
+                };
+
+                // West (-X: NW->SW), South (+Z: SW->SE), East (+X: SE->NE), North (-Z: NE->NW)
+                emit_side_wall(-1,  0, 0, 1);
+                emit_side_wall( 0,  1, 1, 2);
+                emit_side_wall( 1,  0, 2, 3);
+                emit_side_wall( 0, -1, 3, 0);
+
+                // 3. Bottom Face (when suspended over air)
+                Config::VoxelData v_down = get_voxel(ix, iy - 1, iz);
+                if (v_down.water == 0 && !is_solid_voxel(v_down)) {
+                    Vector3 p0 = {bx_nw, b_nw, bz_nw};
+                    Vector3 p1 = {bx_sw, b_sw, bz_sw};
+                    Vector3 p2 = {bx_se, b_se, bz_se};
+                    Vector3 p3 = {bx_ne, b_ne, bz_ne};
+                    Vector3 bot_n = {0.0f, -1.0f, 0.0f};
+                    Color bot_col = make_water_color(flow, true, 0.2f);
+                    emit_tri(p0, p2, p1, {u_min, v_min}, {u_max, v_max}, {u_min, v_max}, bot_col, bot_col, bot_col, &bot_n);
+                    emit_tri(p0, p3, p2, {u_min, v_min}, {u_max, v_min}, {u_max, v_max}, bot_col, bot_col, bot_col, &bot_n);
+                }
+            }
+        }
     }
 
-    // Reposition water (heights already sampled, only global x/z offset)
+    // Transform vertices to world coordinates
     for (auto& v : fw_vertices) {
-        v.x += cx * CHUNK_SIZE;
-        v.z += cz * CHUNK_SIZE;
+        v.x += cx * Config::CHUNK_SIZE;
+        v.z += cz * Config::CHUNK_SIZE;
     }
 
     {
@@ -1977,6 +2563,7 @@ void Chunk::draw_subchunk_solid(int s, Material& mat_solid, Material& mat_plants
 }
 
 void Chunk::draw_subchunk_water(int s, Material& mat_water, Vector3 camera_pos) {
+    (void)camera_pos;
     if (!is_ready || s < 0 || s >= Config::NUM_SUBCHUNKS) return;
     auto& sc = subchunks[s];
     
@@ -2039,8 +2626,12 @@ void Chunk::set_block(int x, int y, int z, uint8_t type, uint8_t rotation) {
     voxels[i].block = type;
     voxels[i].rotation = rotation;
     
-    if (type == AIR || type == Config::WATER) {
+    if (type == AIR) {
         voxels[i].density = -1.0f;
+    } else if (type == Config::WATER) {
+        if (voxels[i].density >= Config::ISO_SURFACE) {
+            voxels[i].density = -1.0f;
+        }
     } else {
         bool is_terrain = true;
         if (Config::BLOCKS.find(type) != Config::BLOCKS.end()) {
@@ -2064,6 +2655,39 @@ void Chunk::set_block(int x, int y, int z, uint8_t type, uint8_t rotation) {
     is_dirty = true;
     needs_save = true;
     water_only_rebuild = false;
+}
+
+bool Chunk::set_density(int x, int y, int z, float density, uint8_t new_solid_block) {
+    if (x < 0 || x > CHUNK_SIZE || y < 0 || y >= GRID_Y || z < 0 || z > CHUNK_SIZE) return false;
+    std::lock_guard<std::mutex> lock(chunk_mutex);
+    if (generating) return false;
+    int i = get_idx(x, y, z);
+    bool became_air = false;
+    density = std::clamp(density, -1.0f, 1.0f);
+    voxels[i].density = density;
+    if (density < Config::ISO_SURFACE) {
+        if (voxels[i].block != AIR && voxels[i].block != Config::WATER) {
+            auto it = Config::BLOCKS.find(voxels[i].block);
+            if (it == Config::BLOCKS.end() || it->second.shape == Config::SHAPE_TERRAIN) {
+                voxels[i].block = AIR;
+                voxels[i].rotation = 0;
+                became_air = true;
+            }
+        }
+    } else if (voxels[i].block == AIR || voxels[i].block == Config::WATER) {
+        voxels[i].block = new_solid_block;
+        voxels[i].water = 0;
+    }
+
+    int sub_y = std::clamp(y / Config::SUBCHUNK_SIZE, 0, Config::NUM_SUBCHUNKS - 1);
+    uint8_t sub_mask = (1 << sub_y);
+    if (sub_y > 0) sub_mask |= (1 << (sub_y - 1));
+    if (sub_y < Config::NUM_SUBCHUNKS - 1) sub_mask |= (1 << (sub_y + 1));
+    dirty_subchunks_mask.fetch_or(sub_mask);
+    is_dirty = true;
+    needs_save = true;
+    water_only_rebuild = false;
+    return became_air;
 }
 
 void Chunk::rebuild_mesh(bool water_only, uint8_t sub_mask) {
@@ -2123,15 +2747,28 @@ void Chunk::set_water_node(int x, int y, int z, uint8_t level) {
     if (level > 0) {
         voxels[i].block = Config::WATER;
         voxels[i].water = (level > 8) ? 8 : level;
-        voxels[i].density = -1.0f;
+        if (voxels[i].density >= Config::ISO_SURFACE) {
+            voxels[i].density = -1.0f;
+        }
     } else {
         voxels[i].block = Config::AIR;
         voxels[i].water = 0;
-        voxels[i].density = -1.0f;
+        if (voxels[i].density >= Config::ISO_SURFACE) {
+            voxels[i].density = -1.0f;
+        }
     }
     
+    int sub_y = std::clamp(y / Config::SUBCHUNK_SIZE, 0, Config::NUM_SUBCHUNKS - 1);
+    uint8_t sub_mask = (1 << sub_y);
+    if (sub_y > 0) sub_mask |= (1 << (sub_y - 1));
+    if (sub_y < Config::NUM_SUBCHUNKS - 1) sub_mask |= (1 << (sub_y + 1));
+    dirty_subchunks_mask.fetch_or(sub_mask);
+
+    if (!is_dirty.load()) {
+        water_only_rebuild = true;
+    }
     is_dirty = true;
-    water_only_rebuild = true;
+    needs_save = true;
 }
 
 uint8_t Chunk::get_rotation(int x, int y, int z) {

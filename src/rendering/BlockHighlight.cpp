@@ -219,7 +219,14 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
 
         bool is_mining = (!is_hammer && p.ui.selected_slot == 0);
 
-        if (is_hammer) {
+        const bool density_mode = (is_hammer && p.ui.hammer_mode == 1);
+        if (density_mode) {
+            // Modo Densidad: mismo pincel que usa World::smooth_terrain_density -> la vista previa es exacta
+            hammer_density_brush(d_before, d_after, size_x, size_y, size_z,
+                                 h_area.min_dx - off_min_x, h_area.max_dx - off_min_x,
+                                 h_area.min_dz - off_min_z, h_area.max_dz - off_min_z,
+                                 1, 1 + h_area.max_h);
+        } else if (is_hammer) {
             for (int dx = h_area.min_dx; dx <= h_area.max_dx; dx++) {
                 for (int dz = h_area.min_dz; dz <= h_area.max_dz; dz++) {
                     for (int dy = 1; dy <= h_area.max_h; dy++) {
@@ -301,7 +308,38 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
         f_verts.reserve(g_verts.size());
         f_uvs.reserve(g_uvs.size());
 
-        if (is_hammer) {
+        if (density_mode) {
+            // Malla resultante completa dentro del area: las caras que cambian se rellenan (internas),
+            // el resto solo muestra la rejilla de aristas (externas, con descarte de caras traseras)
+            float x_min = (float)(h_area.min_dx - off_min_x) - 0.2f;
+            float x_max = (float)(h_area.max_dx - off_min_x) + 1.2f;
+            float z_min = (float)(h_area.min_dz - off_min_z) - 0.2f;
+            float z_max = (float)(h_area.max_dz - off_min_z) + 1.2f;
+            std::vector<size_t> changed_idx;
+            for (size_t i = 0; i < g_verts.size(); i += 3) {
+                Vector3 vc = {
+                    (g_verts[i].x + g_verts[i+1].x + g_verts[i+2].x) / 3.0f,
+                    (g_verts[i].y + g_verts[i+1].y + g_verts[i+2].y) / 3.0f,
+                    (g_verts[i].z + g_verts[i+1].z + g_verts[i+2].z) / 3.0f
+                };
+                if (vc.x < x_min || vc.x > x_max || vc.z < z_min || vc.z > z_max) continue;
+                float old_d = sample_density(d_before, vc.x, vc.y, vc.z);
+                if (std::abs(old_d) > 0.02f) {
+                    changed_idx.push_back(i);
+                } else {
+                    for (int k = 0; k < 3; ++k) { f_verts.push_back(g_verts[i+k]); f_uvs.push_back(g_uvs[i+k]); }
+                }
+            }
+            f_outer_count = f_verts.size();
+            for (size_t i : changed_idx) {
+                for (int k = 0; k < 3; ++k) {
+                    f_verts.push_back(g_verts[i+k]);
+                    f_uvs.push_back(g_uvs[i+k]);
+                    f_inner_verts.push_back(g_verts[i+k]);
+                    f_inner_uvs.push_back(g_uvs[i+k]);
+                }
+            }
+        } else if (is_hammer) {
             float x_min = (float)(h_area.min_dx - off_min_x) - 0.2f;
             float x_max = (float)(h_area.max_dx - off_min_x) + 1.2f;
             float z_min = (float)(h_area.min_dz - off_min_z) - 0.2f;
@@ -430,8 +468,8 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
         }
 
         // === Líneas unicolor no tan intensas + caras internas 80% transparentes (alpha ~ 50) con tonalidad mínimamente diferente ===
-        Color wire_col = is_hammer ? Color{245, 175, 50, 240} : ((p.ui.selected_slot == 0) ? Color{235, 75, 75, 240} : Color{70, 215, 125, 240});
-        Color inner_face_col = is_hammer ? Color{250, 185, 60, 50} : ((p.ui.selected_slot == 0) ? Color{240, 95, 80, 50} : Color{85, 225, 135, 50});
+        Color wire_col = density_mode ? Color{55, 205, 250, 240} : is_hammer ? Color{245, 175, 50, 240} : ((p.ui.selected_slot == 0) ? Color{235, 75, 75, 240} : Color{70, 215, 125, 240});
+        Color inner_face_col = density_mode ? Color{65, 215, 255, 60} : is_hammer ? Color{250, 185, 60, 50} : ((p.ui.selected_slot == 0) ? Color{240, 95, 80, 50} : Color{85, 225, 135, 50});
 
         // Borde perimetral adaptado a la topografía del terreno para el martillo
         auto get_terrain_height_local = [&](float lx, float lz) -> float {

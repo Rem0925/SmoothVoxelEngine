@@ -616,14 +616,24 @@ void generate(const Config::VoxelData* voxels, const float* custom_density, int 
                             b_primary = Config::WATER;
                             b_secondary = Config::WATER;
                         } else {
-                            auto is_terrain = [](uint8_t b) {
-                                return b != Config::TORCH && b != Config::WATER && b != Config::AIR;
+                            auto is_trunk_block = [](uint8_t b) {
+                                return b == Config::WOOD || b == Config::BIRCH_WOOD || b == Config::CACTUS;
                             };
-                            
-                            if (!is_terrain(b_primary) || !is_terrain(b_secondary)) {
-                                b_secondary = b_primary;
-                            } else if (b_primary > b_secondary) {
-                                std::swap(b_primary, b_secondary);
+                            // Evitar que el césped o la tierra suban por la base de los troncos de árboles o cactus
+                            if (std::abs(n.y) < 0.72f && (is_trunk_block(b1) || is_trunk_block(b2) || is_trunk_block(b3))) {
+                                uint8_t tb = is_trunk_block(b1) ? b1 : (is_trunk_block(b2) ? b2 : b3);
+                                b_primary = tb;
+                                b_secondary = tb;
+                            } else {
+                                auto is_terrain = [](uint8_t b) {
+                                    return b != Config::TORCH && b != Config::WATER && b != Config::AIR;
+                                };
+                                
+                                if (!is_terrain(b_primary) || !is_terrain(b_secondary)) {
+                                    b_secondary = b_primary;
+                                } else if (b_primary > b_secondary) {
+                                    std::swap(b_primary, b_secondary);
+                                }
                             }
                         }
 

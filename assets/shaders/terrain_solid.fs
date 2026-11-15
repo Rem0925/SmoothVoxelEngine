@@ -88,9 +88,12 @@ void main()
         surfNormal = vec3(0.0, 1.0, 0.0);
     }
     
-    // Luz Direccional (Sol)
+    // Luz Direccional (Sol) + Rebote Hemisférico y Contraluz Suave
     vec3 lightDir = normalize(vec3(0.6, 0.8, -0.4));
     float diff = max(dot(surfNormal, lightDir), 0.0);
+    float backFill = max(dot(surfNormal, -lightDir), 0.0) * 0.38;
+    float hemi = surfNormal.y * 0.5 + 0.5;
+    float facetShade = 0.72 + 0.28 * max(diff, backFill * 0.55 + hemi * 0.35);
     
     // 1. Luz Solar modulada por el ciclo día/noche con respuesta perceptual suave
     float sunAltitude = clamp(sunDir.y * 1.2 + 0.3, 0.05, 1.0);
@@ -99,19 +102,20 @@ void main()
     // 2. Luz de Antorchas / Bloques (brillante y cálida)
     float blockLight = (fragBlockLight * (0.85 + 0.15 * fragBlockLight)) * 1.3;
 
-    // 3. Luz Total Combinada (luz ambiental mínima en cuevas suaves de 0.07)
-    float ambientCave = 0.07;
+    // 3. Luz Total Combinada (con rebote hemisférico en cuevas y contraluz para evitar siluetas negras planas)
+    float ambientCave = 0.13 + 0.05 * hemi + 0.03 * backFill;
     float voxelLight = clamp(max(max(sunLight, blockLight), ambientCave), 0.0, 1.0);
 
     // 4. Oclusión Ambiental
     float ao = (fragAO > 0.01) ? fragAO : 1.0;
 
     // 5. Iluminación final modulada
-    float lighting = (0.75 + 0.25 * diff) * ao * voxelLight;
+    float lighting = facetShade * mix(0.65, 1.0, ao) * voxelLight;
 
-    // Tinte cálido suave para la luz de antorchas
+    // Tinte cálido para antorchas y ligero rebote azulado de cielo en sombras a contraluz
     vec3 torchWarmth = vec3(1.0, 0.95, 0.85);
-    vec3 finalTint = mix(blockColor, blockColor * torchWarmth, clamp(blockLight, 0.0, 0.5));
+    vec3 shadowSkyBounce = mix(vec3(0.88, 0.94, 1.04), vec3(1.0), clamp(sunLight * 1.8 + blockLight, 0.0, 1.0));
+    vec3 finalTint = mix(blockColor * shadowSkyBounce, blockColor * torchWarmth, clamp(blockLight, 0.0, 0.5));
 
     // Apply vertex color, lighting, and diffuse
     vec4 colorNoAlpha = vec4(finalTint * lighting, 1.0);

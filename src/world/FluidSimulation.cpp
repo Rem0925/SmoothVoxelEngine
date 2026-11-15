@@ -66,13 +66,15 @@ void FluidSimulator::activate(int wx, int wy, int wz) {
 }
 
 void FluidSimulator::activate_neighbors(int wx, int wy, int wz) {
-    activate(wx, wy, wz);
-    activate(wx + 1, wy, wz);
-    activate(wx - 1, wy, wz);
-    activate(wx, wy, wz + 1);
-    activate(wx, wy, wz - 1);
-    if (wy + 1 < Config::GRID_Y) activate(wx, wy + 1, wz);
-    if (wy > 0) activate(wx, wy - 1, wz);
+    for (int dy = -1; dy <= 1; ++dy) {
+        int ny = wy + dy;
+        if (ny < 0 || ny >= Config::GRID_Y) continue;
+        for (int dz = -1; dz <= 1; ++dz) {
+            for (int dx = -1; dx <= 1; ++dx) {
+                activate(wx + dx, ny, wz + dz);
+            }
+        }
+    }
 }
 
 void FluidSimulator::step() {
@@ -289,8 +291,32 @@ void FluidSimulator::set_water_node(const std::vector<std::pair<std::pair<int,in
         }
     };
 
+    auto mark_neighbor_water_dirty = [&](int ccx, int ccz) {
+        auto key = std::make_pair(ccx, ccz);
+        auto it = std::lower_bound(snap.begin(), snap.end(), key, [](const auto& a, const auto& b_key) {
+            if (a.first.first != b_key.first) return a.first.first < b_key.first;
+            return a.first.second < b_key.second;
+        });
+        if (it != snap.end() && it->first == key && it->second->is_ready) {
+            int sub_y = std::clamp(wy / Config::SUBCHUNK_SIZE, 0, Config::NUM_SUBCHUNKS - 1);
+            uint8_t sub_mask = (1 << sub_y);
+            if (sub_y > 0) sub_mask |= (1 << (sub_y - 1));
+            if (sub_y < Config::NUM_SUBCHUNKS - 1) sub_mask |= (1 << (sub_y + 1));
+            it->second->dirty_subchunks_mask.fetch_or(sub_mask);
+            if (!it->second->is_dirty.load()) {
+                it->second->water_only_rebuild = true;
+            }
+            it->second->is_dirty = true;
+        }
+    };
+
     apply(cx, cz, lx, lz);
     if (lx == 0) apply(cx - 1, cz, Config::CHUNK_SIZE, lz);
     if (lz == 0) apply(cx, cz - 1, lx, Config::CHUNK_SIZE);
     if (lx == 0 && lz == 0) apply(cx - 1, cz - 1, Config::CHUNK_SIZE, Config::CHUNK_SIZE);
+
+    if (lx <= 1) mark_neighbor_water_dirty(cx - 1, cz);
+    if (lx >= Config::CHUNK_SIZE - 1) mark_neighbor_water_dirty(cx + 1, cz);
+    if (lz <= 1) mark_neighbor_water_dirty(cx, cz - 1);
+    if (lz >= Config::CHUNK_SIZE - 1) mark_neighbor_water_dirty(cx, cz + 1);
 }

@@ -50,7 +50,7 @@ inline ThreadPool::ThreadPool(size_t threads) : stop(false) {
                     {
                         std::unique_lock<std::mutex> lock(this->queue_mutex);
                         --this->active;
-                        if (this->active == 0) this->idle_condition.notify_all();
+                        if (this->active == 0 && this->tasks.empty()) this->idle_condition.notify_all();
                     }
                 }
             }

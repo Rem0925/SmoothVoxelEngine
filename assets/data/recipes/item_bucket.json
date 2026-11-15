@@ -1,0 +1,15 @@
+{
+  "name": "Cubo Vacio",
+  "result": {
+    "type": "item",
+    "id": 9,
+    "count": 1
+  },
+  "ingredients": [
+    {
+      "type": "item",
+      "id": 4,
+      "count": 3
+    }
+  ]
+}

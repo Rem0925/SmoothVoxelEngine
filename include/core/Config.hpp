@@ -10,7 +10,7 @@
 
 namespace Config {
     inline std::mt19937& rng() {
-        static std::mt19937 gen(std::random_device{}());
+        thread_local std::mt19937 gen(std::random_device{}());
         return gen;
     }
 
@@ -57,6 +57,8 @@ namespace Config {
         ITEM_GOLD_INGOT = 6,
         ITEM_DIAMOND_INGOT = 7,
         ITEM_APPLE = 8,
+        ITEM_BUCKET_EMPTY = 9,
+        ITEM_BUCKET_WATER = 10,
         ITEM_COUNT
     };
 

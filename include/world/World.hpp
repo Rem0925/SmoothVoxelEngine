@@ -28,6 +28,13 @@ struct HammerArea {
 
 HammerArea get_hammer_area(int tier, Vector3 hit, int bx, int bz);
 
+// Pincel de densidad del martillo (Modo 1). Suaviza (promedio 3x3x3) y rebaja las elevaciones por encima del
+// piso de referencia. Opera sobre una rejilla local [y][z][x]; el rango [lx0..lx1]x[ly0..ly1]x[lz0..lz1]
+// es la zona editada y ly0 corresponde al piso de referencia (dy = 0). Se usa tanto en la vista previa como en la edicion real.
+void hammer_density_brush(const std::vector<float>& before, std::vector<float>& after,
+                          int size_x, int size_y, int size_z,
+                          int lx0, int lx1, int lz0, int lz1, int ly0, int ly1);
+
 #include "world/FluidSimulation.hpp"
 
 class World {
@@ -47,12 +54,16 @@ public:
     void stop_simulation();
 
     uint8_t get_block(int wx, int wy, int wz);
+    uint8_t get_water_level(int wx, int wy, int wz);
     uint8_t get_rotation(int wx, int wy, int wz);
     uint8_t get_light(int wx, int wy, int wz);
     float get_density(int wx, int wy, int wz) const;
     float sample_density_trilinear(float x, float y, float z) const;
+    void query_water_state(Vector3 eye_pos, float feet_y, bool& out_feet_in_water, bool& out_body_in_water, bool& out_head_underwater);
     void set_block(int wx, int wy, int wz, uint8_t type, uint8_t rotation = 0);
     int flatten_terrain(int wx, int wy, int wz, const HammerArea& area, int tool_tier, class ItemDropManager* item_drops = nullptr);
+    int smooth_terrain_density(int wx, int wy, int wz, const HammerArea& area, int tool_tier, class ItemDropManager* item_drops = nullptr);
+    bool set_density(int wx, int wy, int wz, float density, uint8_t new_solid_block);
     float get_hammer_mining_hardness(int wx, int wy, int wz, const HammerArea& area, int tool_tier);
     void invalidate_all_meshes();
     float get_spawn_surface_y(float x, float z);

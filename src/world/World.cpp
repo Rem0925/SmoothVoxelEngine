@@ -6,6 +6,7 @@
 sqlite3* db = nullptr;
 ThreadPool global_thread_pool(Config::MAX_WORKER_THREADS);
 #include <rlgl.h>
+#include <GL/gl.h>
 #include <cmath>
 #include <raymath.h>
 #include <algorithm>
@@ -204,14 +205,25 @@ void World::draw(Camera3D camera) {
     rlEnableBackfaceCulling();
 
     // Pass 3: Blended transparent geometry (Water)
-    // El agua debe verse por ambas caras (tanto desde fuera del agua como desde dentro al sumergirse)
-    rlDisableBackfaceCulling();
-    rlDisableDepthMask();
+    // Pre-pase de profundidad (Z-buffer) + Pase de color para evitar caras invertidas en cascadas 3D
+    bool dummy_feet = false, dummy_body = false, cam_underwater = false;
+    query_water_state(camera.position, camera.position.y - Config::PLAYER_EYE_HEIGHT, dummy_feet, dummy_body, cam_underwater);
+
+    if (cam_underwater) {
+        rlDisableBackfaceCulling();
+    } else {
+        rlEnableBackfaceCulling();
+    }
+
+    // Pase 3A: Escribir únicamente la superficie de agua más cercana en el Z-Buffer
+    rlEnableDepthMask();
+    glDepthFunc(GL_LESS);
+    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
 
     for (auto& c : snapshot) {
         if (c && c->is_ready && is_chunk_in_frustum(frustum, c->cx, c->cz)) {
             uint8_t mask = c->water_subchunks_mask.load(std::memory_order_relaxed);
-            if (!mask) continue; // Si este chunk no tiene agua, saltar inmediatamente
+            if (!mask) continue;
             for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
                 if ((mask & (1 << s)) && is_subchunk_in_frustum(frustum, c->cx, s, c->cz)) {
                     c->draw_subchunk_water(s, mat_water, camera.position);
@@ -220,6 +232,24 @@ void World::draw(Camera3D camera) {
         }
     }
 
+    // Pase 3B: Renderizar el agua con mezcla alfa sólo en la capa frontal ganadora (GL_LEQUAL)
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    rlDisableDepthMask();
+    glDepthFunc(GL_LEQUAL);
+
+    for (auto& c : snapshot) {
+        if (c && c->is_ready && is_chunk_in_frustum(frustum, c->cx, c->cz)) {
+            uint8_t mask = c->water_subchunks_mask.load(std::memory_order_relaxed);
+            if (!mask) continue;
+            for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
+                if ((mask & (1 << s)) && is_subchunk_in_frustum(frustum, c->cx, s, c->cz)) {
+                    c->draw_subchunk_water(s, mat_water, camera.position);
+                }
+            }
+        }
+    }
+
+    glDepthFunc(GL_LEQUAL);
     rlEnableDepthMask();
     rlEnableBackfaceCulling();
     rlSetCullFace(RL_CULL_FACE_BACK);
@@ -256,7 +286,7 @@ Chunk* World::get_chunk(int cx, int cz) {
 }
 
 uint8_t World::get_block(int wx, int wy, int wz) {
-
+    if (wy < 0 || wy >= GRID_Y) return AIR;
 
     int cx = std::floor((float)wx / CHUNK_SIZE);
     int cz = std::floor((float)wz / CHUNK_SIZE);
@@ -268,6 +298,95 @@ uint8_t World::get_block(int wx, int wy, int wz) {
         return chunk->get_block(lx, wy, lz);
     }
     return AIR;
+}
+
+uint8_t World::get_water_level(int wx, int wy, int wz) {
+    if (wy < 0 || wy >= GRID_Y) return 0;
+
+    int cx = std::floor((float)wx / CHUNK_SIZE);
+    int cz = std::floor((float)wz / CHUNK_SIZE);
+
+    Chunk* chunk = get_chunk(cx, cz);
+    if (chunk) {
+        int lx = wx - cx * CHUNK_SIZE;
+        int lz = wz - cz * CHUNK_SIZE;
+        return chunk->get_water_level(lx, wy, lz);
+    }
+    return 0;
+}
+
+void World::query_water_state(Vector3 eye_pos, float feet_y, bool& out_feet_in_water, bool& out_body_in_water, bool& out_head_underwater) {
+    out_feet_in_water = false;
+    out_body_in_water = false;
+    out_head_underwater = false;
+
+    auto compute_cell_water_bounds = [&](int wx, int wy, int wz, float& out_floor_y, float& out_surf_y) -> uint8_t {
+        uint8_t L = get_water_level(wx, wy, wz);
+        if (L == 0) return 0;
+
+        float d0 = get_density(wx, wy, wz);
+        float d1 = get_density(wx, wy - 1, wz);
+        if (d1 >= Config::ISO_SURFACE && d0 < Config::ISO_SURFACE) {
+            float denom = d1 - d0;
+            float t = (denom > 1e-4f) ? (d1 - Config::ISO_SURFACE) / denom : 0.5f;
+            out_floor_y = (float)(wy - 1) + std::clamp(t, 0.0f, 1.0f);
+        } else {
+            out_floor_y = (float)wy - 0.5f;
+        }
+
+        if (get_water_level(wx, wy + 1, wz) > 0) {
+            out_surf_y = (float)wy + 0.5f;
+        } else {
+            float h_hydro = (L >= 8)
+                ? ((float)wy - 0.08f)
+                : ((float)wy - 0.46f + ((float)L / 8.0f) * 0.38f);
+            float min_film = 0.10f + ((float)L / 8.0f) * 0.16f;
+            out_surf_y = std::min((float)wy + 0.45f, std::max(h_hydro, out_floor_y + min_film));
+        }
+        return L;
+    };
+
+    // 1. Detección precisa de pies y cuerpo en charcos/piscinas de cualquier altura Y
+    const float offsets[5][2] = {
+        {0.0f, 0.0f}, {0.20f, 0.0f}, {-0.20f, 0.0f}, {0.0f, 0.20f}, {0.0f, -0.20f}
+    };
+    int base_fy = (int)std::floor(feet_y);
+    for (int i = 0; i < 5; ++i) {
+        int bx = (int)std::floor(eye_pos.x + offsets[i][0] + 0.5f);
+        int bz = (int)std::floor(eye_pos.z + offsets[i][1] + 0.5f);
+        for (int dy = 0; dy <= 2; ++dy) {
+            int by = base_fy + dy;
+            float floor_y = 0.0f, surf_y = 0.0f;
+            uint8_t L = compute_cell_water_bounds(bx, by, bz, floor_y, surf_y);
+            if (L == 0) continue;
+
+            // Contacto con los pies (incluso charcos pequeños de nivel 1 sobre terreno Marching Cubes)
+            if (feet_y <= surf_y + 0.16f && (feet_y + 0.75f) >= floor_y) {
+                out_feet_in_water = true;
+            }
+            // Inmersión de cuerpo para nadar / amortiguar caída
+            float immersion = surf_y - feet_y;
+            if ((immersion >= 0.26f && (feet_y + 1.25f) >= floor_y) || (dy >= 1 && L >= 4 && feet_y <= surf_y)) {
+                out_body_in_water = true;
+            }
+        }
+    }
+
+    // 2. Detección exacta de cabeza/cámara bajo la superficie real 3D del agua
+    int hx = (int)std::floor(eye_pos.x + 0.5f);
+    int hz = (int)std::floor(eye_pos.z + 0.5f);
+    int base_hy = (int)std::floor(eye_pos.y);
+    for (int dy = 0; dy <= 1; ++dy) {
+        int hy = base_hy + dy;
+        float floor_y = 0.0f, surf_y = 0.0f;
+        uint8_t L = compute_cell_water_bounds(hx, hy, hz, floor_y, surf_y);
+        if (L > 0 && eye_pos.y < surf_y + 0.02f && eye_pos.y >= floor_y - 0.15f) {
+            out_head_underwater = true;
+            out_body_in_water = true;
+            out_feet_in_water = true;
+            break;
+        }
+    }
 }
 
 uint8_t World::get_rotation(int wx, int wy, int wz) {
@@ -426,6 +545,142 @@ int World::flatten_terrain(int wx, int wy, int wz, const HammerArea& area, int t
         }
     }
     return broken_count;
+}
+
+void hammer_density_brush(const std::vector<float>& before, std::vector<float>& after,
+                          int size_x, int size_y, int size_z,
+                          int lx0, int lx1, int lz0, int lz1, int ly0, int ly1) {
+    auto at = [&](int x, int y, int z) -> float {
+        x = std::clamp(x, 0, size_x - 1);
+        y = std::clamp(y, 0, size_y - 1);
+        z = std::clamp(z, 0, size_z - 1);
+        return before[y * (size_x * size_z) + z * size_x + x];
+    };
+    for (int y = ly0; y <= ly1; ++y) {
+        for (int z = lz0; z <= lz1; ++z) {
+            for (int x = lx0; x <= lx1; ++x) {
+                float sum = 0.0f;
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dz = -1; dz <= 1; ++dz)
+                        for (int dx = -1; dx <= 1; ++dx)
+                            sum += at(x + dx, y + dy, z + dz);
+                float avg = sum / 27.0f;
+                float d = at(x, y, z);
+                float target = d + 0.65f * (avg - d);
+                int layer = y - ly0; // 0 = piso de referencia
+                if (layer >= 1) target -= (layer == 1) ? 0.55f : 0.40f;
+                after[y * (size_x * size_z) + z * size_x + x] = std::clamp(target, -1.0f, 1.0f);
+            }
+        }
+    }
+}
+
+bool World::set_density(int wx, int wy, int wz, float density, uint8_t new_solid_block) {
+    if (wy < 0 || wy >= GRID_Y) return false;
+    int cx = std::floor((float)wx / CHUNK_SIZE);
+    int cz = std::floor((float)wz / CHUNK_SIZE);
+    int lx = wx - cx * CHUNK_SIZE;
+    int lz = wz - cz * CHUNK_SIZE;
+    bool became_air = false;
+    auto upd = [&](int c_x, int c_z, int l_x, int l_z, bool primary) {
+        Chunk* c = get_chunk(c_x, c_z);
+        if (!c) return;
+        bool r = c->set_density(l_x, wy, l_z, density, new_solid_block);
+        if (primary) became_air = r;
+    };
+    upd(cx, cz, lx, lz, true);
+    if (lx == 0) upd(cx - 1, cz, CHUNK_SIZE, lz, false);
+    if (lz == 0) upd(cx, cz - 1, lx, CHUNK_SIZE, false);
+    if (lx == 0 && lz == 0) upd(cx - 1, cz - 1, CHUNK_SIZE, CHUNK_SIZE, false);
+
+    int sub_y = std::clamp(wy / Config::SUBCHUNK_SIZE, 0, Config::NUM_SUBCHUNKS - 1);
+    uint8_t sub_mask = (1 << sub_y);
+    if (sub_y > 0) sub_mask |= (1 << (sub_y - 1));
+    if (sub_y < Config::NUM_SUBCHUNKS - 1) sub_mask |= (1 << (sub_y + 1));
+    for (int dx = -1; dx <= 1; dx++) {
+        for (int dz = -1; dz <= 1; dz++) {
+            if (dx == 0 && dz == 0) continue;
+            Chunk* c = get_chunk(cx + dx, cz + dz);
+            if (c) {
+                c->dirty_subchunks_mask.fetch_or(sub_mask);
+                c->is_dirty = true;
+            }
+        }
+    }
+    fluid_sim.activate_neighbors(wx, wy, wz);
+    return became_air;
+}
+
+int World::smooth_terrain_density(int wx, int wy, int wz, const HammerArea& area, int tool_tier, ItemDropManager* item_drops) {
+    // Modo Densidad: esculpe el campo de densidad de Marching Cubes en vez de cortar bloques enteros.
+    int off_min_x = area.min_dx - 1;
+    int off_min_z = area.min_dz - 1;
+    int size_x = (area.max_dx + 1) - off_min_x + 1;
+    int size_z = (area.max_dz + 1) - off_min_z + 1;
+    int size_y = area.max_h + 3;
+
+    std::vector<float> before(size_x * size_y * size_z, -1.0f);
+    for (int dx = off_min_x; dx <= area.max_dx + 1; dx++)
+        for (int dz = off_min_z; dz <= area.max_dz + 1; dz++)
+            for (int dy = -1; dy <= size_y - 2; dy++)
+                before[(dy + 1) * (size_x * size_z) + (dz - off_min_z) * size_x + (dx - off_min_x)] = get_density(wx + dx, wy + dy, wz + dz);
+
+    std::vector<float> after = before;
+    hammer_density_brush(before, after, size_x, size_y, size_z,
+                         area.min_dx - off_min_x, area.max_dx - off_min_x,
+                         area.min_dz - off_min_z, area.max_dz - off_min_z,
+                         1, 1 + area.max_h);
+
+    int broken = 0;
+    for (int dx = area.min_dx; dx <= area.max_dx; dx++) {
+        for (int dz = area.min_dz; dz <= area.max_dz; dz++) {
+            for (int dy = 0; dy <= area.max_h; dy++) {
+                int bx = wx + dx, by = wy + dy, bz = wz + dz;
+                if (by < 1 || by >= GRID_Y - 1) continue;
+                int idx = (dy + 1) * (size_x * size_z) + (dz - off_min_z) * size_x + (dx - off_min_x);
+                float old_d = before[idx];
+                float new_d = after[idx];
+                if (std::abs(new_d - old_d) < 0.002f) continue;
+
+                uint8_t old_b = get_block(bx, by, bz);
+                if (old_b != AIR && old_b != WATER && BLOCKS.count(old_b)) {
+                    const auto& bt = BLOCKS.at(old_b);
+                    if (bt.require_tier != 255 && bt.require_tier > tool_tier) continue;
+                    if (bt.shape != SHAPE_TERRAIN) continue;
+                }
+
+                uint8_t fill_block = STONE;
+                if (new_d >= ISO_SURFACE && old_d < ISO_SURFACE) {
+                    // Rellenar valles: heredar el bloque solido de terreno mas cercano (sin crear materia nueva de un tipo ajeno)
+                    bool found = false;
+                    const int nb[6][3] = {{0,-1,0},{1,0,0},{-1,0,0},{0,0,1},{0,0,-1},{0,1,0}};
+                    for (auto& o : nb) {
+                        uint8_t nbk = get_block(bx + o[0], by + o[1], bz + o[2]);
+                        if (nbk != AIR && nbk != WATER && BLOCKS.count(nbk) && BLOCKS.at(nbk).shape == SHAPE_TERRAIN &&
+                            get_density(bx + o[0], by + o[1], bz + o[2]) >= ISO_SURFACE) {
+                            fill_block = nbk; found = true; break;
+                        }
+                    }
+                    if (!found) continue;
+                }
+
+                bool became_air = set_density(bx, by, bz, new_d, fill_block);
+                if (became_air && old_b != AIR) {
+                    broken++;
+                    if (item_drops && BLOCKS.count(old_b) && BLOCKS.at(old_b).drop_id != 255) {
+                        Vector3 drop_pos = { (float)bx + 0.5f, (float)by + 0.5f, (float)bz + 0.5f };
+                        Vector3 drop_vel = {
+                            Config::rand_float(-1.0f, 1.0f),
+                            Config::rand_float(2.5f, 3.0f),
+                            Config::rand_float(-1.0f, 1.0f)
+                        };
+                        item_drops->spawn(drop_pos, BLOCKS.at(old_b).drop_id, BLOCKS.at(old_b).drop_is_item, 1, drop_vel, 0.1f);
+                    }
+                }
+            }
+        }
+    }
+    return broken;
 }
 
 float World::get_density(int x, int y, int z) const {
