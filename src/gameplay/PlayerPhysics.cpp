@@ -144,6 +144,9 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
             // Comprobar estado de inmersión 3D exacto (pies en charcos, cuerpo en agua, cabeza sumergida)
             bool feet_in_water = false, body_in_water = false, head_underwater = false;
             world.query_water_state(camera.position, feet_bottom, feet_in_water, body_in_water, head_underwater);
+            state.feet_in_water = feet_in_water;
+            state.body_in_water = body_in_water;
+            state.head_in_water = head_underwater;
             bool in_water = (feet_in_water || body_in_water);
             if (in_water) {
                 state.fall_distance = 0.0f;
@@ -192,9 +195,7 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
             if (state.is_grounded && !body_in_water && IsKeyPressed(KEY_SPACE)) {
                 state.player_vel_y = 10.5f;
             } else if (body_in_water && IsKeyDown(KEY_SPACE)) {
-                state.player_vel_y = 4.2f;
-            } else if (state.is_grounded && IsKeyPressed(KEY_SPACE)) {
-                state.player_vel_y = 10.5f;
+                state.player_vel_y = (!head_underwater) ? 5.6f : 4.2f;
             }
 
             if (camera.position.y < -20.0f) {

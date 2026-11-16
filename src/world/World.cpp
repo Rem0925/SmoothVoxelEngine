@@ -163,7 +163,7 @@ static bool is_subchunk_in_frustum(const Frustum& f, int cx, int sy, int cz) {
     return true;
 }
 
-void World::draw(Camera3D camera) {
+void World::draw(Camera3D camera, bool cam_underwater) {
     Frustum frustum = extract_camera_frustum(camera);
 
     std::vector<std::shared_ptr<Chunk>> snapshot;
@@ -206,9 +206,6 @@ void World::draw(Camera3D camera) {
 
     // Pass 3: Blended transparent geometry (Water)
     // Pre-pase de profundidad (Z-buffer) + Pase de color para evitar caras invertidas en cascadas 3D
-    bool dummy_feet = false, dummy_body = false, cam_underwater = false;
-    query_water_state(camera.position, camera.position.y - Config::PLAYER_EYE_HEIGHT, dummy_feet, dummy_body, cam_underwater);
-
     if (cam_underwater) {
         rlDisableBackfaceCulling();
     } else {

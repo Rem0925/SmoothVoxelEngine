@@ -46,7 +46,7 @@ void DrawFirstPersonViewmodel(
     float equip_y = (1.0f - state.equip_anim) * -0.32f;
 
     if (is_mining) {
-        state.swing_timer += dt * 6.0f;
+        state.swing_timer += dt * 4.0f;
         if (state.swing_timer >= 1.0f) state.swing_timer -= 1.0f;
     } else {
         if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON) && state.swing_timer <= 0.0f) {

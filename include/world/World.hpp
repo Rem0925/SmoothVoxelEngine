@@ -49,7 +49,7 @@ public:
     ~World();
 
     void update(Vector3 player_pos);
-    void draw(Camera3D camera);
+    void draw(Camera3D camera, bool cam_underwater = false);
     void save_all();
     void stop_simulation();
 

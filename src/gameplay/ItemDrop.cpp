@@ -92,27 +92,52 @@ void ItemDropManager::update(float dt, World& world, Vector3 player_pos, UI& ui)
     Vector3 player_collect_pos = { player_pos.x, player_pos.y - 0.8f, player_pos.z };
 
     // 1. Físicas y movimiento de cada drop
-    for (size_t i = 0; i < drops.size(); ++i) {
+    for (size_t i = 0; i < drops.size();) {
         auto& d = drops[i];
+
+        d.lifetime += dt;
+        if (d.lifetime >= 300.0f) {
+            drops.erase(drops.begin() + i);
+            continue;
+        }
 
         int drop_cx = (int)std::floor(d.position.x / Config::CHUNK_SIZE);
         int drop_cz = (int)std::floor(d.position.z / Config::CHUNK_SIZE);
         if (!world.get_chunk(drop_cx, drop_cz)) {
-            // Chunk descargado: congelar físicas y tiempo para evitar caída al vacío
+            // Chunk descargado: congelar físicas para evitar caída al vacío
+            ++i;
             continue;
         }
 
         d.prev_position = d.position;
-        d.lifetime += dt;
         d.rot_y += 75.0f * dt;
         if (d.rot_y >= 360.0f) d.rot_y -= 360.0f;
         if (d.pickup_delay > 0.0f) d.pickup_delay -= dt;
 
-        // Gravedad + movimiento con sub-stepping para evitar tunneling
+        // Gravedad + flotación en agua + sub-stepping para evitar tunneling
         int steps = (int)std::ceil(dt / 0.02f);
         float sub_dt = dt / (float)steps;
         for (int s = 0; s < steps; ++s) {
-            d.velocity.y -= 14.0f * sub_dt;
+            int wx = (int)std::floor(d.position.x + 0.5f);
+            int wy = (int)std::floor(d.position.y + 0.5f);
+            int wz = (int)std::floor(d.position.z + 0.5f);
+            uint8_t wl = world.get_water_level(wx, wy, wz);
+            if (wl > 0) {
+                float surf_y = (world.get_water_level(wx, wy + 1, wz) > 0)
+                    ? ((float)wy + 0.5f)
+                    : ((float)wy - 0.45f + ((float)wl / 8.0f) * 0.39f);
+                if (d.position.y < surf_y - 0.08f) {
+                    d.velocity.y += 18.0f * sub_dt;
+                    d.velocity.y = std::min(d.velocity.y, 1.6f);
+                } else {
+                    d.velocity.y -= 4.0f * sub_dt;
+                    d.velocity.y *= (1.0f - 4.0f * sub_dt);
+                }
+                d.velocity.x *= (1.0f - 3.5f * sub_dt);
+                d.velocity.z *= (1.0f - 3.5f * sub_dt);
+            } else {
+                d.velocity.y -= 14.0f * sub_dt;
+            }
             d.position.x += d.velocity.x * sub_dt;
             d.position.y += d.velocity.y * sub_dt;
             d.position.z += d.velocity.z * sub_dt;
@@ -139,19 +164,24 @@ void ItemDropManager::update(float dt, World& world, Vector3 player_pos, UI& ui)
             float pull_speed = std::clamp((3.0f - dist_to_player) * 4.0f, 3.0f, 12.0f);
             d.position = Vector3Add(d.position, Vector3Scale(dir, pull_speed * dt));
         }
+        ++i;
     }
 
-    // 2. Fusión y apilado de drops cercanos del mismo tipo (Stacking) - excepto herramientas
+    // 2. Fusión y apilado de drops cercanos del mismo tipo (Stacking hasta 64) - excepto herramientas
     for (size_t i = 0; i < drops.size(); ++i) {
-        if (drops[i].is_tool) continue;
-        for (size_t j = i + 1; j < drops.size();) {
-            if (!drops[j].is_tool && drops[i].id == drops[j].id && drops[i].is_item == drops[j].is_item) {
+        if (drops[i].is_tool || drops[i].count >= 64) continue;
+        for (size_t j = i + 1; j < drops.size() && drops[i].count < 64;) {
+            if (!drops[j].is_tool && drops[j].count < 64 && drops[i].id == drops[j].id && drops[i].is_item == drops[j].is_item) {
                 float dist = Vector3Distance(drops[i].position, drops[j].position);
                 if (dist < 1.2f) {
-                    // Acumular cantidad en el drop principal y eliminar el secundario
-                    drops[i].count += drops[j].count;
-                    drops.erase(drops.begin() + j);
-                    continue;
+                    int space = 64 - drops[i].count;
+                    int transfer = std::min(space, drops[j].count);
+                    drops[i].count += transfer;
+                    drops[j].count -= transfer;
+                    if (drops[j].count <= 0) {
+                        drops.erase(drops.begin() + j);
+                        continue;
+                    }
                 }
             }
             ++j;

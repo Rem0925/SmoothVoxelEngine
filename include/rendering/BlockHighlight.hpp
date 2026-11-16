@@ -13,6 +13,7 @@ struct BlockHighlightParams {
     Vector3 target_empty;
     Vector3 hit;
     Texture2D spritesheet;
+    float mining_progress = 0.0f;
 };
 
 void DrawBlockHighlight(const BlockHighlightParams& params);

@@ -11,6 +11,9 @@ struct PlayerPhysicsState {
     float fall_distance = 0.0f;
     bool just_landed = false;
     float landed_fall_distance = 0.0f;
+    bool feet_in_water = false;
+    bool body_in_water = false;
+    bool head_in_water = false;
 };
 
 // pre_move_pos = position before WASD (for collision fallback)
