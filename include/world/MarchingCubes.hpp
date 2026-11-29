@@ -6,6 +6,9 @@
 #include "core/Config.hpp"
 
 namespace mc {
+    const int* get_edge_table();
+    const int* get_triangle_table_flat();
+
     void generate(const Config::VoxelData* voxels, const float* custom_density, int size_x, int size_y, int size_z, 
                   float isovalue, uint8_t default_block,
                   std::vector<Vector3>& vertices, 

@@ -1,39 +1,61 @@
 #version 330
 
-in vec3 vertexPosition;
-in vec2 vertexTexCoord;
-in vec4 vertexColor;
+// Compact 28-byte interleaved water vertex layout
+layout(location = 0) in vec3 vertexPosition;
+layout(location = 1) in vec2 vertexTexCoord;
+layout(location = 2) in vec4 vertexNormal;    // GL_BYTE normalized xyz
+layout(location = 3) in vec4 vertexColor;     // r,g=flow, b=isFlowing, a=shoreDist encoded [-0.45..+1.35]
+layout(location = 5) in vec4 vertexTexCoord2; // GL_UNSIGNED_BYTE normalized: x=sun, y=block, z=waterDepth [0..3.5m], w=openness
 
 uniform mat4 mvp;
-uniform mat4 matModel;
 uniform vec3 cameraPos;
 uniform float time;
 
 out vec2 fragTexCoord;
+out vec4 fragLight;
+out vec3 fragNormal;
 out vec4 fragColor;
 out vec3 fragPosition;
 out float viewDist;
 
+float waveHash(vec2 p) {
+    vec2 p2 = fract(p * vec2(0.3183099, 0.3678794));
+    p2 += dot(p2, p2.yx + 19.19);
+    return fract((p2.x + p2.y) * p2.x);
+}
+
+float waveNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = waveHash(i);
+    float b = waveHash(i + vec2(1.0, 0.0));
+    float c = waveHash(i + vec2(0.0, 1.0));
+    float d = waveHash(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
 void main()
 {
     fragTexCoord = vertexTexCoord;
+    fragLight = vertexTexCoord2;
+    fragNormal = normalize(vertexNormal.xyz);
     fragColor = vertexColor;
-    
-    vec3 animatedPos = vertexPosition;
-    
-    // Posición mundial base
-    vec3 baseWorldPos = vec3(matModel * vec4(animatedPos, 1.0));
-    
-    // Onda base simétrica: oscila entre -1 y 1 alrededor del nivel del agua
-    float wave = sin(time * 1.5 + baseWorldPos.x * 2.0) * cos(time * 1.2 + baseWorldPos.z * 2.0);
-    
-    // Aplicar máscara para que la orilla no se despegue de la tierra
-    float shoreMask = 1.0 - vertexColor.a; 
-    
-    // Desplazamiento final (sube y baja, sin inflarse por encima del nivel)
-    animatedPos.y += wave * 0.1 * shoreMask;
 
-    fragPosition = vec3(matModel * vec4(animatedPos, 1.0));
+    vec3 animatedPos = vertexPosition;
+
+    vec2 wp = animatedPos.xz;
+    const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    float n1 = waveNoise(wp * 0.16 + vec2(time * 0.18, -time * 0.14));
+    float n2 = waveNoise((rot * wp) * 0.31 + vec2(-time * 0.24, time * 0.17) + vec2(11.3, 7.7));
+    float wave = ((n1 + n2) - 1.0);
+
+    // a=0.25 -> shoreDist=0.0m, a=0.48 -> ~0.41m: mantener la orilla 100% pegada a la tierra
+    float shoreMask = smoothstep(0.25, 0.48, vertexColor.a);
+    float upMask = clamp(abs(vertexNormal.y), 0.0, 1.0);
+    animatedPos.y += wave * 0.020 * shoreMask * upMask;
+
+    fragPosition = animatedPos;
     viewDist = length(fragPosition - cameraPos);
     gl_Position = mvp * vec4(animatedPos, 1.0);
 }

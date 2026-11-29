@@ -35,16 +35,17 @@ void UI::cancel_drag() {
                     c.slots[drag_source_idx].is_tool = false;
                     c.slots[drag_source_idx].item = drag_item;
                 } else {
-                    add_resource(drag_item.id, drag_item.count);
+                    if (drag_item.id == 254) {
+                        int iid = resolve_item_id(drag_item);
+                        if (iid >= 0) add_item((uint8_t)iid, drag_item.count);
+                    } else if (drag_item.id != Config::AIR) {
+                        add_resource(drag_item.id, drag_item.count);
+                    }
                 }
             } else {
                 if (drag_item.id == 254) {
-                    for (auto& [iid, itype] : Config::ITEMS) {
-                        if (itype.name == drag_item.name) {
-                            add_item(iid, drag_item.count);
-                            break;
-                        }
-                    }
+                    int iid = resolve_item_id(drag_item);
+                    if (iid >= 0) add_item((uint8_t)iid, drag_item.count);
                 } else if (drag_item.id != Config::AIR) {
                     add_resource(drag_item.id, drag_item.count);
                 }
@@ -194,8 +195,16 @@ void UI::add_item(uint8_t item_id, int count) {
     }
 }
 
-bool UI::has_item(uint8_t item_id, int count) const {
-    if (!Config::ITEMS.count(item_id)) return false;
+int UI::resolve_item_id(const InventorySlot& s) const {
+    if (s.id != 254) return -1;
+    for (const auto& [iid, itype] : Config::ITEMS) {
+        if (itype.name == s.name) return (int)iid;
+    }
+    return -1;
+}
+
+int UI::count_item(uint8_t item_id) const {
+    if (!Config::ITEMS.count(item_id)) return 0;
     std::string iname = Config::ITEMS.at(item_id).name;
     int total = 0;
     for (int i = 1; i < 10; i++) {
@@ -204,7 +213,11 @@ bool UI::has_item(uint8_t item_id, int count) const {
     for (const auto& s : storage) {
         if (s.id == 254 && s.name == iname) total += s.count;
     }
-    return total >= count;
+    return total;
+}
+
+bool UI::has_item(uint8_t item_id, int count) const {
+    return count_item(item_id) >= count;
 }
 
 bool UI::remove_item(uint8_t item_id, int count) {

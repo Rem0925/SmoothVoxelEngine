@@ -3,6 +3,6 @@
   "tier": "wood",
   "name": "Pico de Madera",
   "durability": 100,
-  "mining_speed": 1.0,
+  "mining_speed": 2.0,
   "texture": "item/wooden_pickaxe"
 }

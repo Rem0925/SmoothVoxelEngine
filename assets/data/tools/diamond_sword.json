@@ -3,6 +3,6 @@
   "tier": "diamond",
   "name": "Espada de Diamante",
   "durability": 1350,
-  "mining_speed": 3.0,
+  "mining_speed": 1.5,
   "texture": "item/diamond_sword"
 }

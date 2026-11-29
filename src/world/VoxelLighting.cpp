@@ -19,6 +19,21 @@ void compute_chunk_lighting(const LightCache& cache, uint8_t* out_light_grid) {
     const int total_cells = p_size * Config::GRID_Y * p_size;
     std::vector<uint8_t> p_grid(total_cells, 0);
 
+    uint8_t filter_lut[256];
+    uint8_t emit_lut[256];
+    bool is_terrain_lut[256];
+    bool exists_lut[256];
+    std::fill(std::begin(filter_lut), std::end(filter_lut), uint8_t(15));
+    std::fill(std::begin(emit_lut), std::end(emit_lut), uint8_t(0));
+    std::fill(std::begin(is_terrain_lut), std::end(is_terrain_lut), false);
+    std::fill(std::begin(exists_lut), std::end(exists_lut), false);
+    for (const auto& [id, bt] : Config::BLOCKS) {
+        exists_lut[id] = true;
+        filter_lut[id] = bt.light_filter;
+        emit_lut[id] = bt.light_emission;
+        is_terrain_lut[id] = (bt.shape == Config::SHAPE_TERRAIN);
+    }
+
     auto get_idx = [&](int px, int py, int pz) -> int {
         return py * (p_size * p_size) + pz * p_size + px;
     };
@@ -37,19 +52,22 @@ void compute_chunk_lighting(const LightCache& cache, uint8_t* out_light_grid) {
         if (b == Config::WATER) return 1;
         if (b == Config::TALL_GRASS || b == Config::TORCH || b == Config::RED_MUSHROOM || b == Config::BROWN_MUSHROOM || b == Config::DEAD_BUSH) return 0;
 
-        if (Config::BLOCKS.count(b)) {
-            const auto& bt = Config::BLOCKS.at(b);
-            if (bt.shape == Config::SHAPE_TERRAIN && d >= Config::ISO_SURFACE) {
-                return bt.light_filter;
+        if (exists_lut[b]) {
+            if (is_terrain_lut[b]) {
+                return (d >= Config::ISO_SURFACE) ? filter_lut[b] : 0;
             }
-            return bt.light_filter;
+            return filter_lut[b];
         }
 
         return (d >= Config::ISO_SURFACE) ? 15 : 0;
     };
 
-    std::queue<LightNode> sun_queue;
-    std::queue<LightNode> block_queue;
+    std::vector<LightNode> sun_queue;
+    sun_queue.reserve(8192);
+    size_t sun_head = 0;
+    std::vector<LightNode> block_queue;
+    block_queue.reserve(1024);
+    size_t block_head = 0;
 
     // 1. Barrido vertical de luz solar directa
     for (int pz = 0; pz < p_size; ++pz) {
@@ -92,7 +110,7 @@ void compute_chunk_lighting(const LightCache& cache, uint8_t* out_light_grid) {
                     }
                 }
                 if (can_spread) {
-                    sun_queue.push({ (int16_t)px, (int16_t)py, (int16_t)pz, cur_sun });
+                    sun_queue.push_back({ (int16_t)px, (int16_t)py, (int16_t)pz, cur_sun });
                 }
             }
         }
@@ -107,17 +125,14 @@ void compute_chunk_lighting(const LightCache& cache, uint8_t* out_light_grid) {
                 int wz = cache.base_cz * Config::CHUNK_SIZE + pz - PAD;
                 
                 uint8_t b = cache.get_block(wx, wy, wz);
-                uint8_t emit = 0;
-                if (Config::BLOCKS.count(b)) {
-                    emit = Config::BLOCKS.at(b).light_emission;
-                }
+                uint8_t emit = exists_lut[b] ? emit_lut[b] : 0;
                 if (b == Config::TORCH && emit == 0) emit = 14;
 
                 if (emit > 0) {
                     int idx = get_idx(px, py, pz);
                     uint8_t cur_sun = get_sunlight(p_grid[idx]);
                     p_grid[idx] = pack_light(cur_sun, emit);
-                    block_queue.push({ (int16_t)px, (int16_t)py, (int16_t)pz, emit });
+                    block_queue.push_back({ (int16_t)px, (int16_t)py, (int16_t)pz, emit });
                 }
             }
         }
@@ -125,9 +140,8 @@ void compute_chunk_lighting(const LightCache& cache, uint8_t* out_light_grid) {
 
     // 3. Propagación BFS Sol
 
-    while (!sun_queue.empty()) {
-        LightNode node = sun_queue.front();
-        sun_queue.pop();
+    while (sun_head < sun_queue.size()) {
+        LightNode node = sun_queue[sun_head++];
         if (node.val <= 1) continue;
 
         for (int d = 0; d < 6; ++d) {
@@ -147,16 +161,15 @@ void compute_chunk_lighting(const LightCache& cache, uint8_t* out_light_grid) {
                 if (cur_sun < next_val) {
                     uint8_t cur_block = get_blocklight(p_grid[nidx]);
                     p_grid[nidx] = pack_light(next_val, cur_block);
-                    sun_queue.push({ (int16_t)nx, (int16_t)ny, (int16_t)nz, next_val });
+                    sun_queue.push_back({ (int16_t)nx, (int16_t)ny, (int16_t)nz, next_val });
                 }
             }
         }
     }
 
     // 4. Propagación BFS Bloque
-    while (!block_queue.empty()) {
-        LightNode node = block_queue.front();
-        block_queue.pop();
+    while (block_head < block_queue.size()) {
+        LightNode node = block_queue[block_head++];
         if (node.val <= 1) continue;
 
         for (int d = 0; d < 6; ++d) {
@@ -176,7 +189,7 @@ void compute_chunk_lighting(const LightCache& cache, uint8_t* out_light_grid) {
                 if (cur_block < next_val) {
                     uint8_t cur_sun = get_sunlight(p_grid[nidx]);
                     p_grid[nidx] = pack_light(cur_sun, next_val);
-                    block_queue.push({ (int16_t)nx, (int16_t)ny, (int16_t)nz, next_val });
+                    block_queue.push_back({ (int16_t)nx, (int16_t)ny, (int16_t)nz, next_val });
                 }
             }
         }

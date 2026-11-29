@@ -3,6 +3,6 @@
   "tier": "iron",
   "name": "Espada de Hierro",
   "durability": 270,
-  "mining_speed": 2.0,
+  "mining_speed": 1.5,
   "texture": "item/iron_sword"
 }

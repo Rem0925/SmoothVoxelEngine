@@ -17,19 +17,30 @@ bool VoxelRaycastSmooth(World& world, Vector3 origin, Vector3 dir, float max_dis
 
     bool hit_is_build = false;
 
-    // Thread-safe snapshot to avoid data race with chunk loading/unloading
-    std::vector<std::shared_ptr<Chunk>> snapshot;
+    // Consultar solo el vecindario local (3x3 chunks alrededor del origen) sin copiar el mapa entero
+    int min_cx = static_cast<int>(std::floor((origin.x - max_dist - 1.0f) / Config::CHUNK_SIZE));
+    int max_cx = static_cast<int>(std::floor((origin.x + max_dist + 1.0f) / Config::CHUNK_SIZE));
+    int min_cz = static_cast<int>(std::floor((origin.z - max_dist - 1.0f) / Config::CHUNK_SIZE));
+    int max_cz = static_cast<int>(std::floor((origin.z + max_dist + 1.0f) / Config::CHUNK_SIZE));
+
+    std::shared_ptr<Chunk> local_chunks[16];
+    int local_count = 0;
     {
         std::lock_guard<std::mutex> lock(world.chunks_mutex);
-        auto& chunks_map = world.get_chunks();
-        snapshot.reserve(chunks_map.size());
-        for (auto& [key, chunk] : chunks_map) {
-            snapshot.push_back(chunk);
+        const auto& chunks_map = world.get_chunks();
+        for (int cx = min_cx; cx <= max_cx && local_count < 16; ++cx) {
+            for (int cz = min_cz; cz <= max_cz && local_count < 16; ++cz) {
+                auto it = chunks_map.find({cx, cz});
+                if (it != chunks_map.end() && it->second && it->second->is_ready) {
+                    local_chunks[local_count++] = it->second;
+                }
+            }
         }
     }
 
-    for (auto& c : snapshot) {
-        if (!c->is_ready) continue;
+    for (int ci = 0; ci < local_count; ++ci) {
+        const auto& c = local_chunks[ci];
+        if (!c || !c->is_ready) continue;
 
         float cx_center = c->cx * Config::CHUNK_SIZE + Config::CHUNK_SIZE / 2.0f;
         float cz_center = c->cz * Config::CHUNK_SIZE + Config::CHUNK_SIZE / 2.0f;

@@ -52,11 +52,16 @@ void DrawDebugOverlay(const DebugOverlayParams& p) {
 
     int feet_y = (int)std::floor(p.camera.position.y - Config::PLAYER_EYE_HEIGHT);
     std::vector<std::pair<std::string, Color>> lines;
-    lines.push_back({ TextFormat("SmoothVoxelEngine C++ | %d FPS", fps), fps_color });
+    lines.push_back({ TextFormat("SmoothVoxelEngine C++ | %d FPS | 20 TPS", fps), fps_color });
+    if (p.gpu_info_line && p.gpu_info_line[0] != '\0') {
+        lines.push_back({ p.gpu_info_line, Color{150, 220, 255, 255} });
+    }
     lines.push_back({ TextFormat("XYZ: %.2f / %.2f / %.2f", p.camera.position.x, p.camera.position.y, p.camera.position.z), WHITE });
     int sub_y_idx = std::clamp((int)std::floor(p.camera.position.y / (float)Config::SUBCHUNK_SIZE), 0, Config::NUM_SUBCHUNKS - 1);
     int in_sub_y = ((feet_y % Config::SUBCHUNK_SIZE) + Config::SUBCHUNK_SIZE) % Config::SUBCHUNK_SIZE;
     lines.push_back({ TextFormat("Chunk: %d, %d (Sub-chunk %d/%d)  [En sub-chunk: %d, %d, %d]", p_cx, p_cz, sub_y_idx, Config::NUM_SUBCHUNKS - 1, in_cx, in_sub_y, in_cz), Color{220, 225, 235, 255} });
+    double vram_mb = static_cast<double>(Chunk::total_gpu_mesh_bytes.load(std::memory_order_relaxed)) / (1024.0 * 1024.0);
+    lines.push_back({ TextFormat("Renderizado: %d chunks (%d m) | En memoria: %d | Visibles: %d (%d draws) | VRAM: %.1f MB", Config::RENDER_DISTANCE, Config::RENDER_DISTANCE * Config::CHUNK_SIZE, (int)p.world.chunk_count(), p.world.last_visible_chunks, p.world.last_draw_calls, vram_mb), Color{180, 225, 255, 255} });
     lines.push_back({ TextFormat("Orientacion: %s", facing), Color{200, 215, 235, 255} });
     lines.push_back({ TextFormat("Bioma: %s", biome_name), Color{140, 230, 160, 255} });
 

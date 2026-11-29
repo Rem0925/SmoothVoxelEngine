@@ -6,7 +6,9 @@
 #include <cmath>
 #include <algorithm>
 
-void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& state, Vector3 pre_move_pos, Vector3 post_move_pos) {
+void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& state,
+                         Vector3 pre_move_pos, Vector3 post_move_pos,
+                         float dt, bool jump_pressed, bool jump_held) {
     if (!state.spectator_mode) {
         int cx = std::floor(camera.position.x / Config::CHUNK_SIZE);
         int cz = std::floor(camera.position.z / Config::CHUNK_SIZE);
@@ -85,10 +87,14 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
                 for (int dy = -1; dy <= 1; dy++) {
                     int by = (int)std::floor(ref_feet_y + 0.5f) + dy;
                     uint8_t b = world.get_block(bx, by, bz);
-                    if (b != Config::AIR && b != Config::WATER && Config::BLOCKS.count(b) && Config::BLOCKS.at(b).shape != Config::SHAPE_TERRAIN) {
-                        float block_top = (float)by + 0.5f;
-                        if (block_top > ground_y && block_top <= ref_feet_y + 0.80f) {
-                            ground_y = block_top;
+                    if (b != Config::AIR && b != Config::WATER && Config::BLOCKS.count(b)) {
+                        const auto& bt = Config::BLOCKS.at(b);
+                        if (bt.shape != Config::SHAPE_TERRAIN && bt.shape != Config::SHAPE_TORCH && bt.shape != Config::SHAPE_FLUID) {
+                            if (b == Config::DOOR_WOOD && (world.get_rotation(bx, by, bz) & 4)) continue;
+                            float block_top = (float)by + 0.5f;
+                            if (block_top > ground_y && block_top <= ref_feet_y + 0.80f) {
+                                ground_y = block_top;
+                            }
                         }
                     }
                 }
@@ -133,9 +139,31 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
                 camera.position.z = old_z;
             }
 
-            float dt = std::min(GetFrameTime(), 0.033f);
+            state.just_landed = false;
+            state.landed_fall_distance = 0.0f;
+
+            // Comprobar estado de inmersión 3D exacto (pies en charcos, cuerpo en agua, cabeza sumergida)
+            bool feet_in_water = false, body_in_water = false, head_underwater = false;
+            world.query_water_state(camera.position, feet_bottom, feet_in_water, body_in_water, head_underwater);
+            state.feet_in_water = feet_in_water;
+            state.body_in_water = body_in_water;
+            state.head_in_water = head_underwater;
+            bool in_water = (feet_in_water || body_in_water);
+            if (in_water) {
+                state.fall_distance = 0.0f;
+                if (state.player_vel_y < -4.5f) state.player_vel_y = -4.5f;
+            }
+
+            float prev_cam_y = camera.position.y;
             state.player_vel_y -= 30.0f * dt;
             camera.position.y += state.player_vel_y * dt;
+
+            // Acumular distancia de caída hacia abajo si no está en agua
+            if (!in_water && camera.position.y < prev_cam_y) {
+                state.fall_distance += (prev_cam_y - camera.position.y);
+            } else if (state.player_vel_y > 0.0f) {
+                state.fall_distance = 0.0f;
+            }
 
             float head_top = camera.position.y + Config::PLAYER_HEAD_OFFSET;
             if (state.player_vel_y > 0 && check_wall(camera.position.x, camera.position.z, head_top)) {
@@ -159,11 +187,16 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
                     }
                     state.player_vel_y = 0.0f;
                     state.is_grounded = true;
+                    state.just_landed = true;
+                    state.landed_fall_distance = state.fall_distance;
+                    state.fall_distance = 0.0f;
                 }
             }
 
-            if (state.is_grounded && IsKeyPressed(KEY_SPACE)) {
+            if (state.is_grounded && !body_in_water && jump_pressed) {
                 state.player_vel_y = 10.5f;
+            } else if (body_in_water && jump_held) {
+                state.player_vel_y = (!head_underwater) ? 5.6f : 4.2f;
             }
 
             if (camera.position.y < -20.0f) {
@@ -175,20 +208,5 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
         camera.target.x += (camera.position.x - post_move_pos.x);
         camera.target.y += (camera.position.y - post_move_pos.y);
         camera.target.z += (camera.position.z - post_move_pos.z);
-    } else {
-        if (IsKeyDown(KEY_LEFT_SHIFT)) {
-            Vector3 forward = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
-            Vector3 right = Vector3Normalize(Vector3CrossProduct(forward, camera.up));
-
-            float ds = 40.0f * GetFrameTime();
-            Vector3 move = {0,0,0};
-            if (IsKeyDown(KEY_W)) move = Vector3Add(move, Vector3Scale(forward, ds));
-            if (IsKeyDown(KEY_S)) move = Vector3Subtract(move, Vector3Scale(forward, ds));
-            if (IsKeyDown(KEY_D)) move = Vector3Add(move, Vector3Scale(right, ds));
-            if (IsKeyDown(KEY_A)) move = Vector3Subtract(move, Vector3Scale(right, ds));
-
-            camera.position = Vector3Add(camera.position, move);
-            camera.target = Vector3Add(camera.target, move);
-        }
     }
 }

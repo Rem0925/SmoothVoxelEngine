@@ -3,6 +3,6 @@
   "tier": "silver",
   "name": "Pico de Plata",
   "durability": 250,
-  "mining_speed": 2.5,
+  "mining_speed": 7.0,
   "texture": "item/netherite_pickaxe"
 }

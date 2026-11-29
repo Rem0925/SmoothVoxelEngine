@@ -17,6 +17,7 @@ public:
     int history_index = -1;                  // indice actual en input_history (-1 = nada)
 
     void update();
+    void tick(float dt);
     void draw();
     void toggle();
     void add_message(const std::string& msg);

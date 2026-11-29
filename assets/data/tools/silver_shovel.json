@@ -3,6 +3,6 @@
   "tier": "silver",
   "name": "Pala de Plata",
   "durability": 250,
-  "mining_speed": 5.0,
+  "mining_speed": 7.0,
   "texture": "item/netherite_shovel"
 }

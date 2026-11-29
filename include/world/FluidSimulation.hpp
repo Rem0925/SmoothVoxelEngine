@@ -43,6 +43,13 @@ public:
     void activate(int wx, int wy, int wz);
     void activate_neighbors(int wx, int wy, int wz);
 
+    // Registra las celdas de agua "inestables" (con aire debajo/al lado, flujo parcial o en borde de chunk)
+    // de un chunk para que el simulador las procese. Devuelve false si no hubo espacio y hay que reintentar.
+    bool activate_chunk_water(Chunk* chunk);
+
+    // Define el chunk del jugador y el radio de simulacion: fuera de el no se simula agua.
+    void set_player_chunk(int pcx, int pcz, int radius);
+
     // Paso de simulación celular
     void step();
 
@@ -52,6 +59,9 @@ private:
     World* world = nullptr;
     std::thread sim_thread;
     std::atomic<bool> sim_running{false};
+    std::atomic<int> sim_pcx{0};
+    std::atomic<int> sim_pcz{0};
+    std::atomic<int> sim_radius{1 << 20};
     std::vector<uint64_t> active_cells;
     std::mutex active_mutex;
 

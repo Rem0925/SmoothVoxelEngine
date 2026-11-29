@@ -8,8 +8,16 @@ struct PlayerPhysicsState {
     bool is_grounded = false;
     float smooth_step_offset = 0.0f;
     bool spectator_mode = false;
+    float fall_distance = 0.0f;
+    bool just_landed = false;
+    float landed_fall_distance = 0.0f;
+    bool feet_in_water = false;
+    bool body_in_water = false;
+    bool head_in_water = false;
 };
 
 // pre_move_pos = position before WASD (for collision fallback)
 // post_move_pos = position after WASD, before physics (for target compensation)
-void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& state, Vector3 pre_move_pos, Vector3 post_move_pos);
+void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& state,
+                         Vector3 pre_move_pos, Vector3 post_move_pos,
+                         float dt, bool jump_pressed, bool jump_held);

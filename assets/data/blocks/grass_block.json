@@ -2,7 +2,7 @@
   "id": 0,
   "name": "Pasto",
   "shape": "terrain",
-  "hardness": 0.5,
+  "hardness": 0.6,
   "transparent": false,
   "is_grass": true,
   "is_waving": false,

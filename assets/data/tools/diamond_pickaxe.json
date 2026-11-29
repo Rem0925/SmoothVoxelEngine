@@ -3,6 +3,6 @@
   "tier": "diamond",
   "name": "Pico de Diamante",
   "durability": 1500,
-  "mining_speed": 3.0,
+  "mining_speed": 8.0,
   "texture": "item/diamond_pickaxe"
 }

@@ -6,7 +6,7 @@
   "transparent": true,
   "is_waving": false,
   "tool": {
-    "ideal": "pickaxe",
+    "ideal": "none",
     "required_tool": "none",
     "required_tier": 0
   },

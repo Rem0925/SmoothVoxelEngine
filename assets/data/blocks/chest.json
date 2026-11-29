@@ -2,7 +2,7 @@
   "id": 28,
   "name": "Cofre",
   "shape": "chest",
-  "hardness": 1.5,
+  "hardness": 2.5,
   "transparent": false,
   "is_waving": false,
   "tool": {

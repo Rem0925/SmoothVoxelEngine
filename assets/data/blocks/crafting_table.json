@@ -2,7 +2,7 @@
   "id": 30,
   "name": "Mesa de Crafteo",
   "shape": "crafting_table",
-  "hardness": 1.5,
+  "hardness": 2.5,
   "transparent": false,
   "is_waving": false,
   "tool": {

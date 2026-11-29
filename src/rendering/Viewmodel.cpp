@@ -3,6 +3,14 @@
 #include "core/Config.hpp"
 #include "gameplay/ItemModel3D.hpp"
 #include "rlgl.h"
+#if defined(_WIN32)
+    #if !defined(APIENTRY)
+        #define APIENTRY __stdcall
+    #endif
+    #if !defined(WINGDIAPI)
+        #define WINGDIAPI __declspec(dllimport)
+    #endif
+#endif
 #include <GL/gl.h>
 #include <raylib.h>
 #include <raymath.h>
@@ -46,7 +54,7 @@ void DrawFirstPersonViewmodel(
     float equip_y = (1.0f - state.equip_anim) * -0.32f;
 
     if (is_mining) {
-        state.swing_timer += dt * 6.0f;
+        state.swing_timer += dt * 4.0f;
         if (state.swing_timer >= 1.0f) state.swing_timer -= 1.0f;
     } else {
         if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON) && state.swing_timer <= 0.0f) {
@@ -355,9 +363,8 @@ void DrawFirstPersonViewmodel(
                 int bot_ty = (bt.tex_bottom_y >= 0) ? bt.tex_bottom_y : def_ty;
 
                 if (held_block == Config::GRASS) {
-                    top_tx = 6; top_ty = 8;
-                    def_tx = 6; def_ty = 8;
-                    bot_tx = 7; bot_ty = 4;
+                    def_tx = top_tx;
+                    def_ty = top_ty;
                 }
 
                 rlPushMatrix();

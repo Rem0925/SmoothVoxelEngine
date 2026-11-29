@@ -56,6 +56,7 @@ public:
     std::vector<ToolSlot> tool_inventory;    // herramientas poseídas (prioridad)
     int selected_slot = 0;
     int selected_tool_idx = 0;               // indice en tool_inventory para slot 0
+    int hammer_mode = 0;                     // Martillo: 0 = Aplanar, 1 = Densidad / Suavizar
     bool is_open = false;
     UIMode mode = UI_MODE_CLOSED;
     Vector3 active_container_pos = {0, 0, 0};
@@ -86,6 +87,7 @@ public:
     void update();
     void tick_furnaces();                    // Ejecutado en cada tick de 20 TPS
     void draw();
+    void draw_survival_hud(int health, int max_health, float air_supply, float max_air, bool in_water, float hurt_flash_timer);
     
     void toggle_inventory();
     void open_crafting_table(Vector3 pos);
@@ -105,6 +107,8 @@ public:
     void add_resource(uint8_t block_type, int count = 1);
     void add_item(uint8_t item_id, int count = 1);
     bool has_item(uint8_t item_id, int count = 1) const;
+    int count_item(uint8_t item_id) const;
+    int resolve_item_id(const InventorySlot& s) const;
     bool remove_item(uint8_t item_id, int count = 1);
     int count_block(uint8_t block_id) const;
     bool remove_block(uint8_t block_id, int count = 1);

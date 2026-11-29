@@ -3,6 +3,6 @@
   "tier": "gold",
   "name": "Martillo de Oro",
   "durability": 75,
-  "mining_speed": 3.5,
+  "mining_speed": 12.0,
   "texture": "item/golden_hoe"
 }

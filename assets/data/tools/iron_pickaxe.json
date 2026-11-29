@@ -3,6 +3,6 @@
   "tier": "iron",
   "name": "Pico de Hierro",
   "durability": 300,
-  "mining_speed": 2.0,
+  "mining_speed": 6.0,
   "texture": "item/iron_pickaxe"
 }

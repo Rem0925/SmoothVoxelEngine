@@ -21,6 +21,7 @@ void MenuManager::go_back() {
             state = MENU_PAUSED;
             break;
         case MENU_OPTIONS:
+            MenuOptions::save_settings();
             state = MENU_PAUSED;
             break;
         case MENU_PAUSED:

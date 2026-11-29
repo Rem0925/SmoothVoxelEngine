@@ -2,7 +2,7 @@
   "id": 3,
   "name": "Antorcha",
   "shape": "torch",
-  "hardness": 0.1,
+  "hardness": 0.0,
   "transparent": true,
   "is_waving": false,
   "light_emission": 15,
@@ -15,8 +15,8 @@
   "drop": {
     "id": 3,
     "is_item": false
-  }
-  ,"icon": "block/torch",
+  },
+  "icon": "block/torch",
   "textures": {
     "default": "block/oak_log",
     "flame": "block/red_terracotta"

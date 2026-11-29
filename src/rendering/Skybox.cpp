@@ -1,5 +1,7 @@
 #include "rendering/Skybox.hpp"
+#include "core/Config.hpp"
 #include "rlgl.h"
+#include <algorithm>
 
 void DrawSkybox(Camera3D camera, Texture2D side, Texture2D top,
                 Texture2D bottom, float sky_intensity) {
@@ -9,7 +11,7 @@ void DrawSkybox(Camera3D camera, Texture2D side, Texture2D top,
     unsigned char c = (unsigned char)(255.0f * sky_intensity);
     rlPushMatrix();
         rlTranslatef(camera.position.x, camera.position.y, camera.position.z);
-        float s = 500.0f * 1.01f;
+        float s = std::max(500.0f, Config::get_fog_end() * 1.15f) * 1.01f;
         float u0 = 0.005f;
         float u1 = 0.995f;
 

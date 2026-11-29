@@ -19,6 +19,7 @@ struct DebugOverlayParams {
     Vector3 target_empty;
     int cam_x;
     int cam_z;
+    const char* gpu_info_line = nullptr;
 };
 
 void DrawDebugOverlay(const DebugOverlayParams& params);

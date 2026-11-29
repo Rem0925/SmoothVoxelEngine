@@ -3,6 +3,6 @@
   "tier": "stone",
   "name": "Hacha de Piedra",
   "durability": 200,
-  "mining_speed": 2.25,
+  "mining_speed": 4.0,
   "texture": "item/stone_axe"
 }

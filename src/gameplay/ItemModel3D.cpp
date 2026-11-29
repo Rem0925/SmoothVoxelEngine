@@ -1,6 +1,5 @@
 #include "gameplay/ItemModel3D.hpp"
 #include "rlgl.h"
-#include <GL/gl.h>
 #include <iostream>
 #include <vector>
 #include <cstdlib>
@@ -79,7 +78,7 @@ Mesh ItemModel3D::generate_elements_mesh(const std::vector<Config::CuboidElement
     float tw = 1.0f / (float)cols;
     float th = 1.0f / (float)rows;
     float u_base = (float)cell_x * tw;
-    float v_base = (float)(rows - 1 - cell_y) * th;
+    float v_base = (float)cell_y * th;
 
     Color c_front = { 245, 245, 245, 255 };
     Color c_back  = { 170, 170, 170, 255 };
@@ -98,7 +97,7 @@ Mesh ItemModel3D::generate_elements_mesh(const std::vector<Config::CuboidElement
         float z1 = elem.to.z / 16.0f - 0.5f;
 
         auto make_uv = [&](float u16, float v16) -> Vector2 {
-            return { u_base + (u16 / 16.0f) * tw, v_base + (1.0f - v16 / 16.0f) * th };
+            return { u_base + (u16 / 16.0f) * tw, v_base + (v16 / 16.0f) * th };
         };
 
         // UP (+Y)
@@ -225,9 +224,11 @@ void ItemModel3D::rebuild(const Image& img, Texture2D items_texture, const std::
         } else {
             m = generate_pixel_extruded_mesh(img, ix, iy, cols, rows, thickness, false);
         }
-        Model mdl = LoadModelFromMesh(m);
-        mdl.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = texture_items;
-        tool_models[{ (int)ti.type, (int)ti.tier }] = mdl;
+        if (m.vertexCount > 0) {
+            Model mdl = LoadModelFromMesh(m);
+            mdl.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = texture_items;
+            tool_models[{ (int)ti.type, (int)ti.tier }] = mdl;
+        }
     }
 
     // 2. Generate 3D models for all Items
@@ -240,15 +241,17 @@ void ItemModel3D::rebuild(const Image& img, Texture2D items_texture, const std::
         if (mc_name.rfind("minecraft:item/", 0) == 0) mc_name = mc_name.substr(15);
 
         std::vector<Config::CuboidElement> custom_elems;
-        Mesh m;
+        Mesh m = { 0 };
         if (try_load_item_json_elements(pack_path, mc_name, custom_elems)) {
             m = generate_elements_mesh(custom_elems, ix, iy, cols, rows, center);
         } else {
             m = generate_pixel_extruded_mesh(img, ix, iy, cols, rows, thickness, center);
         }
-        Model mdl = LoadModelFromMesh(m);
-        mdl.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = texture_items;
-        item_models[id] = mdl;
+        if (m.vertexCount > 0) {
+            Model mdl = LoadModelFromMesh(m);
+            mdl.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = texture_items;
+            item_models[id] = mdl;
+        }
     }
 
     is_initialized = true;
@@ -257,6 +260,9 @@ void ItemModel3D::rebuild(const Image& img, Texture2D items_texture, const std::
 }
 
 Mesh ItemModel3D::generate_pixel_extruded_mesh(const Image& img, int cell_x, int cell_y, int cols, int rows, float thickness, bool center_pivot) {
+    if (cell_x < 0 || cell_y < 0 || cell_x >= cols || cell_y >= rows || img.width <= 0 || img.height <= 0) {
+        return Mesh{ 0 };
+    }
     int cell_w = img.width / cols;
     int cell_h = img.height / rows;
     int px_start = cell_x * cell_w;
@@ -473,6 +479,7 @@ Mesh ItemModel3D::generate_pixel_extruded_mesh(const Image& img, int cell_x, int
 
     // Build Raylib Mesh
     Mesh mesh = { 0 };
+    if (quads.empty()) return mesh;
     mesh.triangleCount = (int)quads.size() * 2;
     mesh.vertexCount = mesh.triangleCount * 3;
 
@@ -519,7 +526,7 @@ void ItemModel3D::draw_tool(Config::ToolType type, Config::ToolTier tier, Vector
     if (it == tool_models.end() || it->second.meshCount == 0) return;
     Model mdl = it->second;
 
-    glDisable(GL_CULL_FACE);
+    rlDisableBackfaceCulling();
     rlPushMatrix();
         rlTranslatef(pos.x, pos.y, pos.z);
         if (rot.x != 0.0f) rlRotatef(rot.x, 1.0f, 0.0f, 0.0f);
@@ -531,7 +538,7 @@ void ItemModel3D::draw_tool(Config::ToolType type, Config::ToolTier tier, Vector
         rlScalef(scale.x, scale.y, scale.z);
         DrawModel(mdl, {0, 0, 0}, 1.0f, tint);
     rlPopMatrix();
-    glEnable(GL_CULL_FACE);
+    rlEnableBackfaceCulling();
 }
 
 void ItemModel3D::draw_item(uint8_t item_id, Vector3 pos, Vector3 rot, Vector3 scale, Color tint) {
@@ -539,7 +546,7 @@ void ItemModel3D::draw_item(uint8_t item_id, Vector3 pos, Vector3 rot, Vector3 s
     if (it == item_models.end() || it->second.meshCount == 0) return;
     Model mdl = it->second;
 
-    glDisable(GL_CULL_FACE);
+    rlDisableBackfaceCulling();
     rlPushMatrix();
         rlTranslatef(pos.x, pos.y, pos.z);
         if (rot.x != 0.0f) rlRotatef(rot.x, 1.0f, 0.0f, 0.0f);
@@ -548,7 +555,7 @@ void ItemModel3D::draw_item(uint8_t item_id, Vector3 pos, Vector3 rot, Vector3 s
         rlScalef(scale.x, scale.y, scale.z);
         DrawModel(mdl, {0, 0, 0}, 1.0f, tint);
     rlPopMatrix();
-    glEnable(GL_CULL_FACE);
+    rlEnableBackfaceCulling();
 }
 
 void ItemModel3D::cleanup() {

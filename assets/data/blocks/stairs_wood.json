@@ -2,7 +2,7 @@
   "id": 24,
   "name": "Escalera de Madera",
   "shape": "stairs",
-  "hardness": 1.2,
+  "hardness": 2.0,
   "transparent": false,
   "is_waving": false,
   "tool": {
