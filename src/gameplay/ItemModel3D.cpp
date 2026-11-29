@@ -1,6 +1,5 @@
 #include "gameplay/ItemModel3D.hpp"
 #include "rlgl.h"
-#include <GL/gl.h>
 #include <iostream>
 #include <vector>
 #include <cstdlib>

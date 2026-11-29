@@ -18,4 +18,6 @@ struct PlayerPhysicsState {
 
 // pre_move_pos = position before WASD (for collision fallback)
 // post_move_pos = position after WASD, before physics (for target compensation)
-void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& state, Vector3 pre_move_pos, Vector3 post_move_pos);
+void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& state,
+                         Vector3 pre_move_pos, Vector3 post_move_pos,
+                         float dt, bool jump_pressed, bool jump_held);

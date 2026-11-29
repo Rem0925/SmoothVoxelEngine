@@ -1,5 +1,6 @@
 #include "rendering/CelestialRenderer.hpp"
 #include "rendering/Skybox.hpp"
+#include "core/Config.hpp"
 #include <raylib.h>
 #include <raymath.h>
 #include <rlgl.h>
@@ -14,7 +15,8 @@ void DrawCelestialScene(Camera3D camera, float day_time, float light_intensity,
                         Material mat_plants, int plantsSunDirLoc,
                         Material mat_water, int waterSunDirLoc)
 {
-    Vector3 sun_center = { camera.position.x + 400.0f * std::cos(day_time), camera.position.y + 400.0f * std::sin(day_time), camera.position.z };
+    float orbit_r = std::max(400.0f, Config::get_fog_end() * 1.05f);
+    Vector3 sun_center = { camera.position.x + orbit_r * std::cos(day_time), camera.position.y + orbit_r * std::sin(day_time), camera.position.z };
     Vector3 sun_dir_vec = Vector3Normalize(Vector3Subtract(sun_center, camera.position));
 
     SetShaderValue(skyboxShader, skyboxSunDirLoc, &sun_dir_vec, SHADER_UNIFORM_VEC3);
@@ -53,7 +55,7 @@ void DrawCelestialScene(Camera3D camera, float day_time, float light_intensity,
         if (sun_alpha > 0) {
             rlPushMatrix();
                 rlRotatef(day_time * RAD2DEG, 0, 0, 1);
-                rlTranslatef(400.0f, 0.0f, 0.0f);
+                rlTranslatef(orbit_r, 0.0f, 0.0f);
                 rlRotatef(-90, 0, 1, 0);
 
                 rlSetTexture(tex_sun.id);
@@ -71,7 +73,7 @@ void DrawCelestialScene(Camera3D camera, float day_time, float light_intensity,
         if (moon_alpha > 0) {
             rlPushMatrix();
                 rlRotatef(day_time * RAD2DEG + 180.0f, 0, 0, 1);
-                rlTranslatef(400.0f, 0.0f, 0.0f);
+                rlTranslatef(orbit_r, 0.0f, 0.0f);
                 rlRotatef(-90, 0, 1, 0);
 
                 rlSetTexture(tex_moon.id);
@@ -94,7 +96,7 @@ void DrawCelestialScene(Camera3D camera, float day_time, float light_intensity,
         rlSetTexture(tex_clouds.id);
         rlBegin(RL_QUADS);
             int grid = 16;
-            float size = 480.0f;
+            float size = std::max(480.0f, Config::get_fog_end() * 1.30f);
             float step = size * 2.0f / grid;
             float uv_c = 4.0f;
             for (int x = 0; x < grid; x++) {
@@ -109,8 +111,8 @@ void DrawCelestialScene(Camera3D camera, float day_time, float light_intensity,
                     float d21 = std::sqrt(x2*x2 + y1*y1);
                     float d22 = std::sqrt(x2*x2 + y2*y2);
 
-                    float max_d = 450.0f;
-                    float fade_dist = 150.0f;
+                    float max_d = size * 0.9375f;
+                    float fade_dist = size * 0.3125f;
 
                     float f11 = std::clamp((max_d - d11) / fade_dist, 0.0f, 1.0f);
                     float f12 = std::clamp((max_d - d12) / fade_dist, 0.0f, 1.0f);

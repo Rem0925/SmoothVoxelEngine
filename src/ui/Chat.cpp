@@ -1,13 +1,14 @@
 #include "ui/Chat.hpp"
 
-void Chat::update() {
-    // Fade out old messages
+void Chat::tick(float dt) {
     for (auto& msg : history) {
         if (msg.time_visible > 0) {
-            msg.time_visible -= GetFrameTime();
+            msg.time_visible -= dt;
         }
     }
+}
 
+void Chat::update() {
     if (!is_open) return;
 
     // Get char input

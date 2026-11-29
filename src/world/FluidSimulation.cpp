@@ -81,8 +81,73 @@ void FluidSimulator::step() {
     simulate_water_pass();
 }
 
+void FluidSimulator::set_player_chunk(int pcx, int pcz, int radius) {
+    sim_pcx.store(pcx, std::memory_order_relaxed);
+    sim_pcz.store(pcz, std::memory_order_relaxed);
+    sim_radius.store(std::max(radius, 1), std::memory_order_relaxed);
+}
+
+bool FluidSimulator::activate_chunk_water(Chunk* c) {
+    if (!c || c->voxels.empty()) return false;
+
+    const int S = Config::CHUNK_SIZE;
+    std::vector<uint64_t> keys;
+    keys.reserve(256);
+    {
+        std::lock_guard<std::mutex> lock(c->chunk_mutex);
+        const auto& vox = c->voxels;
+        const int dirs[4][2] = { {1, 0}, {-1, 0}, {0, 1}, {0, -1} };
+        for (int y = 1; y < Config::GRID_Y - 1; ++y) {
+            for (int z = 0; z < S; ++z) {
+                for (int x = 0; x < S; ++x) {
+                    const Config::VoxelData& v = vox[c->get_idx(x, y, z)];
+                    if (v.water == 0) continue;
+
+                    bool unstable = (v.water < 8); // agua fluyente: siempre revisar
+
+                    if (!unstable) {
+                        const Config::VoxelData& below = vox[c->get_idx(x, y - 1, z)];
+                        if (below.block == Config::AIR || (below.water > 0 && below.water < 7)) {
+                            unstable = true; // puede caer
+                        }
+                    }
+                    if (!unstable) {
+                        for (int d = 0; d < 4 && !unstable; ++d) {
+                            int nx = x + dirs[d][0];
+                            int nz = z + dirs[d][1];
+                            if (nx < 0 || nx >= S || nz < 0 || nz >= S) { unstable = true; break; } // borde con otro chunk: que decida el simulador
+                            const Config::VoxelData& n = vox[c->get_idx(nx, y, nz)];
+                            if (n.block == Config::AIR || (n.block == Config::WATER && n.water + 1 < v.water)) {
+                                unstable = true;
+                            }
+                        }
+                    }
+
+                    if (unstable) {
+                        keys.push_back(cell_key(c->cx * S + x, y, c->cz * S + z));
+                    }
+                }
+            }
+        }
+    }
+
+    if (keys.empty()) return true;
+
+    std::lock_guard<std::mutex> lock(active_mutex);
+    if (active_cells.size() + keys.size() > 45000) return false;
+    active_cells.insert(active_cells.end(), keys.begin(), keys.end());
+    return true;
+}
+
 void FluidSimulator::simulate_water_pass() {
     if (!world) return;
+
+    std::vector<uint64_t> to_process;
+    {
+        std::lock_guard<std::mutex> lock(active_mutex);
+        if (active_cells.empty()) return;
+        to_process.swap(active_cells);
+    }
 
     std::vector<std::pair<std::pair<int,int>, std::shared_ptr<Chunk>>> snap;
     {
@@ -109,19 +174,17 @@ void FluidSimulator::simulate_water_pass() {
         return nullptr;
     };
 
-    std::vector<uint64_t> to_process;
-    {
-        std::lock_guard<std::mutex> lock(active_mutex);
-        to_process.swap(active_cells);
-    }
-    if (to_process.empty()) return;
-
     std::vector<FluidEdit> edits;
     edits.reserve(512);
     std::vector<uint64_t> next_active;
     next_active.reserve(512);
 
     const int dirs[4][2] = { {1, 0}, {-1, 0}, {0, 1}, {0, -1} };
+
+    const int sim_pcx_v = sim_pcx.load(std::memory_order_relaxed);
+    const int sim_pcz_v = sim_pcz.load(std::memory_order_relaxed);
+    const long long sim_r = sim_radius.load(std::memory_order_relaxed);
+    const long long sim_r2 = sim_r * sim_r;
 
     auto add_neighborhood = [&](int wx, int wy, int wz) {
         next_active.push_back(cell_key(wx, wy, wz));
@@ -133,13 +196,20 @@ void FluidSimulator::simulate_water_pass() {
     };
 
     for (uint64_t k : to_process) {
-        if (edits.size() >= 2000) { next_active.push_back(k); continue; }
+        if (edits.size() >= 4096) { next_active.push_back(k); continue; }
         int wx, wy, wz;
         cell_decode(k, wx, wy, wz);
         if (wy <= 0 || wy >= Config::GRID_Y) continue;
 
         int ccx = std::floor((float)wx / Config::CHUNK_SIZE);
         int ccz = std::floor((float)wz / Config::CHUNK_SIZE);
+        {
+            // Solo se simula agua dentro del radio de simulacion alrededor del jugador.
+            // Lo que queda fuera se descarta: al volver a acercarse el chunk se re-escanea.
+            long long ddx = (long long)ccx - sim_pcx_v;
+            long long ddz = (long long)ccz - sim_pcz_v;
+            if (ddx * ddx + ddz * ddz > sim_r2) continue;
+        }
         std::shared_ptr<Chunk>* found = snap_find(ccx, ccz);
         if (!found) {
             next_active.push_back(k); // Preservar celda activa hasta que el chunk esté cargado
@@ -152,36 +222,33 @@ void FluidSimulator::simulate_water_pass() {
         uint8_t L = c->get_water_level(lx, wy, lz);
         if (L == 0) continue;
 
-        auto get_target = [&](int wwx, int wwz) -> Chunk* {
-            int ncx = std::floor((float)wwx / Config::CHUNK_SIZE);
-            int ncz = std::floor((float)wwz / Config::CHUNK_SIZE);
-            std::shared_ptr<Chunk>* nb = snap_find(ncx, ncz);
-            return nb ? nb->get() : nullptr;
-        };
-
         auto read_block = [&](int wx2, int wy2, int wz2) -> uint8_t {
             if (wy2 < 0 || wy2 >= Config::GRID_Y) return Config::AIR;
-            int tl = wx2 - ccx * Config::CHUNK_SIZE;
-            int tlz = wz2 - ccz * Config::CHUNK_SIZE;
+            int ncx = static_cast<int>(std::floor(static_cast<float>(wx2) / Config::CHUNK_SIZE));
+            int ncz = static_cast<int>(std::floor(static_cast<float>(wz2) / Config::CHUNK_SIZE));
             Chunk* target = c;
-            if (tl < 0) { target = get_target(wx2, wz2); tl += Config::CHUNK_SIZE; }
-            else if (tl > Config::CHUNK_SIZE) { target = get_target(wx2, wz2); tl -= Config::CHUNK_SIZE; }
-            if (tlz < 0) { target = get_target(wx2, wz2); tlz += Config::CHUNK_SIZE; }
-            else if (tlz > Config::CHUNK_SIZE) { target = get_target(wx2, wz2); tlz -= Config::CHUNK_SIZE; }
+            if (ncx != ccx || ncz != ccz) {
+                std::shared_ptr<Chunk>* nb = snap_find(ncx, ncz);
+                target = nb ? nb->get() : nullptr;
+            }
             if (!target) return Config::STONE;
+            int tl = wx2 - ncx * Config::CHUNK_SIZE;
+            int tlz = wz2 - ncz * Config::CHUNK_SIZE;
             return target->get_block(tl, wy2, tlz);
         };
 
         auto read_level = [&](int wx2, int wy2, int wz2) -> uint8_t {
             if (wy2 < 0 || wy2 >= Config::GRID_Y) return 0;
-            int tl = wx2 - ccx * Config::CHUNK_SIZE;
-            int tlz = wz2 - ccz * Config::CHUNK_SIZE;
+            int ncx = static_cast<int>(std::floor(static_cast<float>(wx2) / Config::CHUNK_SIZE));
+            int ncz = static_cast<int>(std::floor(static_cast<float>(wz2) / Config::CHUNK_SIZE));
             Chunk* target = c;
-            if (tl < 0) { target = get_target(wx2, wz2); tl += Config::CHUNK_SIZE; }
-            else if (tl > Config::CHUNK_SIZE) { target = get_target(wx2, wz2); tl -= Config::CHUNK_SIZE; }
-            if (tlz < 0) { target = get_target(wx2, wz2); tlz += Config::CHUNK_SIZE; }
-            else if (tlz > Config::CHUNK_SIZE) { target = get_target(wx2, wz2); tlz -= Config::CHUNK_SIZE; }
+            if (ncx != ccx || ncz != ccz) {
+                std::shared_ptr<Chunk>* nb = snap_find(ncx, ncz);
+                target = nb ? nb->get() : nullptr;
+            }
             if (!target) return 0;
+            int tl = wx2 - ncx * Config::CHUNK_SIZE;
+            int tlz = wz2 - ncz * Config::CHUNK_SIZE;
             return target->get_water_level(tl, wy2, tlz);
         };
 

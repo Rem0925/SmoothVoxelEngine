@@ -1,4 +1,6 @@
 #include "gameplay/CommandHandler.hpp"
+#include "ui/MenuOptions.hpp"
+#include <cstdio>
 
 namespace CommandHandler {
     void process(Chat& chat, float& day_time, Camera3D& camera, bool& spectator_mode, float& player_vel_y, UI& ui, bool& show_chunks) {
@@ -75,8 +77,22 @@ namespace CommandHandler {
             show_chunks = !show_chunks;
             chat.add_message(show_chunks ? "Limites de chunks visibles" : "Limites de chunks ocultos");
         }
+        else if (cmd.find("/rd ") == 0 || cmd.find("/renderdistance ") == 0) {
+            int rd = Config::RENDER_DISTANCE;
+            int parsed = (cmd.find("/rd ") == 0)
+                ? sscanf(cmd.c_str(), "/rd %d", &rd)
+                : sscanf(cmd.c_str(), "/renderdistance %d", &rd);
+            if (parsed == 1) {
+                Config::set_render_distance(rd);
+                MenuOptions::save_settings();
+                chat.add_message("Distancia de renderizado: " + std::to_string(Config::RENDER_DISTANCE) +
+                                 " chunks (" + std::to_string(Config::RENDER_DISTANCE * Config::CHUNK_SIZE) + " bloques)");
+            } else {
+                chat.add_message("Uso: /rd <" + std::to_string(Config::MIN_RENDER_DISTANCE) + "-" + std::to_string(Config::MAX_RENDER_DISTANCE) + ">");
+            }
+        }
         else if (cmd == "/help") {
-            chat.add_message("Comandos: /time set <day|night>, /tp <x> <y> <z>, /give <id>, /give item <id> [cant], /give tool <tipo> <tier>, /spectator, /chunks");
+            chat.add_message("Comandos: /time set <day|night>, /tp <x> <y> <z>, /give <id>, /give item <id> [cant], /give tool <tipo> <tier>, /spectator, /chunks, /rd <2-24>");
         }
         else {
             chat.add_message("Comando desconocido: " + cmd);

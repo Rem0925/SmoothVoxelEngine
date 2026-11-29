@@ -6,7 +6,9 @@
 #include <cmath>
 #include <algorithm>
 
-void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& state, Vector3 pre_move_pos, Vector3 post_move_pos) {
+void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& state,
+                         Vector3 pre_move_pos, Vector3 post_move_pos,
+                         float dt, bool jump_pressed, bool jump_held) {
     if (!state.spectator_mode) {
         int cx = std::floor(camera.position.x / Config::CHUNK_SIZE);
         int cz = std::floor(camera.position.z / Config::CHUNK_SIZE);
@@ -137,7 +139,6 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
                 camera.position.z = old_z;
             }
 
-            float dt = std::min(GetFrameTime(), 0.033f);
             state.just_landed = false;
             state.landed_fall_distance = 0.0f;
 
@@ -192,9 +193,9 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
                 }
             }
 
-            if (state.is_grounded && !body_in_water && IsKeyPressed(KEY_SPACE)) {
+            if (state.is_grounded && !body_in_water && jump_pressed) {
                 state.player_vel_y = 10.5f;
-            } else if (body_in_water && IsKeyDown(KEY_SPACE)) {
+            } else if (body_in_water && jump_held) {
                 state.player_vel_y = (!head_underwater) ? 5.6f : 4.2f;
             }
 

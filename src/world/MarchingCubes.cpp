@@ -288,13 +288,19 @@ static const int triangle_table[256][16] =
     {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1}
 };
 
+const int* get_edge_table() {
+    return edge_table;
+}
+
+const int* get_triangle_table_flat() {
+    return &triangle_table[0][0];
+}
+
 // Interpolate the position where the isosurface crosses the edge between v1 and v2
 static Vector3 interpolate(float isovalue, Vector3 p1, Vector3 p2, float valp1, float valp2) {
-    if (std::abs(isovalue - valp1) < 0.00001f) return p1;
-    if (std::abs(isovalue - valp2) < 0.00001f) return p2;
-    if (std::abs(valp1 - valp2) < 0.00001f) return p1;
-    
-    float mu = (isovalue - valp1) / (valp2 - valp1);
+    if (std::abs(valp2 - valp1) < 1e-7f) return p1;
+    float mu = std::clamp((isovalue - valp1) / (valp2 - valp1), 0.0f, 1.0f);
+    mu = std::floor(mu * 32768.0f + 0.5f) * (1.0f / 32768.0f);
     return {
         p1.x + mu * (p2.x - p1.x),
         p1.y + mu * (p2.y - p1.y),
@@ -332,28 +338,50 @@ void generate(const Config::VoxelData* voxels, const float* custom_density, int 
 
     int slice = size_x * size_z;
 
-    static bool is_trans_lut[256] = { false };
-    static bool is_terrain_lut[256] = { false };
-    static bool luts_initialized = false;
-    if (!luts_initialized) {
-        is_trans_lut[Config::LEAVES] = true;
-        for (const auto& [id, bt] : Config::BLOCKS) {
-            if (id < 256) {
-                if (id != Config::WATER && bt.shape == Config::SHAPE_TERRAIN) {
-                    is_terrain_lut[id] = true;
-                    if (bt.transparent || bt.is_foliage) {
-                        is_trans_lut[id] = true;
-                    }
-                }
+    struct McBlockLut {
+        int16_t tex_x = 0;
+        int16_t tex_y = 0;
+        bool is_terrain = false;
+        bool is_trans = false;
+        bool is_waving = false;
+        bool is_foliage_or_grass = false;
+        bool exists = false;
+    };
+    McBlockLut lut[256];
+    int16_t fallback_tex_x = 0;
+    int16_t fallback_tex_y = 0;
+    auto grass_it = Config::BLOCKS.find(Config::GRASS);
+    if (grass_it != Config::BLOCKS.end()) {
+        fallback_tex_x = static_cast<int16_t>(grass_it->second.tex_x);
+        fallback_tex_y = static_cast<int16_t>(grass_it->second.tex_y);
+    }
+    for (int id = 0; id < 256; ++id) {
+        lut[id].tex_x = fallback_tex_x;
+        lut[id].tex_y = fallback_tex_y;
+    }
+    lut[Config::LEAVES].is_trans = true;
+    lut[Config::GRASS].is_foliage_or_grass = true;
+    lut[Config::LEAVES].is_foliage_or_grass = true;
+    for (const auto& [id, bt] : Config::BLOCKS) {
+        lut[id].exists = true;
+        lut[id].tex_x = static_cast<int16_t>(bt.tex_x);
+        lut[id].tex_y = static_cast<int16_t>(bt.tex_y);
+        lut[id].is_waving = bt.is_waving;
+        if (bt.is_foliage || bt.is_grass) {
+            lut[id].is_foliage_or_grass = true;
+        }
+        if (id != Config::WATER && bt.shape == Config::SHAPE_TERRAIN) {
+            lut[id].is_terrain = true;
+            if (bt.transparent || bt.is_foliage) {
+                lut[id].is_trans = true;
             }
         }
-        is_terrain_lut[Config::WATER] = false;
-        is_trans_lut[Config::WATER] = false;
-        luts_initialized = true;
     }
+    lut[Config::WATER].is_terrain = false;
+    lut[Config::WATER].is_trans = false;
 
-    auto is_trans_terrain_block = [](uint8_t blk) -> bool {
-        return is_trans_lut[blk];
+    auto is_trans_terrain_block = [&](uint8_t blk) -> bool {
+        return lut[blk].is_trans;
     };
 
     bool has_trans_blocks = false;
@@ -364,7 +392,7 @@ void generate(const Config::VoxelData* voxels, const float* custom_density, int 
             for (int z = 0; z < size_z && !has_trans_blocks; z++) {
                 for (int x = 0; x < size_x && !has_trans_blocks; x++) {
                     int idx = y * slice + z * size_x + x;
-                    if (voxels[idx].density >= isovalue && is_trans_lut[voxels[idx].block]) {
+                    if (voxels[idx].density >= isovalue && lut[voxels[idx].block].is_trans) {
                         has_trans_blocks = true;
                     }
                 }
@@ -392,7 +420,7 @@ void generate(const Config::VoxelData* voxels, const float* custom_density, int 
             if (is_trans_pass) {
                 return voxels[idx].density;
             } else {
-                if (is_trans_lut[b]) {
+                if (lut[b].is_trans) {
                     return -1.0f;
                 }
                 return voxels[idx].density;
@@ -408,19 +436,19 @@ void generate(const Config::VoxelData* voxels, const float* custom_density, int 
         };
 
         auto is_valid_terrain_block = [&](uint8_t blk) -> bool {
-            return is_terrain_lut[blk];
+            return lut[blk].is_terrain;
         };
 
         auto get_v_block = [&](Vector3 v) -> uint8_t {
             int ix_f = std::floor(v.x); int iy_f = std::floor(v.y); int iz_f = std::floor(v.z);
             int ix_c = std::ceil(v.x);  int iy_c = std::ceil(v.y);  int iz_c = std::ceil(v.z);
             uint8_t b = get_raw_block(ix_f, iy_f, iz_f);
-            if (!is_terrain_lut[b]) b = get_raw_block(ix_c, iy_c, iz_c);
-            if (!is_terrain_lut[b]) b = get_raw_block(ix_f, iy_f - 1, iz_f);
-            if (!is_terrain_lut[b]) b = get_raw_block(ix_c, iy_c - 1, iz_c);
-            if (!is_terrain_lut[b]) b = get_raw_block(ix_f, iy_f - 2, iz_f);
-            if (!is_terrain_lut[b]) b = get_raw_block(ix_f, iy_f + 1, iz_f);
-            if (!is_terrain_lut[b]) b = default_block;
+            if (!lut[b].is_terrain) b = get_raw_block(ix_c, iy_c, iz_c);
+            if (!lut[b].is_terrain) b = get_raw_block(ix_f, iy_f - 1, iz_f);
+            if (!lut[b].is_terrain) b = get_raw_block(ix_c, iy_c - 1, iz_c);
+            if (!lut[b].is_terrain) b = get_raw_block(ix_f, iy_f - 2, iz_f);
+            if (!lut[b].is_terrain) b = get_raw_block(ix_f, iy_f + 1, iz_f);
+            if (!lut[b].is_terrain) b = default_block;
             return b;
         };
 
@@ -511,14 +539,14 @@ void generate(const Config::VoxelData* voxels, const float* custom_density, int 
                     
                     // EARLY-EXIT: En la pasada de hojas, si ninguno de los 8 vértices del cubo toca follaje, saltar celda de inmediato
                     if (is_trans_pass && voxels) {
-                        bool cell_touches_trans = is_trans_lut[get_raw_block(x, y, z)] ||
-                                                  is_trans_lut[get_raw_block(x + lod, y, z)] ||
-                                                  is_trans_lut[get_raw_block(x + lod, y, z + lod)] ||
-                                                  is_trans_lut[get_raw_block(x, y, z + lod)] ||
-                                                  is_trans_lut[get_raw_block(x, y + lod, z)] ||
-                                                  is_trans_lut[get_raw_block(x + lod, y + lod, z)] ||
-                                                  is_trans_lut[get_raw_block(x + lod, y + lod, z + lod)] ||
-                                                  is_trans_lut[get_raw_block(x, y + lod, z + lod)];
+                        bool cell_touches_trans = lut[get_raw_block(x, y, z)].is_trans ||
+                                                  lut[get_raw_block(x + lod, y, z)].is_trans ||
+                                                  lut[get_raw_block(x + lod, y, z + lod)].is_trans ||
+                                                  lut[get_raw_block(x, y, z + lod)].is_trans ||
+                                                  lut[get_raw_block(x, y + lod, z)].is_trans ||
+                                                  lut[get_raw_block(x + lod, y + lod, z)].is_trans ||
+                                                  lut[get_raw_block(x + lod, y + lod, z + lod)].is_trans ||
+                                                  lut[get_raw_block(x, y + lod, z + lod)].is_trans;
                         if (!cell_touches_trans) continue;
                     }
 
@@ -559,12 +587,12 @@ void generate(const Config::VoxelData* voxels, const float* custom_density, int 
                     Vector3 vertlist[12];
                     if (edge_table[cubeindex] & 1) vertlist[0] = interpolate(isovalue, p[0], p[1], val[0], val[1]);
                     if (edge_table[cubeindex] & 2) vertlist[1] = interpolate(isovalue, p[1], p[2], val[1], val[2]);
-                    if (edge_table[cubeindex] & 4) vertlist[2] = interpolate(isovalue, p[2], p[3], val[2], val[3]);
-                    if (edge_table[cubeindex] & 8) vertlist[3] = interpolate(isovalue, p[3], p[0], val[3], val[0]);
+                    if (edge_table[cubeindex] & 4) vertlist[2] = interpolate(isovalue, p[3], p[2], val[3], val[2]);
+                    if (edge_table[cubeindex] & 8) vertlist[3] = interpolate(isovalue, p[0], p[3], val[0], val[3]);
                     if (edge_table[cubeindex] & 16) vertlist[4] = interpolate(isovalue, p[4], p[5], val[4], val[5]);
                     if (edge_table[cubeindex] & 32) vertlist[5] = interpolate(isovalue, p[5], p[6], val[5], val[6]);
-                    if (edge_table[cubeindex] & 64) vertlist[6] = interpolate(isovalue, p[6], p[7], val[6], val[7]);
-                    if (edge_table[cubeindex] & 128) vertlist[7] = interpolate(isovalue, p[7], p[4], val[7], val[4]);
+                    if (edge_table[cubeindex] & 64) vertlist[6] = interpolate(isovalue, p[7], p[6], val[7], val[6]);
+                    if (edge_table[cubeindex] & 128) vertlist[7] = interpolate(isovalue, p[4], p[7], val[4], val[7]);
                     if (edge_table[cubeindex] & 256) vertlist[8] = interpolate(isovalue, p[0], p[4], val[0], val[4]);
                     if (edge_table[cubeindex] & 512) vertlist[9] = interpolate(isovalue, p[1], p[5], val[1], val[5]);
                     if (edge_table[cubeindex] & 1024) vertlist[10] = interpolate(isovalue, p[2], p[6], val[2], val[6]);
@@ -637,8 +665,8 @@ void generate(const Config::VoxelData* voxels, const float* custom_density, int 
                             }
                         }
 
-                        bool pri_is_foliage = (b_primary == Config::GRASS || b_primary == Config::LEAVES || (Config::BLOCKS.count(b_primary) && (Config::BLOCKS.at(b_primary).is_foliage || Config::BLOCKS.at(b_primary).is_grass)));
-                        bool sec_is_foliage = (b_secondary == Config::GRASS || b_secondary == Config::LEAVES || (Config::BLOCKS.count(b_secondary) && (Config::BLOCKS.at(b_secondary).is_foliage || Config::BLOCKS.at(b_secondary).is_grass)));
+                        bool pri_is_foliage = lut[b_primary].is_foliage_or_grass;
+                        bool sec_is_foliage = lut[b_secondary].is_foliage_or_grass;
                         float foliage_pri_offset = pri_is_foliage ? 10.0f : 0.0f;
                         float foliage_sec_offset = sec_is_foliage ? 10.0f : 0.0f;
 
@@ -654,19 +682,8 @@ void generate(const Config::VoxelData* voxels, const float* custom_density, int 
                         VoxelLighting::LightSample ls2 = VoxelLighting::sample_smooth_light(light_grid, size_x, size_y, size_z, v2.x, v2.y, v2.z, n);
                         VoxelLighting::LightSample ls3 = VoxelLighting::sample_smooth_light(light_grid, size_x, size_y, size_z, v3.x, v3.y, v3.z, n);
 
-                        Config::BlockType b_info_pri = Config::BLOCKS.at(Config::GRASS);
-                        if (Config::BLOCKS.find(b_primary) != Config::BLOCKS.end()) {
-                            b_info_pri = Config::BLOCKS.at(b_primary);
-                        } else {
-                            b_info_pri.is_waving = false;
-                        }
-                        
-                        Config::BlockType b_info_sec = Config::BLOCKS.at(Config::GRASS);
-                        if (Config::BLOCKS.find(b_secondary) != Config::BLOCKS.end()) {
-                            b_info_sec = Config::BLOCKS.at(b_secondary);
-                        } else {
-                            b_info_sec.is_waving = false;
-                        }
+                        const McBlockLut& b_info_pri = lut[b_primary];
+                        const McBlockLut& b_info_sec = lut[b_secondary];
 
                         auto& v_vec = is_trans_pass ? t_vertices : vertices;
                         auto& n_vec = is_trans_pass ? t_normals : normals;
@@ -717,8 +734,8 @@ void generate(const Config::VoxelData* voxels, const float* custom_density, int 
                                     for (int dz = 0; dz <= 1; dz++) {
                                         uint8_t b = get_raw_block(base_x + dx, base_y + dy, base_z + dz);
                                         if (b == 255 || b == 7 || b == Config::TALL_GRASS || b == Config::AIR) continue;
-                                        if (Config::BLOCKS.count(b)) {
-                                            if (!Config::BLOCKS.at(b).is_waving) return false;
+                                        if (lut[b].exists) {
+                                            if (!lut[b].is_waving) return false;
                                             has_waving = true;
                                         }
                                     }
@@ -744,6 +761,8 @@ void generate(const Config::VoxelData* voxels, const float* custom_density, int 
                                 uv.y = 1.0f - ((vert.y - min_y) / (float)lod);
                             }
                             
+                            uv.x = std::clamp(uv.x, 0.006f, 0.994f);
+                            uv.y = std::clamp(uv.y, 0.006f, 0.994f);
                             float sway = check_sway(vert) ? 10.0f : 0.0f;
                             
                             u_vec.push_back({uv.x * tex_w + offset_u_pri + sway, uv.y * tex_h + offset_v_pri + foliage_pri_offset});

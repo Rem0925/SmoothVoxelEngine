@@ -43,6 +43,7 @@ public:
     Material mat_solid;
     Material mat_plants;
     Material mat_water;
+    Material mat_water_depth = { 0 };
     FluidSimulator fluid_sim;
     
     World(Material solid, Material plants, Material water);
@@ -82,9 +83,16 @@ public:
     size_t chunk_count() const { return chunks.size(); }
     void activate(int wx, int wy, int wz) { fluid_sim.activate(wx, wy, wz); }
 
+    int last_visible_chunks = 0;
+    int last_draw_calls = 0;
+
 private:
     friend class Chunk;
     friend class FluidSimulator;
     std::unordered_map<std::pair<int, int>, std::shared_ptr<Chunk>, pair_hash> chunks;
-    int upload_budget = 2;
+    int upload_budget = 6;
+    int last_pcx_ = 999999;
+    int last_pcz_ = 999999;
+    int last_load_radius_ = -1;
+    double last_discovery_time_ = -10.0;
 };

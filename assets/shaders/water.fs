@@ -1,7 +1,7 @@
 #version 330
 
 in vec2 fragTexCoord;
-in vec2 fragLight;
+in vec4 fragLight;
 in vec3 fragNormal;
 in vec4 fragColor;
 in vec3 fragPosition;
@@ -18,129 +18,189 @@ uniform float time;
 
 out vec4 finalColor;
 
+float hash21(vec2 p) {
+    vec2 p2 = fract(p * vec2(0.3183099, 0.3678794));
+    p2 += dot(p2, p2.yx + 19.19);
+    return fract((p2.x + p2.y) * p2.x);
+}
+
+vec2 hash22(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.xx + p3.yz) * p3.zy);
+}
+
+float vnoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+// Distancia suave F2 - F1 para cintas celulares conectadas (estilo Wind Waker / cartoon limpio)
+float voronoiRibbon(vec2 p, float t) {
+    vec2 n = floor(p);
+    vec2 f = fract(p);
+    float f1 = 8.0;
+    float f2 = 8.0;
+    for (int j = -1; j <= 1; ++j) {
+        for (int i = -1; i <= 1; ++i) {
+            vec2 g = vec2(float(i), float(j));
+            vec2 h = hash22(n + g);
+            vec2 o = 0.5 + 0.38 * sin(t + 6.2831 * h);
+            vec2 r = g + o - f;
+            float d = dot(r, r);
+            if (d < f1) {
+                f2 = f1;
+                f1 = d;
+            } else if (d < f2) {
+                f2 = d;
+            }
+        }
+    }
+    return sqrt(f2) - sqrt(f1);
+}
+
 void main()
 {
-    // Decodificar dirección de flujo horizontal (r, g) y estado de corriente (b)
+    if (viewDist >= fogEnd) {
+        vec3 viewDir = normalize(fragPosition - cameraPos);
+        float sunsetFactor = clamp(1.0 - abs(sunDir.y - 0.05) * 6.0, 0.0, 1.0);
+        float sunsetDirectional = smoothstep(0.5, 1.0, dot(viewDir, sunDir)) * sunsetFactor;
+        finalColor = vec4(fogColor + vec3(1.0, 0.4, 0.1) * sunsetDirectional, 0.82);
+        return;
+    }
+
+    // Decodificar dirección de flujo horizontal (r, g), estado de corriente (b) y SDF de orilla (a)
     vec2 flowDir = (fragColor.rg - vec2(0.5)) * 2.0;
     float isFlowing = fragColor.b;
-    float shoreFactor = fragColor.a;
-    float depth = 1.0 - shoreFactor;
-    float smoothDepth = smoothstep(0.0, 1.0, depth);
+    float shoreDist = fragColor.a * 1.80 - 0.45;
+    float waterDepth = fragLight.z * 3.50;
+    float waterOpenness = fragLight.w;
 
     vec3 N = normalize(fragNormal);
     if (!gl_FrontFacing) N = -N;
 
-    // Desplazamiento animado de UV confinado al tile del atlas (12x12)
-    vec2 atlasGrid = vec2(12.0, 12.0);
-    vec2 tileCell = floor(fragTexCoord * atlasGrid);
-    vec2 localUV = fract(fragTexCoord * atlasGrid);
-
     bool isSideWall = (abs(N.y) < 0.45);
     float px = fragPosition.x;
-    float pz = fragPosition.z;
     float py = fragPosition.y;
+    float pz = fragPosition.z;
+    vec2 wp = vec2(px, pz);
 
-    // Desfase orgánico no periódico por posición para evitar patrones repetitivos
-    float organicPhase = sin(px * 0.53 + pz * 0.79) * cos(px * 0.71 - pz * 0.43);
+    const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
 
-    vec4 texColor;
+    // Muestreo sutil del tile de agua para compatibilidad con paquetes de texturas
+    vec4 texSample = texture(texture0, fragTexCoord);
+
+    // Coordenadas continuas suaves en espacio del mundo (sin parches ni ruido granulado)
+    vec2 surfP;
     if (isSideWall) {
-        // Cascadas y paredes laterales 3D: caída vertical con turbulencia cruzada
-        vec2 scrollA = vec2(sin(px * 1.9 + py * 1.3 + time * 1.7) * 0.06, time * 1.25);
-        vec2 scrollB = vec2(cos(pz * 2.1 - py * 1.7 - time * 1.3) * 0.06, time * 0.95 + 0.37);
-        vec2 uvA = (tileCell + clamp(fract(localUV + scrollA), 0.08, 0.92)) / atlasGrid;
-        vec2 uvB = (tileCell + clamp(fract(localUV + scrollB), 0.08, 0.92)) / atlasGrid;
-        texColor = mix(texture(texture0, uvA), texture(texture0, uvB), 0.45);
+        surfP = vec2((px + pz) * 1.25, py * 1.75 + time * 2.2);
     } else if (isFlowing > 0.5) {
-        // Agua en corriente sobre pendientes o canales
-        vec2 dir = (length(flowDir) > 0.05) ? normalize(flowDir) : vec2(0.0, 0.0);
-        vec2 swirlA = vec2(sin(time * 1.15 + pz * 1.3 + organicPhase), cos(time * 0.95 + px * 1.4 - organicPhase)) * 0.05;
-        vec2 swirlB = vec2(cos(time * 0.85 - px * 1.2 + organicPhase), sin(time * 1.05 - pz * 1.5)) * 0.05;
-        vec2 uvA = (tileCell + clamp(fract(localUV - dir * (time * 0.42) + swirlA), 0.08, 0.92)) / atlasGrid;
-        vec2 uvB = (tileCell + clamp(fract(localUV - dir * (time * 0.28) + swirlB + vec2(0.41, 0.27)), 0.08, 0.92)) / atlasGrid;
-        texColor = mix(texture(texture0, uvA), texture(texture0, uvB), 0.5);
+        vec2 dir = (length(flowDir) > 0.05) ? normalize(flowDir) : vec2(0.0);
+        surfP = wp - dir * (time * 0.48);
     } else {
-        // Lagos, piscinas y charcos en calma: doble muestreo en direcciones opuestas
-        // para que el agua brille de forma orgánica en su sitio sin marchar hacia un lado
-        vec2 driftA = vec2(
-            sin(time * 0.57 + pz * 0.83 + organicPhase) * 0.055,
-            cos(time * 0.49 - px * 0.77 + organicPhase) * 0.055
-        );
-        vec2 driftB = vec2(
-            cos(time * 0.43 - pz * 0.91 - organicPhase) * 0.055,
-            sin(time * 0.61 + px * 0.69 - organicPhase) * 0.055
-        );
-        vec2 uvA = (tileCell + clamp(fract(localUV + driftA), 0.08, 0.92)) / atlasGrid;
-        vec2 uvB = (tileCell + clamp(fract(localUV + driftB + vec2(0.37, 0.53)), 0.08, 0.92)) / atlasGrid;
-        texColor = mix(texture(texture0, uvA), texture(texture0, uvB), 0.5);
+        surfP = wp;
     }
 
-    // Perturbación multidireccional cruzada de la normal 3D (sin bandas paralelas)
-    float rX = (sin(px * 1.7 + pz * 0.9 + time * 1.15 + organicPhase)
-              + cos(px * 1.3 - pz * 1.6 - time * 0.87)) * 0.032;
-    float rZ = (cos(pz * 1.8 - px * 0.8 + time * 0.93 - organicPhase)
-              + sin(pz * 1.2 + px * 1.5 - time * 1.27)) * 0.032;
-    vec3 perturbedN = normalize(N + vec3(rX, 0.0, rZ) * clamp(abs(N.y), 0.2, 1.0));
+    vec2 warp = vec2(
+        vnoise(surfP * 0.14 + vec2(time * 0.08, -time * 0.06)),
+        vnoise((rot * surfP) * 0.16 + vec2(-time * 0.07, time * 0.09) + vec2(7.3, 3.9))
+    ) - vec2(0.5);
 
-    // Dirección de vista y sol
+    float detailFade = 1.0 - smoothstep(26.0, 90.0, viewDist);
+    float swell = vnoise(surfP * 0.15 + vec2(time * 0.09, -time * 0.07));
+    float ribbonVal = voronoiRibbon((surfP + warp * 1.35) * 0.32, time * 0.38);
+    float ribbon = smoothstep(0.095, 0.018, ribbonVal);
+
+    // Normal suavizada de baja frecuencia para reflejo de cielo limpio sin ruido en la distancia
+    float eps = 0.65;
+    float sX = vnoise((surfP + vec2(eps, 0.0)) * 0.15 + vec2(time * 0.09, -time * 0.07));
+    float sZ = vnoise((surfP + vec2(0.0, eps)) * 0.15 + vec2(time * 0.09, -time * 0.07));
+    float dHx = (sX - swell) / eps;
+    float dHz = (sZ - swell) / eps;
+    vec3 perturbedN = normalize(N + vec3(-dHx * 0.09, 0.0, -dHz * 0.09) * clamp(abs(N.y), 0.2, 1.0) * detailFade);
+
     vec3 toCam = normalize(cameraPos - fragPosition);
-    vec3 sun = normalize(sunDir);
+    vec3 sun = sunDir;
 
-    // Iluminación Voxel (Luz solar + Luz cálida de antorchas/hornos)
+    // Iluminación Voxel coherente con el ciclo día/noche y luz cálida de antorchas
     float sunDay = clamp(sun.y * 1.6 + 0.25, 0.06, 1.0);
     float voxelSun = clamp(fragLight.x, 0.0, 1.0);
     float voxelBlock = clamp(fragLight.y, 0.0, 1.0);
-    // Si el malla de agua aún no tiene luz calculada (0,0), usar luz solar por defecto
-    if (voxelSun < 0.001 && voxelBlock < 0.001) {
-        voxelSun = 1.0;
-    }
+    // En cuevas sin luz solar ni de antorcha el agua debe quedar oscura (misma luz ambiente que el terreno)
     vec3 envLight = max(vec3(voxelSun * sunDay), vec3(voxelBlock * 1.05, voxelBlock * 0.92, voxelBlock * 0.72));
-    envLight = max(envLight, vec3(0.05));
+    envLight = max(envLight, vec3(0.155));
+    // Nivel de luz real en el punto: la espuma solo es visible donde hay luz
+    float litAmount = smoothstep(0.08, 0.55, max(voxelSun * sunDay, voxelBlock));
 
-    // Colores base del agua: azul cristalino natural en orillas y azul marino profundo en el centro
-    vec3 shallowColor = vec3(0.10, 0.43, 0.72);
-    vec3 deepColor    = vec3(0.03, 0.21, 0.58);
-    vec3 waterBase    = mix(shallowColor, deepColor, smoothDepth);
+    // Paleta cartoon limpia por profundidad real continua
+    vec3 shallowCol = vec3(0.24, 0.78, 0.90);
+    vec3 midCol     = vec3(0.12, 0.56, 0.86);
+    vec3 deepCol    = vec3(0.07, 0.40, 0.75);
+
+    float tShallow = smoothstep(0.0, 0.90, waterDepth);
+    float tDeep    = smoothstep(0.70, 2.85, waterDepth);
+    vec3 waterRGB  = mix(shallowCol, mix(midCol, deepCol, tDeep), tShallow);
     if (isSideWall) {
-        // Las cascadas y paredes laterales 3D tienen un tono más aireado/espumoso
-        waterBase = mix(shallowColor, vec3(0.52, 0.78, 0.92), 0.35);
+        waterRGB = vec3(0.32, 0.79, 0.94);
     }
 
-    vec3 baseRGB = mix(texColor.rgb, waterBase, 0.68);
+    waterRGB = mix(waterRGB, texSample.rgb * 1.05, 0.08);
 
-    // Sombreado 3D según orientación de la cara (pendientes, cascadas, laderas)
-    float ndotl = clamp(dot(perturbedN, sun) * 0.32 + 0.76, 0.52, 1.10);
+    // Cintas estilizadas de agua conectadas (se desvanecen con la distancia)
+    if (!isSideWall) {
+        waterRGB *= mix(0.95, 1.04, swell);
+        waterRGB = mix(waterRGB, vec3(0.62, 0.93, 1.0), ribbon * 0.13 * detailFade * smoothstep(0.12, 0.42, shoreDist));
+    }
 
-    // Efecto Fresnel y brillo especular del sol
-    float fresnel = pow(1.0 - clamp(dot(perturbedN, toCam), 0.0, 1.0), 3.2);
+    float ndotl = clamp(dot(perturbedN, sun) * 0.24 + 0.84, 0.65, 1.06);
+    float fresnel = pow(1.0 - clamp(dot(perturbedN, toCam), 0.0, 1.0), 3.6);
     vec3 halfVec = normalize(sun + toCam);
-    float spec = pow(max(dot(perturbedN, halfVec), 0.0), 56.0) * clamp(sun.y * 2.0, 0.0, 1.0) * voxelSun;
+    float sunVis = clamp(sun.y * 2.0, 0.0, 1.0) * voxelSun * litAmount;
+    float softSpec = pow(max(dot(perturbedN, halfVec), 0.0), 64.0) * 0.22 * sunVis;
 
-    // Espuma sutil en cascadas y borde inmediato de la orilla (sin anillos ni líneas blancas)
-    float foamPulse = 0.5 + 0.25 * sin(time * 1.35 + px * 1.9 - pz * 1.4 + organicPhase)
-                          + 0.25 * cos(time * 0.95 - px * 1.3 + pz * 2.1);
-    float shoreFoam = smoothstep(0.76, 0.98, shoreFactor) * (0.08 + 0.06 * foamPulse);
-    float waterfallFoam = isSideWall ? (0.14 + 0.08 * sin(py * 4.2 + time * 4.5 + organicPhase)) : 0.0;
-    float totalFoam = clamp(shoreFoam + waterfallFoam, 0.0, 0.38);
+    // Espuma continua pegada a la curva real de la orilla (SDF) + segundo aro fino roto
+    float nShore = vnoise(wp * 0.60 + vec2(time * 0.16, -time * 0.13));
+    float shoreWobble = (nShore - 0.5) * 0.065 + sin(time * 1.55 + nShore * 6.2831) * 0.020;
+    float dShore = shoreDist + shoreWobble * (1.0 - smoothstep(0.32, 0.60, shoreDist));
 
-    vec3 skyReflect = mix(baseRGB, max(fogColor, vec3(0.14, 0.32, 0.52)), fresnel * 0.34);
+    float foamWidth = mix(0.035, 0.165, waterOpenness);
+    float foamStrength = smoothstep(0.08, 0.55, waterOpenness);
+    float primaryFoam = (1.0 - smoothstep(foamWidth * 0.65, foamWidth, dShore)) * foamStrength;
+
+    float nArc = vnoise((rot * wp) * 0.52 - vec2(time * 0.11, time * 0.14));
+    float secondaryFoam = (1.0 - smoothstep(0.030, 0.065, abs(dShore - (foamWidth + 0.12))))
+                        * smoothstep(0.48, 0.64, nArc) * 0.52 * detailFade * foamStrength;
+
+    float waterfallFoam = isSideWall ? clamp(ribbon * 0.30 + 0.10, 0.0, 0.42) * litAmount : 0.0;
+    float foamMask = clamp(max(primaryFoam * 0.95, secondaryFoam) + waterfallFoam, 0.0, 0.96) * litAmount;
+
+    vec3 skyReflect = mix(waterRGB, max(fogColor, vec3(0.24, 0.52, 0.78)), fresnel * 0.28);
     vec3 litWater = skyReflect * ndotl * envLight;
-    litWater = mix(litWater, vec3(0.88, 0.95, 1.0) * envLight, totalFoam);
-    litWater += vec3(1.0, 0.95, 0.82) * (spec * 0.42);
+    litWater += vec3(0.95, 0.98, 1.0) * softSpec;
+    litWater = mix(litWater, vec3(0.96, 0.99, 1.0) * envLight, foamMask);
 
-    float alpha = mix(0.86, 0.75, shoreFactor);
-    if (isSideWall) alpha = 0.80;
+    float depthAlpha = mix(0.52, 0.84, smoothstep(0.0, 1.15, waterDepth));
+    if (isSideWall) depthAlpha = 0.82;
+    float alpha = mix(depthAlpha, 0.95, foamMask);
     finalColor = vec4(litWater, alpha);
 
     // Niebla de distancia y atardecer coherente con el skybox
     float fogFactor = clamp((viewDist - fogStart) / (fogEnd - fogStart), 0.0, 1.0);
-    vec3 viewDir = -toCam;
-    float sunHeight = sun.y;
-    float sunsetFactor = clamp(1.0 - abs(sunHeight - 0.05) * 6.0, 0.0, 1.0);
-    float sunDot = dot(viewDir, sun);
-    float sunsetDirectional = smoothstep(0.5, 1.0, sunDot) * sunsetFactor;
-    vec3 sunsetColor = vec3(1.0, 0.4, 0.1) * sunsetDirectional;
-    vec3 dynamicFogColor = fogColor + sunsetColor;
+    if (fogFactor > 0.0) {
+        vec3 viewDir = -toCam;
+        float sunHeight = sun.y;
+        float sunsetFactor = clamp(1.0 - abs(sunHeight - 0.05) * 6.0, 0.0, 1.0);
+        float sunDot = dot(viewDir, sun);
+        float sunsetDirectional = smoothstep(0.5, 1.0, sunDot) * sunsetFactor;
+        vec3 sunsetColor = vec3(1.0, 0.4, 0.1) * sunsetDirectional;
+        vec3 dynamicFogColor = fogColor + sunsetColor;
 
-    finalColor.rgb = mix(finalColor.rgb, dynamicFogColor, fogFactor);
+        finalColor.rgb = mix(finalColor.rgb, dynamicFogColor, fogFactor);
+    }
 }

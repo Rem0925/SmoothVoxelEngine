@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <thread>
 #include <random>
+#include <algorithm>
 
 namespace Config {
     inline std::mt19937& rng() {
@@ -32,11 +33,40 @@ namespace Config {
 
     constexpr int WORLD_SEED = 414432;
     
-    constexpr int MAX_FPS = 120;
-    constexpr int RENDER_DISTANCE = 6;
-    constexpr float FOG_END = RENDER_DISTANCE * CHUNK_SIZE;
-    constexpr float FOG_START = FOG_END * 0.7f;
-    inline const int MAX_WORKER_THREADS = std::thread::hardware_concurrency() > 1 ? std::thread::hardware_concurrency() - 1 : 1;
+    constexpr int MAX_FPS = 0; // 0 = sin limite de FPS; simulacion en ticks fijos a 20 TPS
+    constexpr int MIN_RENDER_DISTANCE = 2;
+    constexpr int MAX_RENDER_DISTANCE = 24;
+    inline int RENDER_DISTANCE = 6;
+
+    inline float get_fog_end() {
+        return static_cast<float>(RENDER_DISTANCE * CHUNK_SIZE);
+    }
+    inline float get_fog_start() {
+        float ratio = (RENDER_DISTANCE <= 4) ? 0.65f : 0.72f;
+        return get_fog_end() * ratio;
+    }
+    inline float get_far_clip() {
+        float world_far = get_fog_end() * 2.2f;
+        return (world_far > 1200.0f) ? world_far : 1200.0f;
+    }
+    inline float get_plants_draw_distance() {
+        float fe = get_fog_end();
+        float d = std::clamp(fe * 0.55f, 28.0f, 96.0f);
+        return std::min(d, fe);
+    }
+    inline void set_render_distance(int chunks_dist) {
+        RENDER_DISTANCE = std::clamp(chunks_dist, MIN_RENDER_DISTANCE, MAX_RENDER_DISTANCE);
+    }
+    // Radio (en chunks) alrededor del jugador donde el agua se simula siempre.
+    // Siempre menor que el radio de carga para que los chunks vecinos existan.
+    inline int get_simulation_distance() {
+        return std::clamp(RENDER_DISTANCE - 1, 1, 8);
+    }
+
+    inline const int MAX_WORKER_THREADS = []() {
+        int hc = static_cast<int>(std::thread::hardware_concurrency());
+        return std::clamp(hc - 2, 1, 8);
+    }();
 
     constexpr float WATER_LEVEL = 38.0f;
 

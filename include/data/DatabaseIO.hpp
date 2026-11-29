@@ -6,7 +6,11 @@
 #include <queue>
 #include <atomic>
 #include <future>
+#include <string>
+#include <unordered_set>
+#include <cstdint>
 #include "core/sqlite3.h"
+#include "core/Config.hpp"
 
 extern sqlite3* db;
 
@@ -36,7 +40,17 @@ public:
 
     void wait_idle();
 
+    void init_world_index(const std::string& db_path, sqlite3* main_db);
+    void close_reader();
+    bool has_saved_chunk(int cx, int cz) const;
+    void mark_chunk_saved(int cx, int cz);
+    bool load_chunk_voxels(int cx, int cz, Config::VoxelData* out_voxels, int total_blocks);
+
 private:
+    static uint64_t pack_coord(int cx, int cz) {
+        return (static_cast<uint64_t>(static_cast<uint32_t>(cx)) << 32) | static_cast<uint32_t>(cz);
+    }
+
     DatabaseIO();
     ~DatabaseIO();
 
@@ -48,4 +62,9 @@ private:
     std::condition_variable condition;
     std::atomic<bool> stop{false};
     std::atomic<int> active_tasks{0};
+
+    mutable std::mutex index_mutex_;
+    std::unordered_set<uint64_t> saved_chunks_;
+    std::mutex reader_mutex_;
+    sqlite3* reader_db_ = nullptr;
 };

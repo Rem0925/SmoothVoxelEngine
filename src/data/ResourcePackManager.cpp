@@ -192,8 +192,14 @@ Image ResourcePackManager::build_block_atlas(const std::string& pack_path, int& 
         int col = i % out_cols;
         int row = i / out_cols;
         tile_map[textures[i].first] = { col, row };
+#if defined(RAYLIB_VERSION_MAJOR) && (RAYLIB_VERSION_MAJOR >= 6)
+        ImageDrawImagePro(&atlas, textures[i].second, { 0, 0, (float)tile_size, (float)tile_size },
+            { (float)(col * tile_size), (float)((out_rows - 1 - row) * tile_size), (float)tile_size, (float)tile_size },
+            { 0, 0 }, 0.0f, WHITE);
+#else
         ImageDraw(&atlas, textures[i].second, { 0, 0, (float)tile_size, (float)tile_size },
             { (float)(col * tile_size), (float)((out_rows - 1 - row) * tile_size), (float)tile_size, (float)tile_size }, WHITE);
+#endif
         UnloadImage(textures[i].second);
     }
 
@@ -271,8 +277,14 @@ Image ResourcePackManager::build_item_atlas(const std::string& pack_path, int& o
         int col = i % out_cols;
         int row = i / out_cols;
         item_map[textures[i].first] = { col, row };
+#if defined(RAYLIB_VERSION_MAJOR) && (RAYLIB_VERSION_MAJOR >= 6)
+        ImageDrawImagePro(&atlas, textures[i].second, { 0, 0, (float)tile_size, (float)tile_size },
+            { (float)(col * tile_size), (float)(row * tile_size), (float)tile_size, (float)tile_size },
+            { 0, 0 }, 0.0f, WHITE);
+#else
         ImageDraw(&atlas, textures[i].second, { 0, 0, (float)tile_size, (float)tile_size },
             { (float)(col * tile_size), (float)(row * tile_size), (float)tile_size, (float)tile_size }, WHITE);
+#endif
         UnloadImage(textures[i].second);
     }
 

@@ -13,12 +13,13 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # Rutas de inclusión
 include_directories(include)
 
+include(FetchContent)
+
 # Buscar Raylib (asumiendo que está instalado en el sistema, ej. via apt, brew o vcpkg)
 find_package(raylib QUIET)
 
 if (NOT raylib_FOUND)
     message(STATUS "Raylib no encontrado en el sistema. Descargando mediante FetchContent...")
-    include(FetchContent)
     FetchContent_Declare(
         raylib
         GIT_REPOSITORY https://github.com/raysan5/raylib.git
@@ -29,10 +30,20 @@ if (NOT raylib_FOUND)
     FetchContent_MakeAvailable(raylib)
 endif()
 
+# Descargar wgpu-native (DX12 / Vulkan / OpenGL) para C++
+FetchContent_Declare(
+    wgpu_native
+    URL https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-windows-x86_64-gnu-release.zip
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
+FetchContent_MakeAvailable(wgpu_native)
+
 
 set(SOURCES
     src/core/sqlite3.c
     src/core/AudioManager.cpp
+    src/gpu/GpuContext.cpp
+    src/gpu/GpuMarchingCubes.cpp
     src/world/Chunk.cpp
     src/world/World.cpp
     src/world/FluidSimulation.cpp
@@ -73,10 +84,21 @@ add_executable(${PROJECT_NAME} ${SOURCES})
 
 find_package(OpenGL REQUIRED)
 
-# Enlazar librerías (Raylib ya vincula dependencias del SO internamente o vía cmake)
-target_link_libraries(${PROJECT_NAME} PRIVATE raylib OpenGL::GL)
+target_include_directories(${PROJECT_NAME} PRIVATE "${wgpu_native_SOURCE_DIR}/include")
 
-# Copiar carpeta assets al directorio de salida
+# Enlazar librerías (Raylib ya vincula dependencias del SO internamente o vía cmake)
+target_link_libraries(${PROJECT_NAME} PRIVATE
+    raylib
+    OpenGL::GL
+    "${wgpu_native_SOURCE_DIR}/lib/libwgpu_native.dll.a"
+)
+
+# Copiar DLL de wgpu-native y carpeta assets al directorio de salida
+add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${wgpu_native_SOURCE_DIR}/lib/wgpu_native.dll"
+    "$<TARGET_FILE_DIR:${PROJECT_NAME}>/wgpu_native.dll"
+)
 add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
     "${CMAKE_CURRENT_SOURCE_DIR}/assets"

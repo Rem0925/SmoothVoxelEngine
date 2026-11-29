@@ -12,7 +12,6 @@
 #include "ui/Chat.hpp"
 #include "gameplay/CommandHandler.hpp"
 #include <rlgl.h>
-#include <GL/gl.h>
 #include <filesystem>
 #include <fstream>
 #include <cstdio>
@@ -23,6 +22,7 @@
 #include "world/VoxelLighting.hpp"
 #include "core/json.hpp"
 #include "ui/MenuManager.hpp"
+#include "ui/MenuOptions.hpp"
 #include "ui/MenuResourcePacks.hpp"
 #include "data/ResourcePackManager.hpp"
 #include "rendering/Raycast.hpp"
@@ -35,6 +35,26 @@
 #include "gameplay/PlayerSaveData.hpp"
 #include "gameplay/PlayerPhysics.hpp"
 #include "core/AudioManager.hpp"
+#include "gpu/GpuContext.hpp"
+#include "gpu/GpuMarchingCubes.hpp"
+#include <cmath>
+#include <cstdlib>
+#if defined(_WIN32)
+    #if !defined(APIENTRY)
+        #define APIENTRY __stdcall
+    #endif
+    #if !defined(WINGDIAPI)
+        #define WINGDIAPI __declspec(dllimport)
+    #endif
+#endif
+#include <GL/gl.h>
+
+#if defined(_WIN32)
+extern "C" {
+    __declspec(dllexport) unsigned long NvOptimusEnablement = 0x00000001;
+    __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
+#endif
 
 using json = nlohmann::json;
 using namespace Config;
@@ -42,17 +62,309 @@ using namespace Config;
 World* g_world = nullptr;
 static ViewmodelState g_viewmodel_state;
 
-int main() {
+int main(int argc, char** argv) {
+    GpuBackendPref backend_pref = GpuBackendPref::Auto;
+    if (const char* env_backend = std::getenv("SVE_GPU_BACKEND")) {
+        backend_pref = GpuContext::parse_backend_pref(env_backend);
+    }
+    bool cli_gpu_info = false;
+    bool cli_gpu_test = false;
+    bool cli_cpu_meshing = false;
+    bool cli_verify_gpu_mc = false;
+    for (int i = 1; i < argc; ++i) {
+        std::string arg = argv[i];
+        if (arg == "--gpu-info") {
+            cli_gpu_info = true;
+        } else if (arg == "--gpu-test") {
+            cli_gpu_test = true;
+        } else if (arg == "--cpu-meshing") {
+            cli_cpu_meshing = true;
+        } else if (arg == "--verify-gpu-mc") {
+            cli_verify_gpu_mc = true;
+        } else if (arg.rfind("--backend=", 0) == 0) {
+            backend_pref = GpuContext::parse_backend_pref(arg.substr(10));
+        }
+    }
+
+    GpuContext gpu_ctx;
+    bool gpu_ok = gpu_ctx.init(backend_pref);
+    if (cli_gpu_info || cli_gpu_test) {
+        if (!gpu_ok) {
+            std::cerr << "[GPU] Could not initialize wgpu-native GPU context." << std::endl;
+            return 1;
+        }
+        const auto& s = gpu_ctx.summary();
+        std::cout << "Adapter: " << s.name << "\n"
+                  << "Vendor: " << (s.vendor.empty() ? "N/A" : s.vendor) << "\n"
+                  << "Backend: " << s.backend_name << "\n"
+                  << "DeviceType: " << s.device_type_name << "\n"
+                  << "Tier: " << GpuContext::tier_name(s.tier) << "\n"
+                  << "MaxBufferSize: " << s.max_buffer_size << "\n"
+                  << "MaxStorageBindingSize: " << s.max_storage_buffer_binding_size << "\n"
+                  << "MaxComputeWorkgroupsPerDim: " << s.max_compute_workgroups_per_dim << "\n"
+                  << "MaxComputeInvocationsPerWorkgroup: " << s.max_compute_invocations_per_workgroup << std::endl;
+        if (cli_gpu_test) {
+            std::string report;
+            bool passed = gpu_ctx.run_compute_selftest(report);
+            std::cout << report << std::endl;
+            gpu_ctx.shutdown();
+            return passed ? 0 : 1;
+        }
+        gpu_ctx.shutdown();
+        return 0;
+    }
+
+    if (cli_verify_gpu_mc) {
+        if (!gpu_ok) {
+            std::cerr << "[VERIFY GPU MC] Could not initialize wgpu-native GPU context." << std::endl;
+            return 1;
+        }
+        BlockRegistry::load_all("assets/data");
+    MenuOptions::load_settings();
+        GpuMarchingCubes gpu_mc_test;
+        if (!gpu_mc_test.init(gpu_ctx, "assets/shaders/compute_marching_cubes.wgsl")) {
+            std::cerr << "[VERIFY GPU MC] Failed to initialize GpuMarchingCubes on "
+                      << gpu_ctx.summary().backend_name << std::endl;
+            gpu_ctx.shutdown();
+            return 1;
+        }
+
+        const int sx = CHUNK_SIZE + 1;
+        const int sy = GRID_Y;
+        const int sz = CHUNK_SIZE + 1;
+        std::vector<Config::VoxelData> test_vox(sx * sy * sz);
+        std::vector<uint8_t> test_light(sx * sy * sz, 0);
+        std::vector<Color> test_grass_tint(sx * sz, Color{ 102, 187, 68, 255 });
+        std::vector<Color> test_foliage_tint(sx * sz, Color{ 51, 153, 34, 255 });
+
+        for (int x = 0; x < sx; ++x) {
+            for (int z = 0; z < sz; ++z) {
+                test_grass_tint[z * sx + x] = Color{
+                    (unsigned char)(50 + ((x + z) & 15)),
+                    (unsigned char)(160 + z * 3),
+                    (unsigned char)(60 + x * 4),
+                    255
+                };
+                test_foliage_tint[z * sx + x] = Color{
+                    (unsigned char)(30 + ((x * z) & 15)),
+                    (unsigned char)(140 + x * 4),
+                    (unsigned char)(40 + z * 3),
+                    255
+                };
+                float h = 62.0f + std::sin(x * 0.45f) * 2.2f + std::cos(z * 0.4f) * 1.8f;
+                for (int y = 0; y < sy; ++y) {
+                    size_t idx = (size_t)y * (size_t)(sx * sz) + (size_t)z * (size_t)sx + (size_t)x;
+                    float d = h - (float)y;
+                    uint8_t blk = Config::AIR;
+                    if (d > 0.0f) {
+                        if (y < 59) blk = Config::STONE;
+                        else if (y < 61) blk = Config::DIRT;
+                        else blk = Config::GRASS;
+                    }
+                    // Add a transparent foliage cluster and a water corner for transparent pass coverage
+                    if (x >= 10 && x <= 14 && z >= 10 && z <= 14 && y >= 66 && y <= 70) {
+                        d = 0.75f - (float)(std::abs(x - 12) + std::abs(y - 68) + std::abs(z - 12)) * 0.25f;
+                        if (d > 0.0f) blk = Config::LEAVES;
+                    }
+                    uint8_t water = (y <= 60 && d <= 0.0f) ? 8 : 0;
+                    test_vox[idx] = Config::VoxelData{ d, blk, water, 0 };
+                    uint8_t sky = (uint8_t)((x + y * 3 + z * 5) & 0x0F);
+                    uint8_t block_l = (uint8_t)((x * 2 + z) & 0x0F);
+                    test_light[idx] = (uint8_t)((block_l << 4) | sky);
+                }
+            }
+        }
+
+        std::vector<Vector3> cpu_sv, cpu_sn, gpu_sv, gpu_sn;
+        std::vector<Vector2> cpu_su1, cpu_su2, gpu_su1, gpu_su2;
+        std::vector<Color> cpu_sc, gpu_sc;
+        std::vector<Vector3> cpu_tv, cpu_tn, gpu_tv, gpu_tn;
+        std::vector<Vector2> cpu_tu1, cpu_tu2, gpu_tu1, gpu_tu2;
+        std::vector<Color> cpu_tc, gpu_tc;
+
+        mc::generate(test_vox.data(), nullptr, sx, sy, sz, ISO_SURFACE, Config::GRASS,
+                     cpu_sv, cpu_sn, cpu_su1, cpu_su2, cpu_sc,
+                     cpu_tv, cpu_tn, cpu_tu1, cpu_tu2, cpu_tc,
+                     0.0f, 0.0f, 0, 1, test_grass_tint.data(), test_foliage_tint.data(), test_light.data(),
+                     48, 80);
+
+        bool gpu_ran = gpu_mc_test.generate(
+            test_vox.data(), sx, sy, sz, ISO_SURFACE, Config::GRASS,
+            gpu_sv, gpu_sn, gpu_su1, gpu_su2, gpu_sc,
+            gpu_tv, gpu_tn, gpu_tu1, gpu_tu2, gpu_tc,
+            1, test_grass_tint.data(), test_foliage_tint.data(), test_light.data(),
+            48, 80, true);
+
+        bool pass = gpu_ran &&
+                    cpu_sv.size() == gpu_sv.size() &&
+                    cpu_sn.size() == gpu_sn.size() &&
+                    cpu_su1.size() == gpu_su1.size() &&
+                    cpu_su2.size() == gpu_su2.size() &&
+                    cpu_sc.size() == gpu_sc.size() &&
+                    cpu_tv.size() == gpu_tv.size() &&
+                    cpu_tn.size() == gpu_tn.size() &&
+                    cpu_tu1.size() == gpu_tu1.size() &&
+                    cpu_tu2.size() == gpu_tu2.size() &&
+                    cpu_tc.size() == gpu_tc.size();
+
+        struct TriVert {
+            Vector3 p;
+            Vector3 n;
+            Vector2 u1;
+            Vector2 u2;
+            Color c;
+        };
+        struct TriRecord {
+            TriVert v[3];
+            long long qk[3][5];
+            uint32_t col_key[3];
+        };
+        auto pack_col = [](Color c) -> uint32_t {
+            return (uint32_t)c.r | ((uint32_t)c.g << 8) | ((uint32_t)c.b << 16) | ((uint32_t)c.a << 24);
+        };
+        auto build_sorted_tris = [&](const std::vector<Vector3>& p, const std::vector<Vector3>& n,
+                                     const std::vector<Vector2>& u1, const std::vector<Vector2>& u2,
+                                     const std::vector<Color>& c) {
+            std::vector<TriRecord> tris;
+            size_t nt = p.size() / 3;
+            tris.reserve(nt);
+            for (size_t t = 0; t < nt; ++t) {
+                TriRecord tr;
+                for (int k = 0; k < 3; ++k) {
+                    size_t idx = t * 3 + k;
+                    tr.v[k] = { p[idx], n[idx], u1[idx], u2[idx], c[idx] };
+                    tr.qk[k][0] = std::llround(p[idx].x * 1000.0);
+                    tr.qk[k][1] = std::llround(p[idx].y * 1000.0);
+                    tr.qk[k][2] = std::llround(p[idx].z * 1000.0);
+                    tr.qk[k][3] = std::llround(u1[idx].x * 1000.0);
+                    tr.qk[k][4] = std::llround(u1[idx].y * 1000.0);
+                    tr.col_key[k] = pack_col(c[idx]);
+                }
+                tris.push_back(tr);
+            }
+            std::sort(tris.begin(), tris.end(), [](const TriRecord& a, const TriRecord& b) {
+                for (int k = 0; k < 3; ++k) {
+                    for (int f = 0; f < 5; ++f) {
+                        if (a.qk[k][f] != b.qk[k][f]) return a.qk[k][f] < b.qk[k][f];
+                    }
+                }
+                for (int k = 0; k < 3; ++k) {
+                    if (a.col_key[k] != b.col_key[k]) return a.col_key[k] < b.col_key[k];
+                }
+                return false;
+            });
+            return tris;
+        };
+
+        float max_delta_pos = 0.0f;
+        float max_delta_norm = 0.0f;
+        float max_delta_uv = 0.0f;
+        int max_color_rgb_delta = 0;
+        int alpha_mismatches = 0;
+        int color_mismatches = 0;
+        int first_mismatch_tri = -1;
+        auto check_pass = [&](const std::vector<Vector3>& cv, const std::vector<Vector3>& gv,
+                              const std::vector<Vector3>& cn, const std::vector<Vector3>& gn,
+                              const std::vector<Vector2>& cu1, const std::vector<Vector2>& gu1,
+                              const std::vector<Vector2>& cu2, const std::vector<Vector2>& gu2,
+                              const std::vector<Color>& cc, const std::vector<Color>& gc) {
+            if (!pass) return;
+            auto ca = build_sorted_tris(cv, cn, cu1, cu2, cc);
+            auto ga = build_sorted_tris(gv, gn, gu1, gu2, gc);
+            for (size_t t = 0; t < ca.size(); ++t) {
+                for (int k = 0; k < 3; ++k) {
+                    const auto& A = ca[t].v[k];
+                    const auto& B = ga[t].v[k];
+                    float dp = std::max({ std::fabs(A.p.x - B.p.x), std::fabs(A.p.y - B.p.y), std::fabs(A.p.z - B.p.z) });
+                    float dn = std::max({ std::fabs(A.n.x - B.n.x), std::fabs(A.n.y - B.n.y), std::fabs(A.n.z - B.n.z) });
+                    float du = std::max({ std::fabs(A.u1.x - B.u1.x), std::fabs(A.u1.y - B.u1.y),
+                                          std::fabs(A.u2.x - B.u2.x), std::fabs(A.u2.y - B.u2.y) });
+                    if (dp > max_delta_pos) max_delta_pos = dp;
+                    if (dn > max_delta_norm) max_delta_norm = dn;
+                    if (du > max_delta_uv) max_delta_uv = du;
+                    int dr = std::abs((int)A.c.r - (int)B.c.r);
+                    int dg = std::abs((int)A.c.g - (int)B.c.g);
+                    int db = std::abs((int)A.c.b - (int)B.c.b);
+                    int drgb = std::max({ dr, dg, db });
+                    if (drgb > max_color_rgb_delta) max_color_rgb_delta = drgb;
+                    bool alpha_bad = (A.c.a != B.c.a);
+                    if (alpha_bad) alpha_mismatches++;
+                    if (drgb > 0 || alpha_bad) {
+                        if (color_mismatches == 0) {
+                            std::cout << "  [FIRST COLOR DELTA tri " << t << " v" << k << "] "
+                                      << "col=(" << (int)A.c.r << "," << (int)A.c.g << "," << (int)A.c.b << "," << (int)A.c.a << ") vs ("
+                                      << (int)B.c.r << "," << (int)B.c.g << "," << (int)B.c.b << "," << (int)B.c.a << ")\n";
+                        }
+                        color_mismatches++;
+                    }
+                    bool hard_fail = (dp > 1e-4f || dn > 1e-3f || du > 1e-4f || alpha_bad || drgb > 1);
+                    if (hard_fail && first_mismatch_tri < 0) {
+                        first_mismatch_tri = (int)t;
+                        std::cout << "  [MISMATCH tri " << t << " v" << k << "] "
+                                  << "pos=(" << A.p.x << "," << A.p.y << "," << A.p.z << ") vs (" << B.p.x << "," << B.p.y << "," << B.p.z << ") "
+                                  << "n=(" << A.n.x << "," << A.n.y << "," << A.n.z << ") vs (" << B.n.x << "," << B.n.y << "," << B.n.z << ") "
+                                  << "uv1=(" << A.u1.x << "," << A.u1.y << ") vs (" << B.u1.x << "," << B.u1.y << ") "
+                                  << "uv2=(" << A.u2.x << "," << A.u2.y << ") vs (" << B.u2.x << "," << B.u2.y << ") "
+                                  << "col=(" << (int)A.c.r << "," << (int)A.c.g << "," << (int)A.c.b << "," << (int)A.c.a << ") vs ("
+                                  << (int)B.c.r << "," << (int)B.c.g << "," << (int)B.c.b << "," << (int)B.c.a << ")\n";
+                        pass = false;
+                    }
+                    if (hard_fail) pass = false;
+                }
+            }
+        };
+        check_pass(cpu_sv, gpu_sv, cpu_sn, gpu_sn, cpu_su1, gpu_su1, cpu_su2, gpu_su2, cpu_sc, gpu_sc);
+        check_pass(cpu_tv, gpu_tv, cpu_tn, gpu_tn, cpu_tu1, gpu_tu1, cpu_tu2, gpu_tu2, cpu_tc, gpu_tc);
+
+        std::cout << "[VERIFY GPU MC] Backend: " << gpu_ctx.summary().backend_name
+                  << " | Adapter: " << gpu_ctx.summary().name << "\n"
+                  << "  gpu_ran=" << (gpu_ran ? "true" : "false") << "\n"
+                  << "  solid verts CPU=" << cpu_sv.size() << " GPU=" << gpu_sv.size() << "\n"
+                  << "  trans verts CPU=" << cpu_tv.size() << " GPU=" << gpu_tv.size() << "\n"
+                  << "  max_delta_pos=" << max_delta_pos
+                  << " | max_delta_ao_light=" << max_delta_norm
+                  << " | max_delta_uv=" << max_delta_uv
+                  << " | max_color_rgb_delta=" << max_color_rgb_delta
+                  << " | alpha_mismatches=" << alpha_mismatches
+                  << " | color_diff_verts=" << color_mismatches << "\n"
+                  << "  Status: " << (pass ? "PASS" : "FAIL") << std::endl;
+
+        gpu_mc_test.shutdown();
+        gpu_ctx.shutdown();
+        return pass ? 0 : 1;
+    }
+
+    SetTraceLogLevel(LOG_WARNING);
     InitWindow(1280, 720, "Smooth Voxel Engine C++");
+    if (const unsigned char* gl_renderer = glGetString(GL_RENDERER)) {
+        const unsigned char* gl_version = glGetString(GL_VERSION);
+        std::cout << "[GL] Renderer: " << reinterpret_cast<const char*>(gl_renderer)
+                  << " | Version: " << (gl_version ? reinterpret_cast<const char*>(gl_version) : "unknown")
+                  << std::endl;
+    }
+    std::string gpu_label = gpu_ok ? ("WGPU: " + gpu_ctx.short_label()) : "WGPU: Unavailable (OpenGL only)";
     SetExitKey(0);
-    SetTargetFPS(MAX_FPS); 
+    SetTargetFPS(0); // Sin limite de FPS; la simulacion corre en ticks fijos de 20 TPS
     DisableCursor();
     AudioManager::get().init();
 
     BlockRegistry::load_all("assets/data");
+    MenuOptions::load_settings();
     
     ResourcePackManager res_pack;
     res_pack.build_defaults(".");
+
+    GpuMarchingCubes gpu_mc;
+    if (gpu_ok && gpu_ctx.summary().tier == GpuTier::FullGpuCompute && !cli_cpu_meshing) {
+        if (gpu_mc.init(gpu_ctx, "assets/shaders/compute_marching_cubes.wgsl")) {
+            g_gpu_mc = &gpu_mc;
+            gpu_label += " | MC: GPU";
+        } else {
+            gpu_label += " | MC: CPU (fallback)";
+        }
+    } else {
+        gpu_label += " | MC: CPU";
+    }
     
     Texture2D spritesheet = res_pack.get_tiles_atlas();
     Texture2D spritesheet_items = res_pack.get_items_atlas();
@@ -68,6 +380,7 @@ int main() {
     Shader terrainSolidShader = LoadShader("assets/shaders/terrain.vs", "assets/shaders/terrain_solid.fs");
     Shader terrainPlantsShader = LoadShader("assets/shaders/terrain.vs", "assets/shaders/terrain.fs");
     Shader waterShader = LoadShader("assets/shaders/water.vs", "assets/shaders/water.fs");
+    Shader waterDepthShader = LoadShader("assets/shaders/water_depth.vs", "assets/shaders/water_depth.fs");
     Shader skyboxShader = LoadShader("assets/shaders/skybox.vs", "assets/shaders/skybox.fs");
     
     int skyboxSunDirLoc = GetShaderLocation(skyboxShader, "sunDir");
@@ -83,6 +396,7 @@ int main() {
     int camPosLocPlants = GetShaderLocation(terrainPlantsShader, "cameraPos");
     int timeLocWater = GetShaderLocation(waterShader, "time");
     int camPosLocWater = GetShaderLocation(waterShader, "cameraPos");
+    int timeLocWaterDepth = GetShaderLocation(waterDepthShader, "time");
     
     int fogLocSolid = GetShaderLocation(terrainSolidShader, "fogColor");
     int fogLocPlants = GetShaderLocation(terrainPlantsShader, "fogColor");
@@ -107,7 +421,11 @@ int main() {
     mat_water.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
     mat_water.maps[MATERIAL_MAP_DIFFUSE].color = { 255, 255, 255, 200 };
 
+    Material mat_water_depth = LoadMaterialDefault();
+    mat_water_depth.shader = waterDepthShader;
+
     World world(mat_solid, mat_plants, mat_water);
+    world.mat_water_depth = mat_water_depth;
     g_world = &world;
     UI ui(spritesheet, spritesheet_items);
     Chat chat;
@@ -124,6 +442,7 @@ int main() {
         sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS chunks (cx INTEGER, cz INTEGER, chunk_data BLOB, PRIMARY KEY(cx, cz))", 0, 0, 0);
         sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS chests (x INTEGER, y INTEGER, z INTEGER, data TEXT, PRIMARY KEY(x, y, z))", 0, 0, 0);
         sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS furnaces (x INTEGER, y INTEGER, z INTEGER, data TEXT, PRIMARY KEY(x, y, z))", 0, 0, 0);
+        DatabaseIO::get().init_world_index(save_dir + "/chunks.db", db);
 
         // Cargar cofres guardados
         {
@@ -209,12 +528,22 @@ int main() {
         bool has_landed_initial = false;
         bool is_dead = false;
         std::string death_reason = "";
+
+        // Estado de simulacion a 20 TPS + interpolacion de render
+        Vector3 prev_player_pos = {0, 0, 0};
+        Vector3 curr_player_pos = {0, 0, 0};
+        float prev_smooth_step_offset = 0.0f;
+        bool jump_queued = false;
+        uint64_t total_ticks = 0;
+        float biome_haze[3] = {1.0f, 1.0f, 1.0f};
+        float biome_haze_target[3] = {1.0f, 1.0f, 1.0f};
     };
     GameState gs;
     gs.last_pack_path = MenuResourcePacks::get_active_pack_path();
 
     struct MiningChip {
         Vector3 pos;
+        Vector3 prev_pos;
         Vector3 vel;
         Vector3 scale;
         float rot;
@@ -286,6 +615,7 @@ int main() {
                 chip.pos.y += to_cam.y * 0.22f + 0.14f;
                 chip.pos.z += to_cam.z * 0.22f;
             }
+            chip.prev_pos = chip.pos;
             chip.vel = {
                 to_cam.x * Config::rand_float(0.8f, 2.1f) * speed_scale + Config::rand_float(-1.5f, 1.5f) * speed_scale,
                 Config::rand_float(1.9f, 3.8f) * speed_scale + std::max(0.0f, to_cam.y) * 1.1f,
@@ -321,8 +651,12 @@ int main() {
     gs.player_vel_y = 0.0f;
     gs.is_grounded = true;
     gs.has_landed_initial = false;
+    gs.prev_player_pos = camera.position;
+    gs.curr_player_pos = camera.position;
+    gs.prev_smooth_step_offset = 0.0f;
 
     while (!WindowShouldClose()) {
+        float dt_frame = std::min(GetFrameTime(), 0.25f);
         bool ray_hit_valid = false;
         Vector3 hit = {0}, target_solid = {0}, target_empty = {0};
 
@@ -364,6 +698,9 @@ int main() {
                 world.mat_water.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
                 ui.spritesheet = spritesheet;
                 ui.spritesheet_items = spritesheet_items;
+                if (g_gpu_mc && g_gpu_mc->is_enabled()) {
+                    g_gpu_mc->refresh_block_meta();
+                }
                 world.invalidate_all_meshes();
             };
             if (!current_pack.empty()) {
@@ -379,40 +716,44 @@ int main() {
         }
         
 
-        // Auto-guardado periódico cada 5 segundos
-        gs.autosave_timer += GetFrameTime();
-        if (gs.autosave_timer >= 5.0f) {
-            gs.autosave_timer = 0.0f;
-            world.save_all();
-            save_player_data(save_dir, camera, ui, gs.day_time, gs.health);
-        }
-
         auto drop_all_inventory = [&]() {
-            auto drop_slot_list = [&](auto& slot_list) {
-                for (size_t i = 0; i < slot_list.size(); ++i) {
-                    if (slot_list[i].count > 0 && slot_list[i].id != Config::AIR) {
-                        Vector3 drop_pos = camera.position;
-                        Vector3 drop_vel = { Config::rand_float(-2.0f, 2.0f), Config::rand_float(3.0f, 5.0f), Config::rand_float(-2.0f, 2.0f) };
-                        bool is_item = (slot_list[i].id == 254);
-                        int actual_id = is_item ? ui.resolve_item_id(slot_list[i]) : (int)slot_list[i].id;
-                        if (actual_id >= 0) {
-                            item_drops.spawn(drop_pos, (uint8_t)actual_id, is_item, slot_list[i].count, drop_vel, 2.0f);
-                        }
-                        slot_list[i].count = 0;
-                        slot_list[i].id = Config::AIR;
-                        slot_list[i].name = "";
-                    }
-                }
+            auto scatter_vel = [&]() -> Vector3 {
+                return {
+                    Config::rand_float(-2.8f, 2.8f),
+                    Config::rand_float(2.2f, 4.5f),
+                    Config::rand_float(-2.8f, 2.8f)
+                };
             };
-            drop_slot_list(ui.slots);
-            drop_slot_list(ui.storage);
-            for (auto& t : ui.tool_inventory) {
-                Vector3 drop_pos = camera.position;
-                Vector3 drop_vel = { Config::rand_float(-2.0f, 2.0f), Config::rand_float(3.0f, 5.0f), Config::rand_float(-2.0f, 2.0f) };
-                item_drops.spawn_tool(drop_pos, t.type, t.tier, t.durability_current, drop_vel, 2.0f);
+            Vector3 drop_pos = { camera.position.x, camera.position.y - 0.5f, camera.position.z };
+            for (int i = 1; i < (int)ui.slots.size(); ++i) {
+                auto& s = ui.slots[i];
+                if (s.count > 0 && s.id != Config::AIR) {
+                    bool is_item = (s.id == 254);
+                    int actual_id = is_item ? ui.resolve_item_id(s) : (int)s.id;
+                    if (actual_id >= 0) {
+                        item_drops.spawn(drop_pos, (uint8_t)actual_id, is_item, s.count, scatter_vel(), 1.2f);
+                    }
+                    s.count = 0; s.id = Config::AIR; s.name = "";
+                }
+            }
+            for (auto& s : ui.storage) {
+                if (s.count > 0 && s.id != Config::AIR) {
+                    bool is_item = (s.id == 254);
+                    int actual_id = is_item ? ui.resolve_item_id(s) : (int)s.id;
+                    if (actual_id >= 0) {
+                        item_drops.spawn(drop_pos, (uint8_t)actual_id, is_item, s.count, scatter_vel(), 1.2f);
+                    }
+                    s.count = 0; s.id = Config::AIR; s.name = "";
+                }
+            }
+            for (const auto& t : ui.tool_inventory) {
+                if (t.durability_current > 0) {
+                    item_drops.spawn_tool(drop_pos, t.type, t.tier, t.durability_current, scatter_vel(), 1.2f);
+                }
             }
             ui.tool_inventory.clear();
             ui.selected_tool_idx = -1;
+            ui.slots[0].count = 0; ui.slots[0].id = Config::AIR; ui.slots[0].name = "";
         };
 
         auto apply_damage = [&](int amount, const std::string& reason) {
@@ -431,11 +772,10 @@ int main() {
             }
         };
 
-        float dt_frame = GetFrameTime();
-        if (gs.hurt_timer > 0.0f) gs.hurt_timer -= dt_frame;
-        if (gs.hurt_flash_timer > 0.0f) gs.hurt_flash_timer -= dt_frame;
-
         if (!ui.is_open && !chat.is_open && !menu.is_paused() && !gs.is_dead) {
+            if (IsKeyPressed(KEY_SPACE)) {
+                gs.jump_queued = true;
+            }
             if (IsKeyPressed(KEY_Q)) {
                 Vector3 forward_dir = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
                 Vector3 throw_pos = Vector3Add(camera.position, Vector3Scale(forward_dir, 0.6f));
@@ -459,98 +799,11 @@ int main() {
                 }
             }
 
-            Vector3 old_pos = camera.position;
-            float dt_cam = GetFrameTime();
+            // Rotacion de camara libre por frame (independiente de los 20 TPS para punteria fluida)
             Vector2 mouse_delta = GetMouseDelta();
-            float mouse_sensitivity = 0.15f; // Sensibilidad cómoda y fluida
+            float mouse_sensitivity = 0.15f;
             Vector3 rotation = { mouse_delta.x * mouse_sensitivity, mouse_delta.y * mouse_sensitivity, 0.0f };
-
-            if (gs.spectator_mode) {
-                float spec_speed = (IsKeyDown(KEY_LEFT_SHIFT) ? 40.0f : 15.0f) * dt_cam;
-                Vector3 movement = { 0.0f, 0.0f, 0.0f };
-                if (IsKeyDown(KEY_W)) movement.x += spec_speed;
-                if (IsKeyDown(KEY_S)) movement.x -= spec_speed;
-                if (IsKeyDown(KEY_D)) movement.y += spec_speed;
-                if (IsKeyDown(KEY_A)) movement.y -= spec_speed;
-                if (IsKeyDown(KEY_SPACE)) movement.z += spec_speed;
-                if (IsKeyDown(KEY_LEFT_CONTROL)) movement.z -= spec_speed;
-                UpdateCameraPro(&camera, movement, rotation, 0.0f);
-            } else {
-                bool is_sprinting = IsKeyDown(KEY_LEFT_SHIFT);
-                float walk_speed = (is_sprinting ? 8.5f : 4.5f) * dt_cam;
-                Vector3 movement = { 0.0f, 0.0f, 0.0f };
-                if (IsKeyDown(KEY_W)) movement.x += walk_speed;
-                if (IsKeyDown(KEY_S)) movement.x -= walk_speed;
-                if (IsKeyDown(KEY_D)) movement.y += walk_speed;
-                if (IsKeyDown(KEY_A)) movement.y -= walk_speed;
-                UpdateCameraPro(&camera, movement, rotation, 0.0f);
-            }
-
-            {
-                Vector3 post_update_pos = camera.position;
-                PlayerPhysicsState pp_state = { gs.player_vel_y, gs.is_grounded, gs.smooth_step_offset, gs.spectator_mode, gs.fall_distance };
-                UpdatePlayerPhysics(world, camera, pp_state, old_pos, post_update_pos);
-                gs.player_vel_y = pp_state.player_vel_y;
-                gs.is_grounded = pp_state.is_grounded;
-                gs.smooth_step_offset = pp_state.smooth_step_offset;
-                gs.fall_distance = pp_state.fall_distance;
-
-                // Daño por caída al tocar el suelo
-                if (pp_state.just_landed && !gs.spectator_mode) {
-                    if (!gs.has_landed_initial) {
-                        gs.has_landed_initial = true;
-                    } else if (pp_state.landed_fall_distance > 3.0f) {
-                        int fall_dmg = (int)std::floor(pp_state.landed_fall_distance - 3.0f);
-                        apply_damage(fall_dmg, "Caída desde gran altura");
-                    }
-                }
-
-                gs.feet_in_water = pp_state.feet_in_water;
-                gs.body_in_water = pp_state.body_in_water;
-                gs.head_in_water = pp_state.head_in_water;
-
-                if (gs.spectator_mode) {
-                    float feet_bottom = camera.position.y - Config::PLAYER_EYE_HEIGHT;
-                    world.query_water_state(camera.position, feet_bottom, gs.feet_in_water, gs.body_in_water, gs.head_in_water);
-                } else {
-                    float dx = camera.position.x - old_pos.x;
-                    float dz = camera.position.z - old_pos.z;
-                    float horiz_dist = std::sqrt(dx * dx + dz * dz);
-                    float horiz_speed = (dt_cam > 1e-4f) ? (horiz_dist / dt_cam) : 0.0f;
-
-                    int cam_x = (int)std::floor(camera.position.x + 0.5f);
-                    int cam_z = (int)std::floor(camera.position.z + 0.5f);
-                    float feet_bottom = camera.position.y - Config::PLAYER_EYE_HEIGHT;
-
-                    uint8_t block_below = world.get_block(cam_x, (int)std::floor(feet_bottom - 0.1f + 0.5f), cam_z);
-                    if (block_below == Config::AIR) {
-                        block_below = world.get_block(cam_x, (int)std::floor(feet_bottom - 0.5f + 0.5f), cam_z);
-                    }
-
-                    AudioManager::get().update_footsteps(dt_cam, gs.is_grounded, gs.feet_in_water, horiz_speed, block_below);
-
-                    // Daño por ahogamiento (únicamente cuando la cabeza está realmente bajo la superficie 3D del agua)
-                    if (gs.head_in_water && !gs.is_dead) {
-                        gs.air_supply -= dt_cam;
-                        if (gs.air_supply <= 0.0f) {
-                            gs.air_supply = 0.0f;
-                            gs.drown_damage_timer += dt_cam;
-                            if (gs.drown_damage_timer >= 1.0f) {
-                                gs.drown_damage_timer = 0.0f;
-                                apply_damage(2, "Ahogado");
-                            }
-                        }
-                    } else {
-                        gs.air_supply = gs.max_air;
-                        gs.drown_damage_timer = 0.0f;
-                    }
-
-                    // Daño por vacío
-                    if (camera.position.y < -15.0f && !gs.is_dead) {
-                        apply_damage(4, "Caído al vacío");
-                    }
-                }
-            }
+            UpdateCameraPro(&camera, Vector3{ 0.0f, 0.0f, 0.0f }, rotation, 0.0f);
 
             Vector3 forward = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
             ray_hit_valid = VoxelRaycastSmooth(world, camera.position, forward, 4.5f, hit, target_solid, target_empty);
@@ -796,19 +1049,193 @@ int main() {
         if (!chat.is_open) ui.update();
         
         CommandHandler::process(chat, gs.day_time, camera, gs.spectator_mode, gs.player_vel_y, ui, gs.show_chunks);
+        if (Vector3DistanceSqr(camera.position, gs.curr_player_pos) > 1e-4f) {
+            gs.prev_player_pos = camera.position;
+            gs.curr_player_pos = camera.position;
+        }
         world.update(camera.position);
 
         // ==================== 20 TPS FIXED TIMESTEP (Estilo Minecraft) ====================
         constexpr float TICK_TIME = 1.0f / 20.0f; // 0.05s por tick (20 TPS)
-        float frame_dt = std::min(GetFrameTime(), 0.1f);
-        gs.tick_accumulator += frame_dt;
+        gs.tick_accumulator += dt_frame;
 
         if (menu.is_paused()) {
             gs.tick_accumulator = 0.0f;
+            gs.jump_queued = false;
         }
 
-        while (gs.tick_accumulator >= TICK_TIME && !menu.is_paused()) {
+        int ticks_this_frame = 0;
+        while (gs.tick_accumulator >= TICK_TIME && ticks_this_frame < 5 && !menu.is_paused()) {
             gs.tick_accumulator -= TICK_TIME;
+            ++ticks_this_frame;
+            gs.total_ticks++;
+            gs.prev_player_pos = gs.curr_player_pos;
+            gs.prev_smooth_step_offset = gs.smooth_step_offset;
+
+            if (gs.hurt_timer > 0.0f) gs.hurt_timer = std::max(0.0f, gs.hurt_timer - TICK_TIME);
+            if (gs.hurt_flash_timer > 0.0f) gs.hurt_flash_timer = std::max(0.0f, gs.hurt_flash_timer - TICK_TIME);
+            chat.tick(TICK_TIME);
+
+            // Auto-guardado periódico cada 5 segundos (100 ticks)
+            gs.autosave_timer += TICK_TIME;
+            if (gs.autosave_timer >= 5.0f) {
+                gs.autosave_timer = 0.0f;
+                world.save_all();
+                save_player_data(save_dir, camera, ui, gs.day_time, gs.health);
+            }
+
+            // Movimiento y físicas del jugador (2 sub-pasos deterministas de 25 ms por tick)
+            if (!ui.is_open && !chat.is_open && !gs.is_dead) {
+                constexpr float SUB_DT = TICK_TIME * 0.5f;
+                Vector3 tick_start_pos = camera.position;
+                for (int sub = 0; sub < 2; ++sub) {
+                    Vector3 old_pos = camera.position;
+                    if (gs.spectator_mode) {
+                        float spec_speed = (IsKeyDown(KEY_LEFT_SHIFT) ? 40.0f : 15.0f) * SUB_DT;
+                        Vector3 movement = { 0.0f, 0.0f, 0.0f };
+                        if (IsKeyDown(KEY_W)) movement.x += spec_speed;
+                        if (IsKeyDown(KEY_S)) movement.x -= spec_speed;
+                        if (IsKeyDown(KEY_D)) movement.y += spec_speed;
+                        if (IsKeyDown(KEY_A)) movement.y -= spec_speed;
+                        if (IsKeyDown(KEY_SPACE)) movement.z += spec_speed;
+                        if (IsKeyDown(KEY_LEFT_CONTROL)) movement.z -= spec_speed;
+                        UpdateCameraPro(&camera, movement, Vector3{ 0.0f, 0.0f, 0.0f }, 0.0f);
+                    } else {
+                        bool is_sprinting = IsKeyDown(KEY_LEFT_SHIFT);
+                        float walk_speed = (is_sprinting ? 8.5f : 4.5f) * SUB_DT;
+                        Vector3 movement = { 0.0f, 0.0f, 0.0f };
+                        if (IsKeyDown(KEY_W)) movement.x += walk_speed;
+                        if (IsKeyDown(KEY_S)) movement.x -= walk_speed;
+                        if (IsKeyDown(KEY_D)) movement.y += walk_speed;
+                        if (IsKeyDown(KEY_A)) movement.y -= walk_speed;
+                        UpdateCameraPro(&camera, movement, Vector3{ 0.0f, 0.0f, 0.0f }, 0.0f);
+                    }
+
+                    Vector3 post_update_pos = camera.position;
+                    bool sub_jump = (sub == 0) ? gs.jump_queued : false;
+                    gs.jump_queued = false;
+                    PlayerPhysicsState pp_state = { gs.player_vel_y, gs.is_grounded, gs.smooth_step_offset, gs.spectator_mode, gs.fall_distance };
+                    UpdatePlayerPhysics(world, camera, pp_state, old_pos, post_update_pos, SUB_DT, sub_jump, IsKeyDown(KEY_SPACE));
+                    gs.player_vel_y = pp_state.player_vel_y;
+                    gs.is_grounded = pp_state.is_grounded;
+                    gs.smooth_step_offset = pp_state.smooth_step_offset;
+                    gs.fall_distance = pp_state.fall_distance;
+
+                    if (pp_state.just_landed && !gs.spectator_mode) {
+                        if (!gs.has_landed_initial) {
+                            gs.has_landed_initial = true;
+                        } else if (pp_state.landed_fall_distance > 3.0f) {
+                            int fall_dmg = (int)std::floor(pp_state.landed_fall_distance - 3.0f);
+                            apply_damage(fall_dmg, "Caída desde gran altura");
+                        }
+                    }
+
+                    gs.feet_in_water = pp_state.feet_in_water;
+                    gs.body_in_water = pp_state.body_in_water;
+                    gs.head_in_water = pp_state.head_in_water;
+                }
+                gs.curr_player_pos = camera.position;
+
+                if (gs.spectator_mode) {
+                    float feet_bottom = camera.position.y - Config::PLAYER_EYE_HEIGHT;
+                    world.query_water_state(camera.position, feet_bottom, gs.feet_in_water, gs.body_in_water, gs.head_in_water);
+                } else {
+                    float dx = camera.position.x - tick_start_pos.x;
+                    float dz = camera.position.z - tick_start_pos.z;
+                    float horiz_dist = std::sqrt(dx * dx + dz * dz);
+                    float horiz_speed = horiz_dist / TICK_TIME;
+
+                    int cam_x = (int)std::floor(camera.position.x + 0.5f);
+                    int cam_z = (int)std::floor(camera.position.z + 0.5f);
+                    float feet_bottom = camera.position.y - Config::PLAYER_EYE_HEIGHT;
+
+                    uint8_t block_below = world.get_block(cam_x, (int)std::floor(feet_bottom - 0.1f + 0.5f), cam_z);
+                    if (block_below == Config::AIR) {
+                        block_below = world.get_block(cam_x, (int)std::floor(feet_bottom - 0.5f + 0.5f), cam_z);
+                    }
+
+                    AudioManager::get().update_footsteps(TICK_TIME, gs.is_grounded, gs.feet_in_water, horiz_speed, block_below);
+
+                    if (gs.head_in_water && !gs.is_dead) {
+                        gs.air_supply -= TICK_TIME;
+                        if (gs.air_supply <= 0.0f) {
+                            gs.air_supply = 0.0f;
+                            gs.drown_damage_timer += TICK_TIME;
+                            if (gs.drown_damage_timer >= 1.0f) {
+                                gs.drown_damage_timer = 0.0f;
+                                apply_damage(2, "Ahogado");
+                            }
+                        }
+                    } else {
+                        gs.air_supply = gs.max_air;
+                        gs.drown_damage_timer = 0.0f;
+                    }
+
+                    if (camera.position.y < -15.0f && !gs.is_dead) {
+                        apply_damage(4, "Caído al vacío");
+                    }
+                }
+            } else {
+                gs.jump_queued = false;
+            }
+
+            if (!gs.spectator_mode) {
+                gs.smooth_step_offset = Lerp(gs.smooth_step_offset, 0.0f, std::min(1.0f, 15.0f * TICK_TIME));
+            } else {
+                gs.smooth_step_offset = 0.0f;
+            }
+
+            // Bruma por bioma actualizada en ticks (cada 20 ticks = 1s)
+            if ((gs.total_ticks % 20) == 1) {
+                int seed_off = static_cast<int>(static_cast<uint32_t>(Config::WORLD_SEED) * 1000U);
+                BiomeConfig bc = Biome::get_blended_biome(camera.position.x, camera.position.z, seed_off, 4);
+                float tr = 1.0f, tg = 1.0f, tb = 1.0f;
+                switch (bc.type) {
+                    case BIOME_DESERT:    tr = 1.00f; tg = 0.90f; tb = 0.74f; break;
+                    case BIOME_JUNGLE:    tr = 0.80f; tg = 0.96f; tb = 0.88f; break;
+                    case BIOME_TAIGA:     tr = 0.84f; tg = 0.92f; tb = 1.00f; break;
+                    case BIOME_MOUNTAINS: tr = 0.88f; tg = 0.94f; tb = 1.00f; break;
+                    case BIOME_FOREST:    tr = 0.95f; tg = 1.00f; tb = 0.96f; break;
+                    default: break;
+                }
+                gs.biome_haze_target[0] = tr;
+                gs.biome_haze_target[1] = tg;
+                gs.biome_haze_target[2] = tb;
+            }
+            {
+                float k = std::min(1.0f, TICK_TIME * 0.8f);
+                for (int c = 0; c < 3; ++c) {
+                    gs.biome_haze[c] += (gs.biome_haze_target[c] - gs.biome_haze[c]) * k;
+                }
+            }
+
+            // Partículas/astillas 3D actualizadas por tick
+            for (size_t i = 0; i < mining_chips.size();) {
+                auto& chip = mining_chips[i];
+                chip.prev_pos = chip.pos;
+                chip.age += TICK_TIME;
+                if (chip.age >= chip.life) {
+                    mining_chips.erase(mining_chips.begin() + i);
+                    continue;
+                }
+                chip.vel.y -= 12.0f * TICK_TIME;
+                chip.rot += chip.rot_speed * TICK_TIME;
+                Vector3 next_pos = {
+                    chip.pos.x + chip.vel.x * TICK_TIME,
+                    chip.pos.y + chip.vel.y * TICK_TIME,
+                    chip.pos.z + chip.vel.z * TICK_TIME
+                };
+                if (chip.vel.y < 0.0f &&
+                    world.sample_density_trilinear(next_pos.x, next_pos.y - chip.scale.y * 0.5f, next_pos.z) >= Config::ISO_SURFACE) {
+                    chip.vel.y = std::abs(chip.vel.y) * 0.42f;
+                    chip.vel.x *= 0.72f;
+                    chip.vel.z *= 0.72f;
+                } else {
+                    chip.pos = next_pos;
+                }
+                ++i;
+            }
+
             if (gs.mining_cooldown > 0) gs.mining_cooldown--;
 
             // 1. Progresión del ciclo día/noche en ticks (24000 ticks = 20 minutos de día completo)
@@ -975,6 +1402,13 @@ int main() {
             }
         }
 
+        float partial_ticks = menu.is_paused() ? 1.0f : std::clamp(gs.tick_accumulator / TICK_TIME, 0.0f, 1.0f);
+        Vector3 cam_forward = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
+        Vector3 render_pos = Vector3Lerp(gs.prev_player_pos, gs.curr_player_pos, partial_ticks);
+        float render_step = Lerp(gs.prev_smooth_step_offset, gs.smooth_step_offset, partial_ticks);
+        camera.position = { render_pos.x, render_pos.y + render_step, render_pos.z };
+        camera.target = Vector3Add(camera.position, cam_forward);
+
         float shaderTime = GetTime();
         SetShaderValue(world.mat_solid.shader, timeLocSolid, &shaderTime, SHADER_UNIFORM_FLOAT);
         SetShaderValue(world.mat_solid.shader, camPosLocSolid, &camera.position, SHADER_UNIFORM_VEC3);
@@ -982,6 +1416,7 @@ int main() {
         SetShaderValue(world.mat_plants.shader, camPosLocPlants, &camera.position, SHADER_UNIFORM_VEC3);
         SetShaderValue(world.mat_water.shader, timeLocWater, &shaderTime, SHADER_UNIFORM_FLOAT);
         SetShaderValue(world.mat_water.shader, camPosLocWater, &camera.position, SHADER_UNIFORM_VEC3);
+        SetShaderValue(world.mat_water_depth.shader, timeLocWaterDepth, &shaderTime, SHADER_UNIFORM_FLOAT);
 
         BeginDrawing();
         
@@ -996,33 +1431,11 @@ int main() {
             (1.0f - dayFactor) * 0.02f + dayFactor * (206.0f / 255.0f),
             (1.0f - dayFactor) * 0.05f + dayFactor * (235.0f / 255.0f)
         };
-        // Bruma por bioma: tinte suave y suavizado en el tiempo segun el bioma bajo el jugador
-        {
-            static float biome_haze[3] = {1.0f, 1.0f, 1.0f};
-            static int haze_frame = 0;
-            static float haze_target[3] = {1.0f, 1.0f, 1.0f};
-            if ((haze_frame++ % 20) == 0) {
-                int seed_off = static_cast<int>(static_cast<uint32_t>(Config::WORLD_SEED) * 1000U);
-                BiomeConfig bc = Biome::get_blended_biome(camera.position.x, camera.position.z, seed_off, 4);
-                float tr = 1.0f, tg = 1.0f, tb = 1.0f;
-                switch (bc.type) {
-                    case BIOME_DESERT:    tr = 1.00f; tg = 0.90f; tb = 0.74f; break; // calima dorada
-                    case BIOME_JUNGLE:    tr = 0.80f; tg = 0.96f; tb = 0.88f; break; // neblina humeda verdosa
-                    case BIOME_TAIGA:     tr = 0.84f; tg = 0.92f; tb = 1.00f; break; // aire frio azulado
-                    case BIOME_MOUNTAINS: tr = 0.88f; tg = 0.94f; tb = 1.00f; break;
-                    case BIOME_FOREST:    tr = 0.95f; tg = 1.00f; tb = 0.96f; break;
-                    default: break;
-                }
-                haze_target[0] = tr; haze_target[1] = tg; haze_target[2] = tb;
-            }
-            float k = std::min(1.0f, GetFrameTime() * 0.8f);
-            for (int c = 0; c < 3; ++c) {
-                biome_haze[c] += (haze_target[c] - biome_haze[c]) * k;
-                fogColorVec[c] *= biome_haze[c];
-            }
+        for (int c = 0; c < 3; ++c) {
+            fogColorVec[c] *= gs.biome_haze[c];
         }
-        float fog_start = Config::FOG_START;
-        float fog_end = Config::FOG_END;
+        float fog_start = Config::get_fog_start();
+        float fog_end = Config::get_fog_end();
         if (gs.head_in_water) {
             float uw_r = 0.03f + dayFactor * 0.05f;
             float uw_g = 0.14f + dayFactor * 0.24f;
@@ -1058,16 +1471,7 @@ int main() {
         world.mat_water.maps[MATERIAL_MAP_DIFFUSE].color = { 255, 255, 255, 200 };
         world.mat_plants.maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
 
-        // Apply smooth camera transition for auto-steps
-        if (!gs.spectator_mode) {
-            gs.smooth_step_offset = Lerp(gs.smooth_step_offset, 0.0f, 15.0f * GetFrameTime());
-        } else {
-            gs.smooth_step_offset = 0.0f;
-        }
-        
-        camera.position.y += gs.smooth_step_offset;
-        camera.target.y += gs.smooth_step_offset;
-
+        rlSetClipPlanes(0.05, static_cast<double>(Config::get_far_clip()));
         BeginMode3D(camera);
         
         DrawCelestialScene(camera, gs.day_time, light_intensity, tex_sun, tex_moon, tex_clouds,
@@ -1076,7 +1480,7 @@ int main() {
                            world.mat_water, waterSunDirLoc);
 
         world.draw(camera, gs.head_in_water);
-        item_drops.draw(spritesheet, light_intensity, gs.tick_accumulator / TICK_TIME);
+        item_drops.draw(spritesheet, light_intensity, partial_ticks);
 
         // Astillas/partículas 3D flat-shaded al picar o romper bloques
         if (!mining_chips.empty()) {
@@ -1084,28 +1488,8 @@ int main() {
             rlEnableDepthTest();
             rlEnableDepthMask();
             rlDisableBackfaceCulling();
-            for (size_t i = 0; i < mining_chips.size();) {
-                auto& chip = mining_chips[i];
-                chip.age += dt_frame;
-                if (chip.age >= chip.life) {
-                    mining_chips.erase(mining_chips.begin() + i);
-                    continue;
-                }
-                chip.vel.y -= 12.0f * dt_frame;
-                chip.rot += chip.rot_speed * dt_frame;
-                Vector3 next_pos = {
-                    chip.pos.x + chip.vel.x * dt_frame,
-                    chip.pos.y + chip.vel.y * dt_frame,
-                    chip.pos.z + chip.vel.z * dt_frame
-                };
-                if (chip.vel.y < 0.0f &&
-                    world.sample_density_trilinear(next_pos.x, next_pos.y - chip.scale.y * 0.5f, next_pos.z) >= Config::ISO_SURFACE) {
-                    chip.vel.y = std::abs(chip.vel.y) * 0.42f;
-                    chip.vel.x *= 0.72f;
-                    chip.vel.z *= 0.72f;
-                } else {
-                    chip.pos = next_pos;
-                }
+            for (const auto& chip : mining_chips) {
+                Vector3 cpos = Vector3Lerp(chip.prev_pos, chip.pos, partial_ticks);
                 float t = chip.age / chip.life;
                 float s = 1.0f - t * 0.55f;
                 float hx = chip.scale.x * s * 0.5f;
@@ -1126,7 +1510,7 @@ int main() {
                 Color c_bot = shade(0.62f);
 
                 rlPushMatrix();
-                    rlTranslatef(chip.pos.x, chip.pos.y, chip.pos.z);
+                    rlTranslatef(cpos.x, cpos.y, cpos.z);
                     rlRotatef(chip.rot, 0.35f, 1.0f, 0.25f);
                     rlBegin(RL_QUADS);
                         rlColor4ub(c_top.r, c_top.g, c_top.b, c_top.a);
@@ -1141,7 +1525,6 @@ int main() {
                         rlVertex3f(-hx, -hy, -hz); rlVertex3f(-hx, -hy,  hz); rlVertex3f(-hx,  hy,  hz); rlVertex3f(-hx,  hy, -hz);
                     rlEnd();
                 rlPopMatrix();
-                ++i;
             }
             rlEnableBackfaceCulling();
         }
@@ -1158,6 +1541,7 @@ int main() {
         }
 
         // === PRIMERA PERSONA: MANO Y OBJETO EN MANO (VIEWMODEL 3D) ===
+        rlSetClipPlanes(0.01, 1000.0);
         if (!gs.spectator_mode && !ui.is_open && !chat.is_open) {
             DrawFirstPersonViewmodel(g_viewmodel_state, ui, spritesheet, spritesheet_items, light_intensity, gs.is_mining, gs.mining_progress, gs.is_grounded, GetFrameTime());
         }
@@ -1195,7 +1579,7 @@ int main() {
         chat.draw();
         
         if (gs.show_debug_info) {
-            DebugOverlayParams do_params = { camera, world, ui, chat, gs.day_time, gs.show_chunks, gs.spectator_mode, ray_hit_valid, target_solid, target_empty, cam_x, cam_z };
+            DebugOverlayParams do_params = { camera, world, ui, chat, gs.day_time, gs.show_chunks, gs.spectator_mode, ray_hit_valid, target_solid, target_empty, cam_x, cam_z, gpu_label.c_str() };
             DrawDebugOverlay(do_params);
         }
 
@@ -1245,6 +1629,8 @@ int main() {
                 float safe_y = world.get_spawn_surface_y(0.0f, 0.0f);
                 camera.position = { 0.5f, safe_y + Config::PLAYER_EYE_HEIGHT, 0.5f };
                 camera.target = { 0.5f, safe_y + Config::PLAYER_EYE_HEIGHT, 1.5f };
+                gs.prev_player_pos = gs.curr_player_pos = camera.position;
+                gs.prev_smooth_step_offset = 0.0f;
                 gs.player_vel_y = 0.0f;
                 gs.is_grounded = true;
                 gs.has_landed_initial = false;
@@ -1262,8 +1648,8 @@ int main() {
         EndDrawing();
         
         // Restore physical camera position
-        camera.position.y -= gs.smooth_step_offset;
-        camera.target.y -= gs.smooth_step_offset;
+        camera.position = gs.curr_player_pos;
+        camera.target = Vector3Add(camera.position, cam_forward);
     }
     
     save_player_data(save_dir, camera, ui, gs.day_time, gs.health);
@@ -1273,6 +1659,8 @@ int main() {
     world.save_all();
     global_thread_pool.wait_idle();
     DatabaseIO::get().wait_idle();
+    g_gpu_mc = nullptr;
+    gpu_mc.shutdown();
     
     {
         if (db) {
@@ -1309,6 +1697,7 @@ int main() {
                 }
             }
 
+            DatabaseIO::get().close_reader();
             sqlite3_close(db);
             db = nullptr;
         }
@@ -1325,6 +1714,8 @@ int main() {
     UnloadTexture(sky_bottom);
     
     AudioManager::get().cleanup();
+    gpu_ctx.shutdown();
+    Chunk::flush_gl_delete_queue(0);
     CloseWindow();
     return 0;
 }

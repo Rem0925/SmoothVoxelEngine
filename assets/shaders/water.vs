@@ -1,54 +1,61 @@
 #version 330
 
-in vec3 vertexPosition;
-in vec2 vertexTexCoord;
-in vec2 vertexTexCoord2;
-in vec3 vertexNormal;
-in vec4 vertexColor;
+// Compact 28-byte interleaved water vertex layout
+layout(location = 0) in vec3 vertexPosition;
+layout(location = 1) in vec2 vertexTexCoord;
+layout(location = 2) in vec4 vertexNormal;    // GL_BYTE normalized xyz
+layout(location = 3) in vec4 vertexColor;     // r,g=flow, b=isFlowing, a=shoreDist encoded [-0.45..+1.35]
+layout(location = 5) in vec4 vertexTexCoord2; // GL_UNSIGNED_BYTE normalized: x=sun, y=block, z=waterDepth [0..3.5m], w=openness
 
 uniform mat4 mvp;
-uniform mat4 matModel;
 uniform vec3 cameraPos;
 uniform float time;
 
 out vec2 fragTexCoord;
-out vec2 fragLight;
+out vec4 fragLight;
 out vec3 fragNormal;
 out vec4 fragColor;
 out vec3 fragPosition;
 out float viewDist;
 
+float waveHash(vec2 p) {
+    vec2 p2 = fract(p * vec2(0.3183099, 0.3678794));
+    p2 += dot(p2, p2.yx + 19.19);
+    return fract((p2.x + p2.y) * p2.x);
+}
+
+float waveNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = waveHash(i);
+    float b = waveHash(i + vec2(1.0, 0.0));
+    float c = waveHash(i + vec2(0.0, 1.0));
+    float d = waveHash(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
 void main()
 {
     fragTexCoord = vertexTexCoord;
     fragLight = vertexTexCoord2;
-    fragNormal = normalize(vertexNormal);
+    fragNormal = normalize(vertexNormal.xyz);
     fragColor = vertexColor;
 
     vec3 animatedPos = vertexPosition;
-    vec3 baseWorldPos = vec3(matModel * vec4(animatedPos, 1.0));
 
-    // Desfase espacial orgánico para romper cualquier ritmo uniforme o líneas paralelas
-    float px = baseWorldPos.x;
-    float pz = baseWorldPos.z;
-    float spatialPhase = sin(px * 0.41 + pz * 0.67) * cos(px * 0.59 - pz * 0.31) * 2.4;
+    vec2 wp = animatedPos.xz;
+    const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+    float n1 = waveNoise(wp * 0.16 + vec2(time * 0.18, -time * 0.14));
+    float n2 = waveNoise((rot * wp) * 0.31 + vec2(-time * 0.24, time * 0.17) + vec2(11.3, 7.7));
+    float wave = ((n1 + n2) - 1.0);
 
-    // Interferencia de 4 ondas cruzadas en direcciones opuestas y velocidades inconmensurables
-    // (crea un vaivén estacionario natural en lugar de olas marchando hacia un mismo lado)
-    float w1 = sin(time * 1.13 + px * 1.35 + pz * 0.85 + spatialPhase);
-    float w2 = sin(time * 0.83 - px * 1.15 + pz * 1.25 - spatialPhase * 0.7);
-    float w3 = cos(time * 1.41 + px * 0.75 - pz * 1.55 + spatialPhase * 0.5);
-    float w4 = cos(time * 0.67 - px * 1.45 - pz * 0.65);
-    float wave = (w1 + w2 + w3 + w4) * 0.25;
-
-    // En orillas/charcos (vertexColor.a alto) y cascadas verticales (normal.y -> 0.0)
-    // mantenemos la superficie completamente estable y plana
-    float shoreMask = smoothstep(0.88, 0.20, vertexColor.a);
+    // a=0.25 -> shoreDist=0.0m, a=0.48 -> ~0.41m: mantener la orilla 100% pegada a la tierra
+    float shoreMask = smoothstep(0.25, 0.48, vertexColor.a);
     float upMask = clamp(abs(vertexNormal.y), 0.0, 1.0);
+    animatedPos.y += wave * 0.020 * shoreMask * upMask;
 
-    animatedPos.y += wave * 0.012 * shoreMask * upMask;
-
-    fragPosition = vec3(matModel * vec4(animatedPos, 1.0));
+    fragPosition = animatedPos;
     viewDist = length(fragPosition - cameraPos);
     gl_Position = mvp * vec4(animatedPos, 1.0);
 }

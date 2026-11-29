@@ -8,17 +8,51 @@
 #include <future>
 #include "core/Config.hpp"
 
+struct PackedTerrainVertex {
+    float px, py, pz;               // 12B (loc 0: 3x GL_FLOAT)
+    uint16_t u1, v1;                //  4B (loc 1: 2x GL_UNSIGNED_SHORT normalized)
+    uint8_t ao, sun, blk, flags;    //  4B (loc 2: 4x GL_UNSIGNED_BYTE normalized)
+    uint8_t r, g, b, a;             //  4B (loc 3: 4x GL_UNSIGNED_BYTE normalized)
+    uint16_t u2, v2;                //  4B (loc 5: 2x GL_UNSIGNED_SHORT normalized)
+};
+static_assert(sizeof(PackedTerrainVertex) == 28, "PackedTerrainVertex must be 28 bytes");
+
+struct PackedWaterVertex {
+    float px, py, pz;               // 12B (loc 0: 3x GL_FLOAT)
+    uint16_t u, v;                  //  4B (loc 1: 2x GL_UNSIGNED_SHORT normalized)
+    int8_t nx, ny, nz, npad;        //  4B (loc 2: 4x GL_BYTE normalized)
+    uint8_t r, g, b, a;             //  4B (loc 3: 4x GL_UNSIGNED_BYTE normalized)
+    uint8_t sun, blk, lpad0, lpad1; //  4B (loc 5: 4x GL_UNSIGNED_BYTE normalized)
+};
+static_assert(sizeof(PackedWaterVertex) == 28, "PackedWaterVertex must be 28 bytes");
+
+struct GpuChunkBuf {
+    unsigned int vao = 0;
+    unsigned int vbo = 0;
+    unsigned int ebo = 0;
+    int vertex_count = 0;
+    int index_count = 0;
+    int byte_size = 0;
+    float min_y = 0.0f;
+    float max_y = 128.0f;
+};
+
+template <typename VertT>
+struct StagedGpuMesh {
+    std::vector<VertT> verts;
+    std::vector<uint16_t> indices;
+    float min_y = 0.0f;
+    float max_y = 0.0f;
+};
+
 struct SubChunk {
+    // Mallas CPU compactadas (solo vertices + indices) usadas unicamente por Raycast
     Mesh solid_mesh = { 0 };
     Mesh build_mesh = { 0 };
-    Mesh water_mesh = { 0 };
-    Mesh plants_mesh = { 0 };
     Mesh trans_mesh = { 0 };
 
     Mesh next_solid_mesh = { 0 };
     Mesh next_build_mesh = { 0 };
-    Mesh next_water_mesh = { 0 };
-    Mesh next_plants_mesh = { 0 };
     Mesh next_trans_mesh = { 0 };
 
     std::vector<Vector3> s_vertices, s_normals;
@@ -30,7 +64,8 @@ struct SubChunk {
     std::vector<Color> b_colors;
 
     std::vector<Vector3> w_vertices, w_normals;
-    std::vector<Vector2> w_uvs, w_uvs2;
+    std::vector<Vector2> w_uvs;
+    std::vector<Vector4> w_uvs2;
     std::vector<Color> w_colors;
 
     std::vector<Vector3> p_vertices, p_normals;
@@ -53,6 +88,7 @@ public:
     std::atomic<int> rebuild_mode{0};
     std::atomic<bool> rebuild_running{false};
     std::atomic<bool> water_only_rebuild{false};
+    std::atomic<bool> fluid_scanned{false}; // true cuando su agua ya fue registrada en el simulador de fluidos
     std::atomic<int> pending_upload_mask{0};
     std::atomic<uint8_t> dirty_subchunks_mask{0xFF};
     std::atomic<uint8_t> pending_subchunks_upload_mask{0xFF};
@@ -60,6 +96,8 @@ public:
     std::atomic<uint8_t> trans_subchunks_mask{0};
     std::atomic<uint8_t> water_subchunks_mask{0};
     std::atomic<bool> generating{false};
+    std::atomic<bool> cancelled{false};
+    std::atomic<bool> urgent_upload{false};
     
     std::mutex chunk_mutex;
     std::mutex rebuild_mutex;
@@ -70,18 +108,28 @@ public:
 
     std::array<SubChunk, Config::NUM_SUBCHUNKS> subchunks;
 
+    GpuChunkBuf gpu_solid;
+    GpuChunkBuf gpu_plants;
+    GpuChunkBuf gpu_trans;
+    GpuChunkBuf gpu_water;
+
+    StagedGpuMesh<PackedTerrainVertex> next_gpu_solid;
+    StagedGpuMesh<PackedTerrainVertex> next_gpu_plants;
+    StagedGpuMesh<PackedTerrainVertex> next_gpu_trans;
+    StagedGpuMesh<PackedWaterVertex> next_gpu_water;
+
+    std::atomic<float> all_min_y{0.0f};
+    std::atomic<float> all_max_y{static_cast<float>(Config::GRID_Y)};
+    static inline std::atomic<int64_t> total_gpu_mesh_bytes{0};
+
     Chunk(int x, int z);
     ~Chunk();
 
-    static void flush_gl_delete_queue();
+    static void flush_gl_delete_queue(int max_meshes = 0);
 
     void start_generation();
     void update_logic(int& upload_budget);
-    void draw_solid(Material& mat_solid, Material& mat_plants, Vector3 camera_pos);
-    void draw_water(Material& mat_water, Vector3 camera_pos);
-    void draw_subchunk_solid(int s, Material& mat_solid, Material& mat_plants, Vector3 camera_pos);
-    void draw_subchunk_water(int s, Material& mat_water, Vector3 camera_pos);
-    void draw_subchunk_trans(int s, Material& mat_plants, Vector3 camera_pos);
+    bool upload_meshes(int& subchunk_budget);
 
     inline int get_idx(int x, int y, int z) const {
         return y * (Config::CHUNK_SIZE + 1) * (Config::CHUNK_SIZE + 1) + z * (Config::CHUNK_SIZE + 1) + x;
@@ -129,7 +177,7 @@ private:
     std::vector<PendingEdit> pending_edits;
 
     static inline std::mutex gl_queue_mutex;
-    static inline std::vector<Mesh> gl_delete_queue;
+    static inline std::vector<GpuChunkBuf> gl_delete_queue;
 
     void generate_thread();
     void rebuild_thread();
@@ -139,5 +187,4 @@ private:
                                  const Config::VoxelData* west = nullptr, const Config::VoxelData* east = nullptr);
     void build_water_mesh(const Config::VoxelData* voxels_ptr, int lod = 1, uint8_t sub_mask = 0xFF, const uint8_t* light_grid_ptr = nullptr);
     void pack_meshes(int mask, uint8_t sub_mask = 0xFF);
-    void upload_meshes();
 };

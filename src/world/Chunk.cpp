@@ -4,6 +4,7 @@
 #include "generation/Biome.hpp"
 #include "generation/Caves.hpp"
 #include "world/VoxelLighting.hpp"
+#include "gpu/GpuMarchingCubes.hpp"
 #include <rlgl.h>
 #include <raymath.h>
 #include <cmath>
@@ -16,49 +17,307 @@
 
 using namespace Config;
 
+namespace {
+
+constexpr int GL_TYPE_BYTE   = 0x1400;
+constexpr int GL_TYPE_UBYTE  = 0x1401;
+constexpr int GL_TYPE_USHORT = 0x1403;
+constexpr int GL_TYPE_FLOAT  = 0x1406;
+
+void free_raycast_mesh(Mesh& m) {
+    if (m.vertices) { MemFree(m.vertices); m.vertices = nullptr; }
+    if (m.normals) { MemFree(m.normals); m.normals = nullptr; }
+    if (m.texcoords) { MemFree(m.texcoords); m.texcoords = nullptr; }
+    if (m.texcoords2) { MemFree(m.texcoords2); m.texcoords2 = nullptr; }
+    if (m.colors) { MemFree(m.colors); m.colors = nullptr; }
+    if (m.indices) { MemFree(m.indices); m.indices = nullptr; }
+    m = { 0 };
+}
+
+void enqueue_gpu_buf_delete(GpuChunkBuf& b, std::mutex& q_mutex, std::vector<GpuChunkBuf>& q) {
+    if (b.vao || b.vbo || b.ebo) {
+        Chunk::total_gpu_mesh_bytes.fetch_sub(b.byte_size, std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lock(q_mutex);
+        q.push_back(b);
+    }
+    b = GpuChunkBuf{};
+}
+
+uint16_t quantize_u16(float val) {
+    float c = std::clamp(val, 0.0f, 1.0f);
+    return static_cast<uint16_t>(c * 65535.0f + 0.5f);
+}
+
+uint8_t quantize_u8(float val) {
+    float c = std::clamp(val, 0.0f, 1.0f);
+    return static_cast<uint8_t>(c * 255.0f + 0.5f);
+}
+
+int8_t quantize_i8(float val) {
+    float c = std::clamp(val, -1.0f, 1.0f);
+    return static_cast<int8_t>(std::lround(c * 127.0f));
+}
+
+PackedTerrainVertex make_terrain_vert(Vector3 p, Vector3 n, Vector2 uv1, Vector2 uv2, Color c) {
+    uint8_t flags = 0;
+    if (uv1.x > 5.0f) { flags |= 1u; uv1.x -= 10.0f; }
+    if (uv2.x > 5.0f) { flags |= 2u; uv2.x -= 10.0f; }
+    if (uv1.y > 5.0f) { flags |= 4u; uv1.y -= 10.0f; }
+    if (uv2.y > 5.0f) { flags |= 8u; uv2.y -= 10.0f; }
+    return PackedTerrainVertex{
+        p.x, p.y, p.z,
+        quantize_u16(uv1.x), quantize_u16(uv1.y),
+        quantize_u8(n.x), quantize_u8(n.y), quantize_u8(n.z), flags,
+        c.r, c.g, c.b, c.a,
+        quantize_u16(uv2.x), quantize_u16(uv2.y)
+    };
+}
+
+void clamp_tri_uv_axis(float& a, float& b, float& c, float dim) {
+    float t0 = a * dim;
+    float t1 = b * dim;
+    float t2 = c * dim;
+    float lo = std::min(t0, std::min(t1, t2));
+    float hi = std::max(t0, std::max(t1, t2));
+    if (hi - lo > 1e-4f) {
+        float cell = std::clamp(std::floor(0.5f * (lo + hi)), 0.0f, dim - 1.0f);
+        float u_min = (cell + 0.005f) / dim;
+        float u_max = (cell + 0.995f) / dim;
+        a = std::clamp(a, u_min, u_max);
+        b = std::clamp(b, u_min, u_max);
+        c = std::clamp(c, u_min, u_max);
+    }
+}
+
+void append_packed_terrain_tris(
+    std::vector<PackedTerrainVertex>& dst,
+    const std::vector<Vector3>& pos,
+    const std::vector<Vector3>& nrm,
+    const std::vector<Vector2>& uv1_src,
+    const std::vector<Vector2>& uv2_src,
+    const std::vector<Color>& col)
+{
+    const float cols = static_cast<float>(Config::TILES_ATLAS_COLS);
+    const float rows = static_cast<float>(Config::TILES_ATLAS_ROWS);
+    size_t n = pos.size();
+    size_t tri_end = (n / 3) * 3;
+
+    for (size_t i = 0; i < tri_end; i += 3) {
+        Vector2 u1[3] = { uv1_src[i], uv1_src[i + 1], uv1_src[i + 2] };
+        Vector2 u2[3] = { uv2_src[i], uv2_src[i + 1], uv2_src[i + 2] };
+        uint8_t flags[3] = { 0, 0, 0 };
+        for (int k = 0; k < 3; ++k) {
+            if (u1[k].x > 5.0f) { flags[k] |= 1u; u1[k].x -= 10.0f; }
+            if (u2[k].x > 5.0f) { flags[k] |= 2u; u2[k].x -= 10.0f; }
+            if (u1[k].y > 5.0f) { flags[k] |= 4u; u1[k].y -= 10.0f; }
+            if (u2[k].y > 5.0f) { flags[k] |= 8u; u2[k].y -= 10.0f; }
+        }
+
+        clamp_tri_uv_axis(u1[0].x, u1[1].x, u1[2].x, cols);
+        clamp_tri_uv_axis(u1[0].y, u1[1].y, u1[2].y, rows);
+        clamp_tri_uv_axis(u2[0].x, u2[1].x, u2[2].x, cols);
+        clamp_tri_uv_axis(u2[0].y, u2[1].y, u2[2].y, rows);
+
+        for (int k = 0; k < 3; ++k) {
+            const Vector3& p = pos[i + k];
+            const Vector3& nv = nrm[i + k];
+            const Color& c = col[i + k];
+            dst.push_back(PackedTerrainVertex{
+                p.x, p.y, p.z,
+                quantize_u16(u1[k].x), quantize_u16(u1[k].y),
+                quantize_u8(nv.x), quantize_u8(nv.y), quantize_u8(nv.z), flags[k],
+                c.r, c.g, c.b, c.a,
+                quantize_u16(u2[k].x), quantize_u16(u2[k].y)
+            });
+        }
+    }
+
+    for (size_t i = tri_end; i < n; ++i) {
+        dst.push_back(make_terrain_vert(pos[i], nrm[i], uv1_src[i], uv2_src[i], col[i]));
+    }
+}
+
+PackedWaterVertex make_water_vert(Vector3 p, Vector3 n, Vector2 uv, Vector4 light_depth, Color c) {
+    return PackedWaterVertex{
+        p.x, p.y, p.z,
+        quantize_u16(uv.x), quantize_u16(uv.y),
+        quantize_i8(n.x), quantize_i8(n.y), quantize_i8(n.z), 0,
+        c.r, c.g, c.b, c.a,
+        quantize_u8(light_depth.x), quantize_u8(light_depth.y), quantize_u8(light_depth.z), quantize_u8(light_depth.w)
+    };
+}
+
+inline uint64_t fnv1a_bytes(const void* data, size_t len) {
+    const auto* p = static_cast<const uint8_t*>(data);
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= p[i];
+        h *= 1099511628211ULL;
+    }
+    h ^= (h >> 30);
+    h *= 0xbf58476d1ce4e5b9ULL;
+    h ^= (h >> 27);
+    return h;
+}
+
+template <typename VertT>
+void dedup_into_staged(const std::vector<VertT>& raw, StagedGpuMesh<VertT>& out, float y_pad) {
+    out.verts.clear();
+    out.indices.clear();
+    if (raw.empty()) {
+        out.min_y = 0.0f;
+        out.max_y = 0.0f;
+        return;
+    }
+
+    float min_y = raw[0].py;
+    float max_y = raw[0].py;
+    for (size_t i = 1; i < raw.size(); ++i) {
+        if (raw[i].py < min_y) min_y = raw[i].py;
+        if (raw[i].py > max_y) max_y = raw[i].py;
+    }
+    out.min_y = std::max(0.0f, min_y - y_pad);
+    out.max_y = std::min(static_cast<float>(Config::GRID_Y), max_y + y_pad);
+
+    size_t cap = 64;
+    size_t target = raw.size() * 2;
+    while (cap < target) cap <<= 1;
+    std::vector<int32_t> table(cap, -1);
+    size_t mask = cap - 1;
+
+    out.verts.reserve(raw.size() / 2 + 16);
+    out.indices.reserve(raw.size());
+
+    bool overflowed = false;
+    for (size_t i = 0; i < raw.size(); ++i) {
+        const VertT& v = raw[i];
+        uint64_t h = fnv1a_bytes(&v, sizeof(VertT));
+        size_t pos = static_cast<size_t>(h) & mask;
+        int32_t found = -1;
+        while (table[pos] != -1) {
+            int32_t idx = table[pos];
+            if (std::memcmp(&out.verts[static_cast<size_t>(idx)], &v, sizeof(VertT)) == 0) {
+                found = idx;
+                break;
+            }
+            pos = (pos + 1) & mask;
+        }
+        if (found == -1) {
+            if (out.verts.size() >= 65535) {
+                overflowed = true;
+                break;
+            }
+            found = static_cast<int32_t>(out.verts.size());
+            out.verts.push_back(v);
+            table[pos] = found;
+        }
+        out.indices.push_back(static_cast<uint16_t>(found));
+    }
+
+    if (overflowed) {
+        out.verts = raw;
+        std::vector<uint16_t>().swap(out.indices);
+    }
+}
+
+void pack_raycast_mesh(const std::vector<Vector3>& src, Mesh& dst) {
+    free_raycast_mesh(dst);
+    if (src.empty()) return;
+
+    size_t cap = 64;
+    size_t target = src.size() * 2;
+    while (cap < target) cap <<= 1;
+    std::vector<int32_t> table(cap, -1);
+    size_t mask = cap - 1;
+
+    std::vector<Vector3> unique_verts;
+    unique_verts.reserve(src.size() / 2 + 8);
+    std::vector<uint16_t> indices;
+    indices.reserve(src.size());
+
+    bool overflowed = false;
+    for (size_t i = 0; i < src.size(); ++i) {
+        const Vector3& v = src[i];
+        uint64_t h = fnv1a_bytes(&v, sizeof(Vector3));
+        size_t pos = static_cast<size_t>(h) & mask;
+        int32_t found = -1;
+        while (table[pos] != -1) {
+            int32_t idx = table[pos];
+            if (std::memcmp(&unique_verts[static_cast<size_t>(idx)], &v, sizeof(Vector3)) == 0) {
+                found = idx;
+                break;
+            }
+            pos = (pos + 1) & mask;
+        }
+        if (found == -1) {
+            if (unique_verts.size() >= 65535) {
+                overflowed = true;
+                break;
+            }
+            found = static_cast<int32_t>(unique_verts.size());
+            unique_verts.push_back(v);
+            table[pos] = found;
+        }
+        indices.push_back(static_cast<uint16_t>(found));
+    }
+
+    if (!overflowed) {
+        dst.vertexCount = static_cast<int>(unique_verts.size());
+        dst.triangleCount = static_cast<int>(src.size() / 3);
+        dst.vertices = static_cast<float*>(MemAlloc(unique_verts.size() * 3 * sizeof(float)));
+        std::memcpy(dst.vertices, unique_verts.data(), unique_verts.size() * sizeof(Vector3));
+        dst.indices = static_cast<unsigned short*>(MemAlloc(indices.size() * sizeof(unsigned short)));
+        std::memcpy(dst.indices, indices.data(), indices.size() * sizeof(unsigned short));
+    } else {
+        dst.vertexCount = static_cast<int>(src.size());
+        dst.triangleCount = static_cast<int>(src.size() / 3);
+        dst.vertices = static_cast<float*>(MemAlloc(src.size() * 3 * sizeof(float)));
+        std::memcpy(dst.vertices, src.data(), src.size() * sizeof(Vector3));
+    }
+}
+
+} // namespace
+
 Chunk::Chunk(int x, int z) : cx(x), cz(z) {
     int total_blocks = (CHUNK_SIZE + 1) * GRID_Y * (CHUNK_SIZE + 1);
     voxels.resize(total_blocks);
 }
 
 Chunk::~Chunk() {
+    cancelled.store(true, std::memory_order_relaxed);
     if (gen_future.valid()) gen_future.wait();
     voxels.clear();
-    auto free_if_packed = [](Mesh& m) {
-        if (m.vboId) {
-            std::lock_guard<std::mutex> lock(gl_queue_mutex);
-            gl_delete_queue.push_back(m);
-        } else {
-            if (m.vertices) { MemFree(m.vertices); m.vertices = nullptr; }
-            if (m.normals) { MemFree(m.normals); m.normals = nullptr; }
-            if (m.texcoords) { MemFree(m.texcoords); m.texcoords = nullptr; }
-            if (m.texcoords2) { MemFree(m.texcoords2); m.texcoords2 = nullptr; }
-            if (m.colors) { MemFree(m.colors); m.colors = nullptr; }
-        }
-        m = { 0 };
-    };
     for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
-        free_if_packed(subchunks[s].solid_mesh);
-        free_if_packed(subchunks[s].build_mesh);
-        free_if_packed(subchunks[s].water_mesh);
-        free_if_packed(subchunks[s].plants_mesh);
-        free_if_packed(subchunks[s].trans_mesh);
-        free_if_packed(subchunks[s].next_solid_mesh);
-        free_if_packed(subchunks[s].next_build_mesh);
-        free_if_packed(subchunks[s].next_water_mesh);
-        free_if_packed(subchunks[s].next_plants_mesh);
-        free_if_packed(subchunks[s].next_trans_mesh);
+        free_raycast_mesh(subchunks[s].solid_mesh);
+        free_raycast_mesh(subchunks[s].build_mesh);
+        free_raycast_mesh(subchunks[s].trans_mesh);
+        free_raycast_mesh(subchunks[s].next_solid_mesh);
+        free_raycast_mesh(subchunks[s].next_build_mesh);
+        free_raycast_mesh(subchunks[s].next_trans_mesh);
     }
+    enqueue_gpu_buf_delete(gpu_solid, gl_queue_mutex, gl_delete_queue);
+    enqueue_gpu_buf_delete(gpu_plants, gl_queue_mutex, gl_delete_queue);
+    enqueue_gpu_buf_delete(gpu_trans, gl_queue_mutex, gl_delete_queue);
+    enqueue_gpu_buf_delete(gpu_water, gl_queue_mutex, gl_delete_queue);
 }
 
-void Chunk::flush_gl_delete_queue() {
-    std::vector<Mesh> pending;
+void Chunk::flush_gl_delete_queue(int max_meshes) {
+    std::vector<GpuChunkBuf> pending;
     {
         std::lock_guard<std::mutex> lock(gl_queue_mutex);
-        pending.swap(gl_delete_queue);
+        if (gl_delete_queue.empty()) return;
+        if (max_meshes <= 0 || static_cast<int>(gl_delete_queue.size()) <= max_meshes) {
+            pending.swap(gl_delete_queue);
+        } else {
+            size_t keep = gl_delete_queue.size() - static_cast<size_t>(max_meshes);
+            pending.assign(gl_delete_queue.begin() + keep, gl_delete_queue.end());
+            gl_delete_queue.resize(keep);
+        }
     }
-    for (Mesh& m : pending) {
-        UnloadMesh(m);
+    for (GpuChunkBuf& b : pending) {
+        if (b.vao) rlUnloadVertexArray(b.vao);
+        if (b.vbo) rlUnloadVertexBuffer(b.vbo);
+        if (b.ebo) rlUnloadVertexBuffer(b.ebo);
     }
 }
 
@@ -72,36 +331,12 @@ void Chunk::start_generation() {
 
 
 void Chunk::generate_thread() {
-    int total_blocks = (CHUNK_SIZE + 1) * GRID_Y * (CHUNK_SIZE + 1);
-    bool loaded = false;
-    {
-        if (db) {
-            sqlite3_stmt* stmt;
-            const char* sql = "SELECT chunk_data FROM chunks WHERE cx = ? AND cz = ?";
-            if (sqlite3_prepare_v2(db, sql, -1, &stmt, 0) == SQLITE_OK) {
-                sqlite3_bind_int(stmt, 1, cx);
-                sqlite3_bind_int(stmt, 2, cz);
-                if (sqlite3_step(stmt) == SQLITE_ROW) {
-                    const void* blob = sqlite3_column_blob(stmt, 0);
-                    int bytes = sqlite3_column_bytes(stmt, 0);
-                    if (bytes == total_blocks * sizeof(Config::VoxelData)) {
-                        memcpy(voxels.data(), blob, bytes);
-                        loaded = true;
-                    } else if (bytes == total_blocks * (sizeof(float) + sizeof(uint8_t))) {
-                        const float* old_d = (const float*)blob;
-                        const uint8_t* old_b = (const uint8_t*)((const char*)blob + total_blocks * sizeof(float));
-                        for (int i = 0; i < total_blocks; i++) {
-                            voxels[i].density = old_d[i];
-                            voxels[i].block = old_b[i];
-                            voxels[i].water = 0;
-                        }
-                        loaded = true;
-                    }
-                }
-                sqlite3_finalize(stmt);
-            }
-        }
+    if (cancelled.load(std::memory_order_relaxed)) {
+        generating = false;
+        return;
     }
+    int total_blocks = (CHUNK_SIZE + 1) * GRID_Y * (CHUNK_SIZE + 1);
+    bool loaded = DatabaseIO::get().load_chunk_voxels(cx, cz, voxels.data(), total_blocks);
 
     if (!loaded) {
         int seed_offset = static_cast<int>(static_cast<uint32_t>(Config::WORLD_SEED) * 1000U);
@@ -747,6 +982,10 @@ void Chunk::generate_thread() {
         }
 
         // Save to DB
+        if (cancelled.load(std::memory_order_relaxed)) {
+            generating = false;
+            return;
+        }
         {
             std::vector<char> buffer(total_blocks * sizeof(Config::VoxelData));
             memcpy(buffer.data(), voxels.data(), buffer.size());
@@ -754,6 +993,7 @@ void Chunk::generate_thread() {
             int cap_cx = cx;
             int cap_cz = cz;
             
+            DatabaseIO::get().mark_chunk_saved(cap_cx, cap_cz);
             DatabaseIO::get().enqueue([cap_cx, cap_cz, buffer = std::move(buffer)]() {
                 if (db) {
                     sqlite3_stmt* stmt;
@@ -804,6 +1044,8 @@ void Chunk::generate_thread() {
         generating = false;
     }
 
+    if (cancelled.load(std::memory_order_relaxed)) return;
+
     build_mesh_data(voxels.data(), current_lod.load(), 0xFF);
     pack_meshes(3, 0xFF);
     needs_upload = true;
@@ -823,7 +1065,7 @@ void Chunk::rebuild_thread() {
         }
         if (mode == 0) break;
         uint8_t sub_mask = dirty_subchunks_mask.exchange(0);
-        if (sub_mask == 0) sub_mask = 0xFF;
+        (void)sub_mask;
 
         {
             std::lock_guard<std::mutex> lock(chunk_mutex);
@@ -831,11 +1073,11 @@ void Chunk::rebuild_thread() {
         }
         int lod = current_lod.load();
         if (mode >= 2) {
-            build_mesh_data(v_copy.data(), lod, sub_mask);
-            pack_meshes(3, sub_mask);
+            build_mesh_data(v_copy.data(), lod, 0xFF);
+            pack_meshes(3, 0xFF);
         } else {
-            build_water_mesh(v_copy.data(), lod, sub_mask);
-            pack_meshes(1, sub_mask);
+            build_water_mesh(v_copy.data(), lod, 0xFF);
+            pack_meshes(1, 0xFF);
         }
     }
     rebuild_running = false;
@@ -899,12 +1141,24 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
         int mc_min_y = min_sub * Config::SUBCHUNK_SIZE;
         int mc_max_y = (max_sub + 1) * Config::SUBCHUNK_SIZE;
 
-        mc::generate(voxels_ptr, nullptr, CHUNK_SIZE + 1, GRID_Y, CHUNK_SIZE + 1, ISO_SURFACE, Config::GRASS, 
-                     ls_vertices, ls_normals, ls_uvs, ls_uvs2, ls_colors, 
-                     lt_vertices, lt_normals, lt_uvs, lt_uvs2, lt_colors,
-                     cx * CHUNK_SIZE, cz * CHUNK_SIZE, seed_offset, lod, 
-                     grass_tint_cache.data(), foliage_tint_cache.data(), local_light_grid.data(),
-                     mc_min_y, mc_max_y);
+        bool used_gpu_mc = false;
+        if (g_gpu_mc && g_gpu_mc->is_enabled() && lod == 1 && voxels_ptr) {
+            used_gpu_mc = g_gpu_mc->generate(
+                voxels_ptr, CHUNK_SIZE + 1, GRID_Y, CHUNK_SIZE + 1, ISO_SURFACE, Config::GRASS,
+                ls_vertices, ls_normals, ls_uvs, ls_uvs2, ls_colors,
+                lt_vertices, lt_normals, lt_uvs, lt_uvs2, lt_colors,
+                lod, grass_tint_cache.data(), foliage_tint_cache.data(), local_light_grid.data(),
+                mc_min_y, mc_max_y);
+        }
+
+        if (!used_gpu_mc) {
+            mc::generate(voxels_ptr, nullptr, CHUNK_SIZE + 1, GRID_Y, CHUNK_SIZE + 1, ISO_SURFACE, Config::GRASS, 
+                         ls_vertices, ls_normals, ls_uvs, ls_uvs2, ls_colors, 
+                         lt_vertices, lt_normals, lt_uvs, lt_uvs2, lt_colors,
+                         cx * CHUNK_SIZE, cz * CHUNK_SIZE, seed_offset, lod, 
+                         grass_tint_cache.data(), foliage_tint_cache.data(), local_light_grid.data(),
+                         mc_min_y, mc_max_y);
+        }
     }
     
     // Remap vertices to global coords
@@ -1102,7 +1356,6 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
                 subchunks[s].t_colors.clear();
             }
         }
-        light_grid = local_light_grid;
 
         for (size_t i = 0; i < ls_vertices.size(); i += 3) {
             float avg_y = (ls_vertices[i].y + ls_vertices[i+1].y + ls_vertices[i+2].y) / 3.0f;
@@ -1186,6 +1439,10 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
     if (neighbors[2][1]) n_data[3] = neighbors[2][1]->voxels.data();
     build_construction_mesh(voxels_ptr, local_light_grid.data(), sub_mask, n_data[0], n_data[1], n_data[2], n_data[3]);
     build_water_mesh(voxels_ptr, lod, sub_mask, local_light_grid.data());
+    {
+        std::lock_guard<std::mutex> lock(mesh_mutex);
+        light_grid = std::move(local_light_grid);
+    }
 }
 
 void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const uint8_t* light_grid, uint8_t sub_mask,
@@ -1858,7 +2115,6 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
         bool has_upper_stream_feeding = false;
 
         int solid_at_iy = 0;
-        int solid_below_iy = 0;
 
         for (int dx = -1; dx <= 0; ++dx) {
             for (int dz = -1; dz <= 0; ++dz) {
@@ -1870,10 +2126,8 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                 uint8_t w_up   = get_raw_water(nx, iy + 1, nz);
                 uint8_t w_down = v_down.water;
 
-                if (is_smooth_terrain_solid(v_same)) {
+                if (is_smooth_terrain_solid(v_same) || is_solid_voxel(v_same)) {
                     solid_at_iy++;
-                } else if (is_smooth_terrain_solid(v_down)) {
-                    solid_below_iy++;
                 }
 
                 if (w_up > 0) {
@@ -1907,17 +2161,7 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
             }
         }
 
-        // Smooth shoreline & depth factor:
-        // - Corners directly touching solid terrain at iy: 0.75 (shoreline edge)
-        // - Corners over 1-block-deep water (solid at iy - 1): 0.28 (shallow shelf)
-        // - Corners over 2+ blocks of water: 0.0 (deep water)
-        if (solid_at_iy > 0) {
-            out_shore_factor = 0.75f;
-        } else if (solid_below_iy > 0) {
-            out_shore_factor = 0.28f * ((float)solid_below_iy / 4.0f) + 0.12f;
-        } else {
-            out_shore_factor = 0.0f;
-        }
+        out_shore_factor = (solid_at_iy > 0) ? 0.25f : 1.0f;
 
         // Flat hydrostatic pools and lakes always stay strictly flat at max_pool_h (never dip in deep water!)
         if (has_pool) return max_pool_h;
@@ -1973,8 +2217,128 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
     const float v_max = tile_v0 + th - pad_v;
 
     std::vector<Vector3> fw_vertices, fw_normals;
-    std::vector<Vector2> fw_uvs, fw_uvs2;
+    std::vector<Vector2> fw_uvs;
+    std::vector<Vector4> fw_uvs2;
     std::vector<Color> fw_colors;
+
+    // Continuous Marching Cubes density & exact SDF shoreline / water depth evaluator
+    auto get_mc_density = [&](int vx, int vy, int vz) -> float {
+        Config::VoxelData v = get_voxel(vx, vy, vz);
+        if (is_smooth_terrain_solid(v)) return v.density;
+        if (is_solid_voxel(v)) return -0.6f; // Placed blocks use exact 2D box distance
+        return v.density;
+    };
+
+    auto sample_mc_trilinear = [&](float sx, float sy, float sz) -> float {
+        int ix = (int)std::floor(sx);
+        int iy = std::clamp((int)std::floor(sy), 0, Config::GRID_Y - 2);
+        int iz = (int)std::floor(sz);
+        float fx = sx - (float)ix;
+        float fy = sy - (float)iy;
+        float fz = sz - (float)iz;
+
+        float d000 = get_mc_density(ix,     iy,     iz);
+        float d100 = get_mc_density(ix + 1, iy,     iz);
+        float d010 = get_mc_density(ix,     iy + 1, iz);
+        float d110 = get_mc_density(ix + 1, iy + 1, iz);
+        float d001 = get_mc_density(ix,     iy,     iz + 1);
+        float d101 = get_mc_density(ix + 1, iy,     iz + 1);
+        float d011 = get_mc_density(ix,     iy + 1, iz + 1);
+        float d111 = get_mc_density(ix + 1, iy + 1, iz + 1);
+
+        float c00 = d000 * (1.0f - fx) + d100 * fx;
+        float c10 = d010 * (1.0f - fx) + d110 * fx;
+        float c01 = d001 * (1.0f - fx) + d101 * fx;
+        float c11 = d011 * (1.0f - fx) + d111 * fx;
+        float c0  = c00  * (1.0f - fz) + c01  * fz;
+        float c1  = c10  * (1.0f - fz) + c11  * fz;
+        return c0 * (1.0f - fy) + c1 * fy;
+    };
+
+    auto compute_shore_and_depth = [&](float px, float py, float pz, float& out_shore_norm, float& out_depth_norm) {
+        // 1. Signed horizontal Euclidean distance to smooth Marching Cubes shoreline (meters)
+        float d0 = sample_mc_trilinear(px, py, pz);
+        bool near_shore = (d0 >= -0.02f);
+        if (!near_shore) {
+            static const float ring[8][2] = {
+                {1.1f, 0.0f}, {-1.1f, 0.0f}, {0.0f, 1.1f}, {0.0f, -1.1f},
+                {0.8f, 0.8f}, {-0.8f, 0.8f}, {0.8f, -0.8f}, {-0.8f, -0.8f}
+            };
+            for (int r = 0; r < 8; ++r) {
+                if (sample_mc_trilinear(px + ring[r][0], py, pz + ring[r][1]) >= -0.02f) {
+                    near_shore = true;
+                    break;
+                }
+            }
+        }
+
+        float dist_shore = 1.35f;
+        if (near_shore) {
+            const float h = 0.35f;
+            float gx = (sample_mc_trilinear(px + h, py, pz) - sample_mc_trilinear(px - h, py, pz)) / (2.0f * h);
+            float gz = (sample_mc_trilinear(px, py, pz + h) - sample_mc_trilinear(px, py, pz - h)) / (2.0f * h);
+            float grad_xz = std::sqrt(gx * gx + gz * gz);
+            dist_shore = -d0 / std::max(grad_xz, 0.32f);
+        }
+
+        // 2. Exact 2D AABB distance to any adjacent non-terrain solid cube/construction block
+        int cx0 = (int)std::floor(px + 0.5f);
+        int cz0 = (int)std::floor(pz + 0.5f);
+        int by = std::clamp((int)std::floor(py + 0.5f), 0, Config::GRID_Y - 1);
+        for (int bx = cx0 - 1; bx <= cx0 + 1; ++bx) {
+            for (int bz = cz0 - 1; bz <= cz0 + 1; ++bz) {
+                Config::VoxelData vb = get_voxel(bx, by, bz);
+                if (!is_smooth_terrain_solid(vb) && is_solid_voxel(vb)) {
+                    float dx_b = std::max({ (float)bx - 0.5f - px, 0.0f, px - ((float)bx + 0.5f) });
+                    float dz_b = std::max({ (float)bz - 0.5f - pz, 0.0f, pz - ((float)bz + 0.5f) });
+                    dist_shore = std::min(dist_shore, std::sqrt(dx_b * dx_b + dz_b * dz_b));
+                }
+            }
+        }
+
+        // Encode [-0.45m .. +1.35m] -> [0.0 .. 1.0] (0.0m exact contour maps to 0.25)
+        out_shore_norm = std::clamp((dist_shore + 0.45f) / 1.80f, 0.0f, 1.0f);
+
+        // 3. Continuous vertical water column depth (meters in [0.0 .. 3.5])
+        int y_hi_idx = std::clamp((int)std::floor(py), 1, Config::GRID_Y - 2);
+        float floor_y = py - 3.5f;
+        for (int step = 0; step <= 4; ++step) {
+            int yc = y_hi_idx - step;
+            if (yc < 0) break;
+            Config::VoxelData vc = get_voxel(cx0, yc, cz0);
+            if (!is_smooth_terrain_solid(vc) && is_solid_voxel(vc)) {
+                floor_y = (float)yc + 0.5f;
+                break;
+            }
+            float d_hi = sample_mc_trilinear(px, (float)(yc + 1), pz);
+            float d_lo = sample_mc_trilinear(px, (float)yc, pz);
+            if (d_lo >= Config::ISO_SURFACE) {
+                if (d_hi >= Config::ISO_SURFACE) {
+                    floor_y = (float)(yc + 1);
+                } else {
+                    float denom = std::max(d_lo - d_hi, 1e-4f);
+                    float t = std::clamp((d_lo - Config::ISO_SURFACE) / denom, 0.0f, 1.0f);
+                    floor_y = (float)yc + t;
+                }
+                break;
+            }
+        }
+
+        float depth_m = std::clamp(py - floor_y, 0.0f, 3.5f);
+        out_depth_norm = depth_m / 3.5f;
+    };
+
+    auto compute_corner_openness = [&](int cx_node, int cy, int cz_node) -> float {
+        int water_cnt = 0;
+        for (int dx = -3; dx <= 2; ++dx) {
+            for (int dz = -3; dz <= 2; ++dz) {
+                if (get_raw_water(cx_node + dx, cy, cz_node + dz) > 0) {
+                    water_cnt++;
+                }
+            }
+        }
+        return std::clamp(((float)water_cnt - 6.0f) / 10.0f, 0.0f, 1.0f);
+    };
 
     auto sample_vert_light = [&](const Vector3& local_v, const Vector3& n) -> Vector2 {
         if (!active_light) return {1.0f, 0.0f};
@@ -1988,7 +2352,9 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
     auto emit_tri = [&](const Vector3& a, const Vector3& b, const Vector3& c,
                         const Vector2& uva, const Vector2& uvb, const Vector2& uvc,
                         const Color& ca, const Color& cb, const Color& cc,
-                        const Vector3* custom_n = nullptr) {
+                        const Vector3* custom_n = nullptr,
+                        float d_a = 0.45f, float d_b = 0.45f, float d_c = 0.45f,
+                        float o_a = 1.0f, float o_b = 1.0f, float o_c = 1.0f) {
         Vector3 n;
         if (custom_n) {
             n = *custom_n;
@@ -2005,12 +2371,16 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
             n.x /= len; n.y /= len; n.z /= len;
         }
 
+        Vector2 l_a = sample_vert_light(a, n);
+        Vector2 l_b = sample_vert_light(b, n);
+        Vector2 l_c = sample_vert_light(c, n);
+
         fw_vertices.push_back(a); fw_vertices.push_back(b); fw_vertices.push_back(c);
         fw_normals.push_back(n);  fw_normals.push_back(n);  fw_normals.push_back(n);
         fw_uvs.push_back(uva);    fw_uvs.push_back(uvb);    fw_uvs.push_back(uvc);
-        fw_uvs2.push_back(sample_vert_light(a, n));
-        fw_uvs2.push_back(sample_vert_light(b, n));
-        fw_uvs2.push_back(sample_vert_light(c, n));
+        fw_uvs2.push_back({ l_a.x, l_a.y, d_a, o_a });
+        fw_uvs2.push_back({ l_b.x, l_b.y, d_b, o_b });
+        fw_uvs2.push_back({ l_c.x, l_c.y, d_c, o_c });
         fw_colors.push_back(ca);  fw_colors.push_back(cb);  fw_colors.push_back(cc);
     };
 
@@ -2035,6 +2405,10 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
             Config::VoxelData v0 = get_voxel(vx, y0, vz);
             Config::VoxelData v1 = get_voxel(vx, y0 + 1, vz);
             if (!is_smooth_terrain_solid(v0) && !is_smooth_terrain_solid(v1)) return false;
+            if (y0 > 0) {
+                Config::VoxelData v_below = get_voxel(vx, y0 - 1, vz);
+                if (!is_smooth_terrain_solid(v_below) && !is_solid_voxel(v_below)) return false;
+            }
             float d = v0.density * (1.0f - t) + v1.density * t;
             return d >= Config::ISO_SURFACE;
         };
@@ -2115,19 +2489,48 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                         smooth_top_n = {0.0f, 1.0f, 0.0f};
                     }
 
-                    Color c_nw = make_water_color(flow, flowing_flag, s_nw);
-                    Color c_sw = make_water_color(flow, flowing_flag, s_sw);
-                    Color c_se = make_water_color(flow, flowing_flag, s_se);
-                    Color c_ne = make_water_color(flow, flowing_flag, s_ne);
+                    float s_norm_nw = 1.0f, s_norm_sw = 1.0f, s_norm_se = 1.0f, s_norm_ne = 1.0f;
+                    float d_norm_nw = 0.5f, d_norm_sw = 0.5f, d_norm_se = 0.5f, d_norm_ne = 0.5f;
+                    compute_shore_and_depth(x_nw, h_nw, z_nw, s_norm_nw, d_norm_nw);
+                    compute_shore_and_depth(x_sw, h_sw, z_sw, s_norm_sw, d_norm_sw);
+                    compute_shore_and_depth(x_se, h_se, z_se, s_norm_se, d_norm_se);
+                    compute_shore_and_depth(x_ne, h_ne, z_ne, s_norm_ne, d_norm_ne);
+
+                    float o_nw = compute_corner_openness(ix,     iy, iz);
+                    float o_sw = compute_corner_openness(ix,     iy, iz + 1);
+                    float o_se = compute_corner_openness(ix + 1, iy, iz + 1);
+                    float o_ne = compute_corner_openness(ix + 1, iy, iz);
+
+                    Color c_nw = make_water_color(flow, flowing_flag, s_norm_nw);
+                    Color c_sw = make_water_color(flow, flowing_flag, s_norm_sw);
+                    Color c_se = make_water_color(flow, flowing_flag, s_norm_se);
+                    Color c_ne = make_water_color(flow, flowing_flag, s_norm_ne);
 
                     Vector2 uv_nw = {u_min, v_min};
                     Vector2 uv_sw = {u_min, v_max};
                     Vector2 uv_se = {u_max, v_max};
                     Vector2 uv_ne = {u_max, v_min};
 
-                    emit_tri(p_nw, p_sw, p_se, uv_nw, uv_sw, uv_se, c_nw, c_sw, c_se, &smooth_top_n);
-                    emit_tri(p_nw, p_se, p_ne, uv_nw, uv_se, uv_ne, c_nw, c_se, c_ne, &smooth_top_n);
+                    emit_tri(p_nw, p_sw, p_se, uv_nw, uv_sw, uv_se, c_nw, c_sw, c_se, &smooth_top_n, d_norm_nw, d_norm_sw, d_norm_se, o_nw, o_sw, o_se);
+                    emit_tri(p_nw, p_se, p_ne, uv_nw, uv_se, uv_ne, c_nw, c_se, c_ne, &smooth_top_n, d_norm_nw, d_norm_se, d_norm_ne, o_nw, o_se, o_ne);
                 }
+
+                auto is_opaque_full_cube = [&](const Config::VoxelData& v) -> bool {
+                    if (v.block == Config::AIR || v.block == Config::WATER || v.water > 0) return false;
+                    auto it = Config::BLOCKS.find(v.block);
+                    if (it == Config::BLOCKS.end()) return false;
+                    return it->second.shape == Config::SHAPE_CUBE && !it->second.transparent;
+                };
+
+                auto corner_has_air_below = [&](int cx_node, int cz_node) -> bool {
+                    for (int dx = -1; dx <= 0; ++dx) {
+                        for (int dz = -1; dz <= 0; ++dz) {
+                            Config::VoxelData vd = get_voxel(cx_node + dx, iy - 1, cz_node + dz);
+                            if (vd.water == 0 && !is_solid_voxel(vd)) return true;
+                        }
+                    }
+                    return false;
+                };
 
                 // Bottom heights for the 4 corners
                 float b_nw, b_sw, b_se, b_ne;
@@ -2140,10 +2543,14 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                     b_ne = std::min((float)iy - 0.5f, h_ne);
                 } else {
                     float fy = get_terrain_floor_y(ix, iy, iz);
-                    b_nw = std::max((float)iy - 0.5f, std::min(h_nw - 0.05f, fy - 0.10f));
-                    b_sw = std::max((float)iy - 0.5f, std::min(h_sw - 0.05f, fy - 0.10f));
-                    b_se = std::max((float)iy - 0.5f, std::min(h_se - 0.05f, fy - 0.10f));
-                    b_ne = std::max((float)iy - 0.5f, std::min(h_ne - 0.05f, fy - 0.10f));
+                    float lifted_nw = std::max((float)iy - 0.5f, std::min(h_nw - 0.05f, fy - 0.10f));
+                    float lifted_sw = std::max((float)iy - 0.5f, std::min(h_sw - 0.05f, fy - 0.10f));
+                    float lifted_se = std::max((float)iy - 0.5f, std::min(h_se - 0.05f, fy - 0.10f));
+                    float lifted_ne = std::max((float)iy - 0.5f, std::min(h_ne - 0.05f, fy - 0.10f));
+                    b_nw = corner_has_air_below(ix,     iz)     ? ((float)iy - 0.5f) : lifted_nw;
+                    b_sw = corner_has_air_below(ix,     iz + 1) ? ((float)iy - 0.5f) : lifted_sw;
+                    b_se = corner_has_air_below(ix + 1, iz + 1) ? ((float)iy - 0.5f) : lifted_se;
+                    b_ne = corner_has_air_below(ix + 1, iz)     ? ((float)iy - 0.5f) : lifted_ne;
                 }
 
                 float bx_nw, bz_nw, bx_sw, bz_sw, bx_se, bz_se, bx_ne, bz_ne;
@@ -2152,20 +2559,10 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                 adjust_corner_xz(ix + 1, iz + 1, b_se, bx_se, bz_se);
                 adjust_corner_xz(ix + 1, iz,     b_ne, bx_ne, bz_ne);
 
-                // 2. Side Walls (for waterfalls and open-air edges; NEVER inside horizontal lake/pool terrain banks!)
-                auto is_face_fully_buried_in_rock = [&](int dx, int dz) -> bool {
-                    Config::VoxelData nv = get_voxel(ix + dx, iy, iz + dz);
-                    if (!is_waterfall) {
-                        return is_solid_voxel(nv) || is_smooth_terrain_solid(nv);
-                    }
-                    if (is_solid_voxel(nv) && nv.density >= 200) return true;
-                    int px = (dz != 0) ? 1 : 0;
-                    int pz = (dx != 0) ? 1 : 0;
-                    bool n_mid = is_smooth_terrain_solid(nv);
-                    bool n_neg = is_smooth_terrain_solid(get_voxel(ix + dx - px, iy, iz + dz - pz));
-                    bool n_pos = is_smooth_terrain_solid(get_voxel(ix + dx + px, iy, iz + dz + pz));
-                    bool n_low = is_smooth_terrain_solid(get_voxel(ix + dx, iy - 1, iz + dz));
-                    return n_mid && n_neg && n_pos && n_low;
+                // 2. Side Walls (water-to-air interfaces; never submerged lake-floor stairs, never cull around pointed rock spikes)
+                auto is_open_air = [&](int vx, int vy, int vz) -> bool {
+                    Config::VoxelData v = get_voxel(vx, vy, vz);
+                    return (v.water == 0 && !is_solid_voxel(v));
                 };
 
                 const int node_ix[4] = {ix, ix, ix + 1, ix + 1};
@@ -2195,12 +2592,23 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                             : compute_node_height(node_ix[k1], iy, node_iz[k1], dummy_shore1);
                         ba = std::max(ba, nb_ta);
                         bb = std::max(bb, nb_tb);
-                    } else if (!is_pool && get_raw_water(nx, iy - 1, nz) > 0) {
-                        // Clamp bottom to shared edge with lower stream; naturally skips flat 1-block ramps while emitting multi-step vertical walls
-                        ba = std::max(ba, (float)iy - 0.5f);
-                        bb = std::max(bb, (float)iy - 0.5f);
+                    } else {
+                        Config::VoxelData nv = get_voxel(nx, iy, nz);
+                        if (is_solid_voxel(nv) || is_smooth_terrain_solid(nv)) {
+                            int px = (dz != 0) ? 1 : 0;
+                            int pz = (dx != 0) ? 1 : 0;
+                            bool neighbor_touches_air =
+                                is_open_air(nx + dx, iy, nz + dz) ||
+                                is_open_air(nx, iy - 1, nz) ||
+                                is_open_air(nx - px, iy, nz - pz) ||
+                                is_open_air(nx + px, iy, nz + pz);
+                            if (!neighbor_touches_air) return;
+                        } else if (!is_pool && get_raw_water(nx, iy - 1, nz) > 0) {
+                            // Clamp bottom to shared edge with lower stream; naturally skips flat 1-block ramps while emitting multi-step vertical walls
+                            ba = std::max(ba, (float)iy - 0.5f);
+                            bb = std::max(bb, (float)iy - 0.5f);
+                        }
                     }
-                    if (is_face_fully_buried_in_rock(dx, dz)) return;
 
                     if (ta - ba < 0.015f && tb - bb < 0.015f) return;
 
@@ -2209,7 +2617,37 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                     adjust_corner_xz(node_ix[k0], node_iz[k0], ba, bot_xa, bot_za);
                     adjust_corner_xz(node_ix[k1], node_iz[k1], bb, bot_xb, bot_zb);
 
-                    Color side_col = make_water_color({0.0f, -1.0f}, true, is_waterfall ? 0.45f : 0.20f);
+                    // Fast-path occlusion by full opaque constructed block
+                    if (is_opaque_full_cube(get_voxel(nx, iy, nz)) &&
+                        std::max(ta, tb) <= (float)iy + 0.501f &&
+                        (std::min(ba, bb) >= (float)iy - 0.501f || is_opaque_full_cube(get_voxel(nx, iy - 1, nz)))) {
+                        return;
+                    }
+
+                    // Exact Marching Cubes quad burial test (cull only when ALL 7 points sit inside solid rock)
+                    const float push_x = 0.15f * static_cast<float>(dx);
+                    const float push_z = 0.15f * static_cast<float>(dz);
+                    const float ba_probe = std::min(ba + 0.02f, ta);
+                    const float bb_probe = std::min(bb + 0.02f, tb);
+                    const float ta_probe = std::max(ta - 0.02f, ba);
+                    const float tb_probe = std::max(tb - 0.02f, bb);
+                    const float mid_bot_x = 0.5f * (bot_xa + bot_xb);
+                    const float mid_bot_y = 0.5f * (ba_probe + bb_probe);
+                    const float mid_bot_z = 0.5f * (bot_za + bot_zb);
+                    const float mid_top_x = 0.5f * (cx_arr[k0] + cx_arr[k1]);
+                    const float mid_top_y = 0.5f * (ta_probe + tb_probe);
+                    const float mid_top_z = 0.5f * (cz_arr[k0] + cz_arr[k1]);
+                    if (sample_mc_trilinear(bot_xa + push_x, ba_probe, bot_za + push_z) >= 0.08f &&
+                        sample_mc_trilinear(bot_xb + push_x, bb_probe, bot_zb + push_z) >= 0.08f &&
+                        sample_mc_trilinear(cx_arr[k0] + push_x, ta_probe, cz_arr[k0] + push_z) >= 0.08f &&
+                        sample_mc_trilinear(cx_arr[k1] + push_x, tb_probe, cz_arr[k1] + push_z) >= 0.08f &&
+                        sample_mc_trilinear(mid_bot_x + push_x, mid_bot_y, mid_bot_z + push_z) >= 0.08f &&
+                        sample_mc_trilinear(mid_top_x + push_x, mid_top_y, mid_top_z + push_z) >= 0.08f &&
+                        sample_mc_trilinear(0.5f * (mid_bot_x + mid_top_x) + push_x, 0.5f * (mid_bot_y + mid_top_y), 0.5f * (mid_bot_z + mid_top_z) + push_z) >= 0.08f) {
+                        return;
+                    }
+
+                    Color side_col = make_water_color({0.0f, -1.0f}, true, 0.85f);
                     Vector3 va_bot = {bot_xa, ba, bot_za};
                     Vector3 vb_bot = {bot_xb, bb, bot_zb};
                     Vector3 vb_top = {cx_arr[k1], tb, cz_arr[k1]};
@@ -2230,17 +2668,39 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                 emit_side_wall( 1,  0, 2, 3);
                 emit_side_wall( 0, -1, 3, 0);
 
-                // 3. Bottom Face (when suspended over air)
+                // 3. Bottom Face (emit over air OR pointed/partial solid terrain bordering open air, never buried lake floor)
                 Config::VoxelData v_down = get_voxel(ix, iy - 1, iz);
-                if (v_down.water == 0 && !is_solid_voxel(v_down)) {
-                    Vector3 p0 = {bx_nw, b_nw, bz_nw};
-                    Vector3 p1 = {bx_sw, b_sw, bz_sw};
-                    Vector3 p2 = {bx_se, b_se, bz_se};
-                    Vector3 p3 = {bx_ne, b_ne, bz_ne};
-                    Vector3 bot_n = {0.0f, -1.0f, 0.0f};
-                    Color bot_col = make_water_color(flow, true, 0.2f);
-                    emit_tri(p0, p2, p1, {u_min, v_min}, {u_max, v_max}, {u_min, v_max}, bot_col, bot_col, bot_col, &bot_n);
-                    emit_tri(p0, p3, p2, {u_min, v_min}, {u_max, v_min}, {u_max, v_max}, bot_col, bot_col, bot_col, &bot_n);
+                if (v_down.water == 0) {
+                    bool bot_buried = is_opaque_full_cube(v_down);
+                    if (!bot_buried && (is_solid_voxel(v_down) || is_smooth_terrain_solid(v_down))) {
+                        bool down_touches_air =
+                            is_open_air(ix, iy - 2, iz) ||
+                            is_open_air(ix - 1, iy - 1, iz) || is_open_air(ix + 1, iy - 1, iz) ||
+                            is_open_air(ix, iy - 1, iz - 1) || is_open_air(ix, iy - 1, iz + 1);
+                        if (!down_touches_air) {
+                            bot_buried = true;
+                        } else {
+                            float cx_bot = 0.25f * (bx_nw + bx_sw + bx_se + bx_ne);
+                            float cy_bot = 0.25f * (b_nw + b_sw + b_se + b_ne) - 0.08f;
+                            float cz_bot = 0.25f * (bz_nw + bz_sw + bz_se + bz_ne);
+                            bot_buried =
+                                sample_mc_trilinear(bx_nw, b_nw - 0.08f, bz_nw) >= 0.05f &&
+                                sample_mc_trilinear(bx_sw, b_sw - 0.08f, bz_sw) >= 0.05f &&
+                                sample_mc_trilinear(bx_se, b_se - 0.08f, bz_se) >= 0.05f &&
+                                sample_mc_trilinear(bx_ne, b_ne - 0.08f, bz_ne) >= 0.05f &&
+                                sample_mc_trilinear(cx_bot, cy_bot, cz_bot) >= 0.05f;
+                        }
+                    }
+                    if (!bot_buried) {
+                        Vector3 p0 = {bx_nw, b_nw, bz_nw};
+                        Vector3 p1 = {bx_sw, b_sw, bz_sw};
+                        Vector3 p2 = {bx_se, b_se, bz_se};
+                        Vector3 p3 = {bx_ne, b_ne, bz_ne};
+                        Vector3 bot_n = {0.0f, -1.0f, 0.0f};
+                        Color bot_col = make_water_color(flow, true, 0.85f);
+                        emit_tri(p0, p2, p1, {u_min, v_min}, {u_max, v_max}, {u_min, v_max}, bot_col, bot_col, bot_col, &bot_n);
+                        emit_tri(p0, p3, p2, {u_min, v_min}, {u_max, v_min}, {u_max, v_max}, bot_col, bot_col, bot_col, &bot_n);
+                    }
                 }
             }
         }
@@ -2292,365 +2752,267 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
     }
 }
 
-void Chunk::pack_meshes(int mask, uint8_t sub_mask) {
+void Chunk::pack_meshes(int mask, uint8_t /*sub_mask*/) {
     std::lock_guard<std::mutex> lock(mesh_mutex);
 
-    auto free_arrays = [](Mesh& m) {
-        if (m.vertices) { MemFree(m.vertices); m.vertices = nullptr; }
-        if (m.normals) { MemFree(m.normals); m.normals = nullptr; }
-        if (m.texcoords) { MemFree(m.texcoords); m.texcoords = nullptr; }
-        if (m.texcoords2) { MemFree(m.texcoords2); m.texcoords2 = nullptr; }
-        if (m.colors) { MemFree(m.colors); m.colors = nullptr; }
-    };
+    if ((mask & 2) != 0) {
+        size_t total_solid = 0, total_plants = 0, total_trans = 0;
+        for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
+            total_solid += subchunks[s].s_vertices.size() + subchunks[s].b_vertices.size();
+            total_plants += subchunks[s].p_vertices.size();
+            total_trans += subchunks[s].t_vertices.size();
+        }
 
-    for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
-        if ((sub_mask & (1 << s)) == 0) continue;
-        auto& sc = subchunks[s];
+        std::vector<PackedTerrainVertex> raw_solid;
+        std::vector<PackedTerrainVertex> raw_plants;
+        std::vector<PackedTerrainVertex> raw_trans;
+        raw_solid.reserve(total_solid);
+        raw_plants.reserve(total_plants);
+        raw_trans.reserve(total_trans);
 
-        if ((mask & 2) != 0) {
-            free_arrays(sc.next_solid_mesh);
-            sc.next_solid_mesh = {0};
-            
+        for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
+            auto& sc = subchunks[s];
+
             if (!sc.s_vertices.empty()) {
-                sc.next_solid_mesh.vertexCount = sc.s_vertices.size();
-                sc.next_solid_mesh.triangleCount = sc.s_vertices.size() / 3;
-
-                sc.next_solid_mesh.vertices = (float*)MemAlloc(sc.s_vertices.size() * 3 * sizeof(float));
-                sc.next_solid_mesh.normals = (float*)MemAlloc(sc.s_normals.size() * 3 * sizeof(float));
-                sc.next_solid_mesh.texcoords = (float*)MemAlloc(sc.s_uvs.size() * 2 * sizeof(float));
-                sc.next_solid_mesh.texcoords2 = (float*)MemAlloc(sc.s_uvs2.size() * 2 * sizeof(float));
-                sc.next_solid_mesh.colors = (unsigned char*)MemAlloc(sc.s_colors.size() * 4 * sizeof(unsigned char));
-
-                for (size_t i = 0; i < sc.s_vertices.size(); i++) {
-                    sc.next_solid_mesh.vertices[i*3] = sc.s_vertices[i].x;
-                    sc.next_solid_mesh.vertices[i*3+1] = sc.s_vertices[i].y;
-                    sc.next_solid_mesh.vertices[i*3+2] = sc.s_vertices[i].z;
-
-                    sc.next_solid_mesh.normals[i*3] = sc.s_normals[i].x;
-                    sc.next_solid_mesh.normals[i*3+1] = sc.s_normals[i].y;
-                    sc.next_solid_mesh.normals[i*3+2] = sc.s_normals[i].z;
-
-                    sc.next_solid_mesh.texcoords[i*2] = sc.s_uvs[i].x;
-                    sc.next_solid_mesh.texcoords[i*2+1] = sc.s_uvs[i].y;
-
-                    sc.next_solid_mesh.texcoords2[i*2] = sc.s_uvs2[i].x;
-                    sc.next_solid_mesh.texcoords2[i*2+1] = sc.s_uvs2[i].y;
-
-                    sc.next_solid_mesh.colors[i*4] = sc.s_colors[i].r;
-                    sc.next_solid_mesh.colors[i*4+1] = sc.s_colors[i].g;
-                    sc.next_solid_mesh.colors[i*4+2] = sc.s_colors[i].b;
-                    sc.next_solid_mesh.colors[i*4+3] = sc.s_colors[i].a;
-                }
-
+                append_packed_terrain_tris(raw_solid, sc.s_vertices, sc.s_normals, sc.s_uvs, sc.s_uvs2, sc.s_colors);
+                pack_raycast_mesh(sc.s_vertices, sc.next_solid_mesh);
                 std::vector<Vector3>().swap(sc.s_vertices);
                 std::vector<Vector3>().swap(sc.s_normals);
                 std::vector<Vector2>().swap(sc.s_uvs);
                 std::vector<Vector2>().swap(sc.s_uvs2);
                 std::vector<Color>().swap(sc.s_colors);
+            } else {
+                free_raycast_mesh(sc.next_solid_mesh);
             }
 
-            free_arrays(sc.next_build_mesh);
-            sc.next_build_mesh = {0};
-
             if (!sc.b_vertices.empty()) {
-                sc.next_build_mesh.vertexCount = sc.b_vertices.size();
-                sc.next_build_mesh.triangleCount = sc.b_vertices.size() / 3;
-
-                sc.next_build_mesh.vertices = (float*)MemAlloc(sc.b_vertices.size() * 3 * sizeof(float));
-                sc.next_build_mesh.normals = (float*)MemAlloc(sc.b_normals.size() * 3 * sizeof(float));
-                sc.next_build_mesh.texcoords = (float*)MemAlloc(sc.b_uvs.size() * 2 * sizeof(float));
-                sc.next_build_mesh.colors = (unsigned char*)MemAlloc(sc.b_colors.size() * 4 * sizeof(unsigned char));
-
-                for (size_t i = 0; i < sc.b_vertices.size(); i++) {
-                    sc.next_build_mesh.vertices[i*3] = sc.b_vertices[i].x;
-                    sc.next_build_mesh.vertices[i*3+1] = sc.b_vertices[i].y;
-                    sc.next_build_mesh.vertices[i*3+2] = sc.b_vertices[i].z;
-
-                    sc.next_build_mesh.normals[i*3] = sc.b_normals[i].x;
-                    sc.next_build_mesh.normals[i*3+1] = sc.b_normals[i].y;
-                    sc.next_build_mesh.normals[i*3+2] = sc.b_normals[i].z;
-
-                    sc.next_build_mesh.texcoords[i*2] = sc.b_uvs[i].x;
-                    sc.next_build_mesh.texcoords[i*2+1] = sc.b_uvs[i].y;
-
-                    sc.next_build_mesh.colors[i*4] = sc.b_colors[i].r;
-                    sc.next_build_mesh.colors[i*4+1] = sc.b_colors[i].g;
-                    sc.next_build_mesh.colors[i*4+2] = sc.b_colors[i].b;
-                    sc.next_build_mesh.colors[i*4+3] = sc.b_colors[i].a;
-                }
-
+                append_packed_terrain_tris(raw_solid, sc.b_vertices, sc.b_normals, sc.b_uvs, sc.b_uvs, sc.b_colors);
+                pack_raycast_mesh(sc.b_vertices, sc.next_build_mesh);
                 std::vector<Vector3>().swap(sc.b_vertices);
                 std::vector<Vector3>().swap(sc.b_normals);
                 std::vector<Vector2>().swap(sc.b_uvs);
                 std::vector<Color>().swap(sc.b_colors);
+            } else {
+                free_raycast_mesh(sc.next_build_mesh);
             }
 
-            free_arrays(sc.next_plants_mesh);
-            sc.next_plants_mesh = {0};
-
             if (!sc.p_vertices.empty()) {
-                sc.next_plants_mesh.vertexCount = sc.p_vertices.size();
-                sc.next_plants_mesh.triangleCount = sc.p_vertices.size() / 3;
-
-                sc.next_plants_mesh.vertices = (float*)MemAlloc(sc.p_vertices.size() * 3 * sizeof(float));
-                sc.next_plants_mesh.normals = (float*)MemAlloc(sc.p_normals.size() * 3 * sizeof(float));
-                sc.next_plants_mesh.texcoords = (float*)MemAlloc(sc.p_uvs.size() * 2 * sizeof(float));
-                sc.next_plants_mesh.colors = (unsigned char*)MemAlloc(sc.p_colors.size() * 4 * sizeof(unsigned char));
-
-                for (size_t i = 0; i < sc.p_vertices.size(); i++) {
-                    sc.next_plants_mesh.vertices[i*3] = sc.p_vertices[i].x;
-                    sc.next_plants_mesh.vertices[i*3+1] = sc.p_vertices[i].y;
-                    sc.next_plants_mesh.vertices[i*3+2] = sc.p_vertices[i].z;
-
-                    sc.next_plants_mesh.normals[i*3] = sc.p_normals[i].x;
-                    sc.next_plants_mesh.normals[i*3+1] = sc.p_normals[i].y;
-                    sc.next_plants_mesh.normals[i*3+2] = sc.p_normals[i].z;
-
-                    sc.next_plants_mesh.texcoords[i*2] = sc.p_uvs[i].x;
-                    sc.next_plants_mesh.texcoords[i*2+1] = sc.p_uvs[i].y;
-
-                    sc.next_plants_mesh.colors[i*4] = sc.p_colors[i].r;
-                    sc.next_plants_mesh.colors[i*4+1] = sc.p_colors[i].g;
-                    sc.next_plants_mesh.colors[i*4+2] = sc.p_colors[i].b;
-                    sc.next_plants_mesh.colors[i*4+3] = sc.p_colors[i].a;
-                }
-
+                append_packed_terrain_tris(raw_plants, sc.p_vertices, sc.p_normals, sc.p_uvs, sc.p_uvs, sc.p_colors);
                 std::vector<Vector3>().swap(sc.p_vertices);
                 std::vector<Vector3>().swap(sc.p_normals);
                 std::vector<Vector2>().swap(sc.p_uvs);
                 std::vector<Color>().swap(sc.p_colors);
             }
-            
-            free_arrays(sc.next_trans_mesh);
-            sc.next_trans_mesh = {0};
 
             if (!sc.t_vertices.empty()) {
-                sc.next_trans_mesh.vertexCount = sc.t_vertices.size();
-                sc.next_trans_mesh.triangleCount = sc.t_vertices.size() / 3;
-
-                sc.next_trans_mesh.vertices = (float*)MemAlloc(sc.t_vertices.size() * 3 * sizeof(float));
-                sc.next_trans_mesh.normals = (float*)MemAlloc(sc.t_normals.size() * 3 * sizeof(float));
-                sc.next_trans_mesh.texcoords = (float*)MemAlloc(sc.t_uvs.size() * 2 * sizeof(float));
-                sc.next_trans_mesh.texcoords2 = (float*)MemAlloc(sc.t_uvs2.size() * 2 * sizeof(float));
-                sc.next_trans_mesh.colors = (unsigned char*)MemAlloc(sc.t_colors.size() * 4 * sizeof(unsigned char));
-
-                for (size_t i = 0; i < sc.t_vertices.size(); i++) {
-                    sc.next_trans_mesh.vertices[i*3] = sc.t_vertices[i].x;
-                    sc.next_trans_mesh.vertices[i*3+1] = sc.t_vertices[i].y;
-                    sc.next_trans_mesh.vertices[i*3+2] = sc.t_vertices[i].z;
-
-                    sc.next_trans_mesh.normals[i*3] = sc.t_normals[i].x;
-                    sc.next_trans_mesh.normals[i*3+1] = sc.t_normals[i].y;
-                    sc.next_trans_mesh.normals[i*3+2] = sc.t_normals[i].z;
-
-                    sc.next_trans_mesh.texcoords[i*2] = sc.t_uvs[i].x;
-                    sc.next_trans_mesh.texcoords[i*2+1] = sc.t_uvs[i].y;
-
-                    sc.next_trans_mesh.texcoords2[i*2] = sc.t_uvs2[i].x;
-                    sc.next_trans_mesh.texcoords2[i*2+1] = sc.t_uvs2[i].y;
-
-                    sc.next_trans_mesh.colors[i*4] = sc.t_colors[i].r;
-                    sc.next_trans_mesh.colors[i*4+1] = sc.t_colors[i].g;
-                    sc.next_trans_mesh.colors[i*4+2] = sc.t_colors[i].b;
-                    sc.next_trans_mesh.colors[i*4+3] = sc.t_colors[i].a;
-                }
-
+                append_packed_terrain_tris(raw_trans, sc.t_vertices, sc.t_normals, sc.t_uvs, sc.t_uvs2, sc.t_colors);
+                pack_raycast_mesh(sc.t_vertices, sc.next_trans_mesh);
                 std::vector<Vector3>().swap(sc.t_vertices);
                 std::vector<Vector3>().swap(sc.t_normals);
                 std::vector<Vector2>().swap(sc.t_uvs);
                 std::vector<Vector2>().swap(sc.t_uvs2);
                 std::vector<Color>().swap(sc.t_colors);
+            } else {
+                free_raycast_mesh(sc.next_trans_mesh);
             }
         }
 
-        if ((mask & 1) != 0) {
-            free_arrays(sc.next_water_mesh);
-            sc.next_water_mesh = {0};
+        dedup_into_staged(raw_solid, next_gpu_solid, 0.25f);
+        dedup_into_staged(raw_plants, next_gpu_plants, 0.25f);
+        dedup_into_staged(raw_trans, next_gpu_trans, 0.25f);
+    }
 
+    if ((mask & 1) != 0) {
+        size_t total_water = 0;
+        for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
+            total_water += subchunks[s].w_vertices.size();
+        }
+        std::vector<PackedWaterVertex> raw_water;
+        raw_water.reserve(total_water);
+
+        for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
+            auto& sc = subchunks[s];
             if (!sc.w_vertices.empty()) {
-                sc.next_water_mesh.vertexCount = sc.w_vertices.size();
-                sc.next_water_mesh.triangleCount = sc.w_vertices.size() / 3;
-
-                sc.next_water_mesh.vertices = (float*)MemAlloc(sc.w_vertices.size() * 3 * sizeof(float));
-                sc.next_water_mesh.normals = (float*)MemAlloc(sc.w_normals.size() * 3 * sizeof(float));
-                sc.next_water_mesh.texcoords = (float*)MemAlloc(sc.w_uvs.size() * 2 * sizeof(float));
-                sc.next_water_mesh.texcoords2 = (float*)MemAlloc(sc.w_uvs2.size() * 2 * sizeof(float));
-                sc.next_water_mesh.colors = (unsigned char*)MemAlloc(sc.w_colors.size() * 4 * sizeof(unsigned char));
-
-                for (size_t i = 0; i < sc.w_vertices.size(); i++) {
-                    sc.next_water_mesh.vertices[i*3] = sc.w_vertices[i].x;
-                    sc.next_water_mesh.vertices[i*3+1] = sc.w_vertices[i].y;
-                    sc.next_water_mesh.vertices[i*3+2] = sc.w_vertices[i].z;
-
-                    sc.next_water_mesh.normals[i*3] = sc.w_normals[i].x;
-                    sc.next_water_mesh.normals[i*3+1] = sc.w_normals[i].y;
-                    sc.next_water_mesh.normals[i*3+2] = sc.w_normals[i].z;
-
-                    sc.next_water_mesh.texcoords[i*2] = sc.w_uvs[i].x;
-                    sc.next_water_mesh.texcoords[i*2+1] = sc.w_uvs[i].y;
-
-                    sc.next_water_mesh.texcoords2[i*2] = sc.w_uvs2[i].x;
-                    sc.next_water_mesh.texcoords2[i*2+1] = sc.w_uvs2[i].y;
-
-                    sc.next_water_mesh.colors[i*4] = sc.w_colors[i].r;
-                    sc.next_water_mesh.colors[i*4+1] = sc.w_colors[i].g;
-                    sc.next_water_mesh.colors[i*4+2] = sc.w_colors[i].b;
-                    sc.next_water_mesh.colors[i*4+3] = sc.w_colors[i].a;
+                for (size_t i = 0; i < sc.w_vertices.size(); ++i) {
+                    raw_water.push_back(make_water_vert(sc.w_vertices[i], sc.w_normals[i], sc.w_uvs[i], sc.w_uvs2[i], sc.w_colors[i]));
                 }
-
                 std::vector<Vector3>().swap(sc.w_vertices);
                 std::vector<Vector3>().swap(sc.w_normals);
                 std::vector<Vector2>().swap(sc.w_uvs);
-                std::vector<Vector2>().swap(sc.w_uvs2);
+                std::vector<Vector4>().swap(sc.w_uvs2);
                 std::vector<Color>().swap(sc.w_colors);
             }
         }
+
+        dedup_into_staged(raw_water, next_gpu_water, 0.20f);
     }
 
-    pending_subchunks_upload_mask.fetch_or(sub_mask);
+    pending_subchunks_upload_mask.store(0xFF);
     pending_upload_mask.fetch_or(mask);
 }
 
-void Chunk::upload_meshes() {
+bool Chunk::upload_meshes(int& chunk_budget) {
     int mask = pending_upload_mask.exchange(0);
-    uint8_t sub_mask = pending_subchunks_upload_mask.exchange(0);
-    if (mask == 0 && sub_mask == 0) return;
+    pending_subchunks_upload_mask.store(0);
+    if (mask == 0) {
+        needs_upload.store(false);
+        urgent_upload.store(false);
+        return true;
+    }
 
     std::lock_guard<std::mutex> lock(mesh_mutex);
 
-    auto upload_and_swap = [](Mesh& current, Mesh& next) {
-        if (current.vboId) {
-            rlUnloadVertexArray(current.vaoId);
-            for (int i = 0; i < 9; i++) rlUnloadVertexBuffer(current.vboId[i]);
-            MemFree(current.vboId);
-            if (current.vertices) MemFree(current.vertices);
-            if (current.normals) MemFree(current.normals);
-            if (current.texcoords) MemFree(current.texcoords);
-            if (current.texcoords2) MemFree(current.texcoords2);
-            if (current.colors) MemFree(current.colors);
+    auto upload_terrain_staged = [&](GpuChunkBuf& dst, StagedGpuMesh<PackedTerrainVertex>& src) {
+        enqueue_gpu_buf_delete(dst, gl_queue_mutex, gl_delete_queue);
+        if (!src.verts.empty()) {
+            dst.vao = rlLoadVertexArray();
+            rlEnableVertexArray(dst.vao);
+
+            int vbo_bytes = static_cast<int>(src.verts.size() * sizeof(PackedTerrainVertex));
+            dst.vbo = rlLoadVertexBuffer(src.verts.data(), vbo_bytes, false);
+
+            rlSetVertexAttribute(0, 3, GL_TYPE_FLOAT, false, 28, 0);
+            rlEnableVertexAttribute(0);
+            rlSetVertexAttribute(1, 2, GL_TYPE_USHORT, true, 28, 12);
+            rlEnableVertexAttribute(1);
+            rlSetVertexAttribute(2, 4, GL_TYPE_UBYTE, true, 28, 16);
+            rlEnableVertexAttribute(2);
+            rlSetVertexAttribute(3, 4, GL_TYPE_UBYTE, true, 28, 20);
+            rlEnableVertexAttribute(3);
+            rlSetVertexAttribute(5, 2, GL_TYPE_USHORT, true, 28, 24);
+            rlEnableVertexAttribute(5);
+
+            if (!src.indices.empty()) {
+                int ebo_bytes = static_cast<int>(src.indices.size() * sizeof(uint16_t));
+                dst.ebo = rlLoadVertexBufferElement(src.indices.data(), ebo_bytes, false);
+                dst.index_count = static_cast<int>(src.indices.size());
+                dst.byte_size = vbo_bytes + ebo_bytes;
+            } else {
+                dst.index_count = 0;
+                dst.byte_size = vbo_bytes;
+            }
+            dst.vertex_count = static_cast<int>(src.verts.size());
+            dst.min_y = src.min_y;
+            dst.max_y = src.max_y;
+            total_gpu_mesh_bytes.fetch_add(dst.byte_size, std::memory_order_relaxed);
+
+            // Unbind VAO BEFORE VBO/EBO so VAO keeps its element array buffer binding intact
+            rlDisableVertexArray();
+            rlDisableVertexBuffer();
+            rlDisableVertexBufferElement();
         }
-        
-        current = next;
-        next = {0};
-        
-        if (current.vertexCount > 0) {
-            UploadMesh(&current, false);
-        }
+        std::vector<PackedTerrainVertex>().swap(src.verts);
+        std::vector<uint16_t>().swap(src.indices);
     };
 
-    for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
-        if ((sub_mask & (1 << s)) == 0) continue;
-        auto& sc = subchunks[s];
-        if ((mask & 2) != 0) {
-            upload_and_swap(sc.solid_mesh, sc.next_solid_mesh);
-            upload_and_swap(sc.build_mesh, sc.next_build_mesh);
-            upload_and_swap(sc.plants_mesh, sc.next_plants_mesh);
-            upload_and_swap(sc.trans_mesh, sc.next_trans_mesh);
+    auto upload_water_staged = [&](GpuChunkBuf& dst, StagedGpuMesh<PackedWaterVertex>& src) {
+        enqueue_gpu_buf_delete(dst, gl_queue_mutex, gl_delete_queue);
+        if (!src.verts.empty()) {
+            dst.vao = rlLoadVertexArray();
+            rlEnableVertexArray(dst.vao);
+
+            int vbo_bytes = static_cast<int>(src.verts.size() * sizeof(PackedWaterVertex));
+            dst.vbo = rlLoadVertexBuffer(src.verts.data(), vbo_bytes, false);
+
+            rlSetVertexAttribute(0, 3, GL_TYPE_FLOAT, false, 28, 0);
+            rlEnableVertexAttribute(0);
+            rlSetVertexAttribute(1, 2, GL_TYPE_USHORT, true, 28, 12);
+            rlEnableVertexAttribute(1);
+            rlSetVertexAttribute(2, 4, GL_TYPE_BYTE, true, 28, 16);
+            rlEnableVertexAttribute(2);
+            rlSetVertexAttribute(3, 4, GL_TYPE_UBYTE, true, 28, 20);
+            rlEnableVertexAttribute(3);
+            rlSetVertexAttribute(5, 4, GL_TYPE_UBYTE, true, 28, 24);
+            rlEnableVertexAttribute(5);
+
+            if (!src.indices.empty()) {
+                int ebo_bytes = static_cast<int>(src.indices.size() * sizeof(uint16_t));
+                dst.ebo = rlLoadVertexBufferElement(src.indices.data(), ebo_bytes, false);
+                dst.index_count = static_cast<int>(src.indices.size());
+                dst.byte_size = vbo_bytes + ebo_bytes;
+            } else {
+                dst.index_count = 0;
+                dst.byte_size = vbo_bytes;
+            }
+            dst.vertex_count = static_cast<int>(src.verts.size());
+            dst.min_y = src.min_y;
+            dst.max_y = src.max_y;
+            total_gpu_mesh_bytes.fetch_add(dst.byte_size, std::memory_order_relaxed);
+
+            // Unbind VAO BEFORE VBO/EBO so VAO keeps its element array buffer binding intact
+            rlDisableVertexArray();
+            rlDisableVertexBuffer();
+            rlDisableVertexBufferElement();
         }
-        if ((mask & 1) != 0) {
-            upload_and_swap(sc.water_mesh, sc.next_water_mesh);
+        std::vector<PackedWaterVertex>().swap(src.verts);
+        std::vector<uint16_t>().swap(src.indices);
+    };
+
+    if ((mask & 2) != 0) {
+        for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
+            auto& sc = subchunks[s];
+            free_raycast_mesh(sc.solid_mesh);
+            sc.solid_mesh = sc.next_solid_mesh;
+            sc.next_solid_mesh = { 0 };
+
+            free_raycast_mesh(sc.build_mesh);
+            sc.build_mesh = sc.next_build_mesh;
+            sc.next_build_mesh = { 0 };
+
+            free_raycast_mesh(sc.trans_mesh);
+            sc.trans_mesh = sc.next_trans_mesh;
+            sc.next_trans_mesh = { 0 };
         }
+        upload_terrain_staged(gpu_solid, next_gpu_solid);
+        upload_terrain_staged(gpu_plants, next_gpu_plants);
+        upload_terrain_staged(gpu_trans, next_gpu_trans);
     }
 
-    uint8_t current_solid_mask = 0;
-    uint8_t current_trans_mask = 0;
-    uint8_t current_water_mask = 0;
-    for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
-        auto& sc = subchunks[s];
-        if (sc.solid_mesh.vboId || sc.build_mesh.vboId || sc.plants_mesh.vboId) current_solid_mask |= (1 << s);
-        if (sc.trans_mesh.vboId) current_trans_mask |= (1 << s);
-        if (sc.water_mesh.vboId) current_water_mask |= (1 << s);
+    if ((mask & 1) != 0) {
+        upload_water_staged(gpu_water, next_gpu_water);
     }
-    solid_subchunks_mask.store(current_solid_mask, std::memory_order_relaxed);
-    trans_subchunks_mask.store(current_trans_mask, std::memory_order_relaxed);
-    water_subchunks_mask.store(current_water_mask, std::memory_order_relaxed);
+
+    float min_y = static_cast<float>(Config::GRID_Y);
+    float max_y = 0.0f;
+    bool any = false;
+    auto accum_bounds = [&](const GpuChunkBuf& b) {
+        if (b.vao != 0) {
+            if (!any) {
+                min_y = b.min_y;
+                max_y = b.max_y;
+                any = true;
+            } else {
+                min_y = std::min(min_y, b.min_y);
+                max_y = std::max(max_y, b.max_y);
+            }
+        }
+    };
+    accum_bounds(gpu_solid);
+    accum_bounds(gpu_plants);
+    accum_bounds(gpu_trans);
+    accum_bounds(gpu_water);
+    if (!any) {
+        min_y = 0.0f;
+        max_y = 0.0f;
+    }
+    all_min_y.store(min_y, std::memory_order_relaxed);
+    all_max_y.store(max_y, std::memory_order_relaxed);
+
+    --chunk_budget;
+    urgent_upload.store(false);
+    needs_upload.store(false);
+    return true;
 }
 
-void Chunk::update_logic(int& upload_budget) {
-    if (needs_upload && upload_budget > 0) {
-        upload_meshes();
-        needs_upload = false;
-        --upload_budget;
+void Chunk::update_logic(int& chunk_budget) {
+    if (needs_upload && (chunk_budget > 0 || urgent_upload.load(std::memory_order_relaxed))) {
+        upload_meshes(chunk_budget);
     }
     
     if (is_dirty) {
         rebuild_mesh(water_only_rebuild.load());
         water_only_rebuild = false;
         is_dirty = false;
-    }
-}
-
-void Chunk::draw_subchunk_solid(int s, Material& mat_solid, Material& mat_plants, Vector3 camera_pos) {
-    if (!is_ready || s < 0 || s >= Config::NUM_SUBCHUNKS) return;
-    auto& sc = subchunks[s];
-    
-    if (sc.solid_mesh.vboId) {
-        DrawMesh(sc.solid_mesh, mat_solid, MatrixIdentity());
-    }
-
-    if (sc.build_mesh.vboId) {
-        DrawMesh(sc.build_mesh, mat_solid, MatrixIdentity());
-    }
-    
-    if (sc.plants_mesh.vboId) {
-        float cx_center = cx * CHUNK_SIZE + CHUNK_SIZE / 2.0f;
-        float cz_center = cz * CHUNK_SIZE + CHUNK_SIZE / 2.0f;
-        
-        if (std::abs(cx_center - camera_pos.x) <= 35.0f && std::abs(cz_center - camera_pos.z) <= 35.0f) {
-            rlDisableBackfaceCulling();
-            DrawMesh(sc.plants_mesh, mat_plants, MatrixIdentity());
-            rlEnableBackfaceCulling();
-        }
-    }
-}
-
-void Chunk::draw_subchunk_water(int s, Material& mat_water, Vector3 camera_pos) {
-    (void)camera_pos;
-    if (!is_ready || s < 0 || s >= Config::NUM_SUBCHUNKS) return;
-    auto& sc = subchunks[s];
-    
-    if (sc.water_mesh.vboId) {
-        DrawMesh(sc.water_mesh, mat_water, MatrixIdentity());
-    }
-}
-
-void Chunk::draw_subchunk_trans(int s, Material& mat_plants, Vector3 camera_pos) {
-    if (!is_ready || s < 0 || s >= Config::NUM_SUBCHUNKS) return;
-    auto& sc = subchunks[s];
-    
-    if (sc.trans_mesh.vboId) {
-        float cx_center = cx * CHUNK_SIZE + CHUNK_SIZE / 2.0f;
-        float cz_center = cz * CHUNK_SIZE + CHUNK_SIZE / 2.0f;
-        float sy_center = s * SUBCHUNK_SIZE + SUBCHUNK_SIZE / 2.0f;
-        
-        float dist_sq = (cx_center - camera_pos.x)*(cx_center - camera_pos.x) +
-                        (sy_center - camera_pos.y)*(sy_center - camera_pos.y) +
-                        (cz_center - camera_pos.z)*(cz_center - camera_pos.z);
-        
-        // Cerca (< 32m): Dibujar ambas caras para volumen y detalle interior
-        // Lejos (>= 32m): Backface culling activo (GPU descarta 50% de caras interiores)
-        bool is_near = (dist_sq < 32.0f * 32.0f);
-        if (is_near) {
-            rlDisableBackfaceCulling();
-        }
-        DrawMesh(sc.trans_mesh, mat_plants, MatrixIdentity());
-        if (is_near) {
-            rlEnableBackfaceCulling();
-        }
-    }
-}
-
-void Chunk::draw_solid(Material& mat_solid, Material& mat_plants, Vector3 camera_pos) {
-    if (!is_ready) return;
-    for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
-        draw_subchunk_solid(s, mat_solid, mat_plants, camera_pos);
-    }
-}
-
-void Chunk::draw_water(Material& mat_water, Vector3 camera_pos) {
-    if (!is_ready) return;
-    for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
-        draw_subchunk_water(s, mat_water, camera_pos);
     }
 }
 
@@ -2695,6 +3057,7 @@ void Chunk::set_block(int x, int y, int z, uint8_t type, uint8_t rotation) {
     dirty_subchunks_mask.fetch_or(sub_mask);
 
     is_dirty = true;
+    urgent_upload.store(true, std::memory_order_relaxed);
     needs_save = true;
     water_only_rebuild = false;
 }
@@ -2727,6 +3090,7 @@ bool Chunk::set_density(int x, int y, int z, float density, uint8_t new_solid_bl
     if (sub_y < Config::NUM_SUBCHUNKS - 1) sub_mask |= (1 << (sub_y + 1));
     dirty_subchunks_mask.fetch_or(sub_mask);
     is_dirty = true;
+    urgent_upload.store(true, std::memory_order_relaxed);
     needs_save = true;
     water_only_rebuild = false;
     return became_air;
@@ -2753,6 +3117,7 @@ void Chunk::save_to_disk() {
     int cap_cz = cz;
     std::shared_ptr<Chunk> holder = shared_from_this();
     
+    DatabaseIO::get().mark_chunk_saved(cap_cx, cap_cz);
     global_thread_pool.enqueue([holder, cap_cx, cap_cz]() {
         int total_blocks = (Config::CHUNK_SIZE + 1) * Config::GRID_Y * (Config::CHUNK_SIZE + 1);
         std::vector<char> buffer(total_blocks * sizeof(Config::VoxelData));
@@ -2810,6 +3175,7 @@ void Chunk::set_water_node(int x, int y, int z, uint8_t level) {
         water_only_rebuild = true;
     }
     is_dirty = true;
+    urgent_upload.store(true, std::memory_order_relaxed);
     needs_save = true;
 }
 

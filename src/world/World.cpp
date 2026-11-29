@@ -6,6 +6,14 @@
 sqlite3* db = nullptr;
 ThreadPool global_thread_pool(Config::MAX_WORKER_THREADS);
 #include <rlgl.h>
+#if defined(_WIN32)
+    #if !defined(APIENTRY)
+        #define APIENTRY __stdcall
+    #endif
+    #if !defined(WINGDIAPI)
+        #define WINGDIAPI __declspec(dllimport)
+    #endif
+#endif
 #include <GL/gl.h>
 #include <cmath>
 #include <raymath.h>
@@ -30,44 +38,24 @@ void World::stop_simulation() {
 }
 
 void World::update(Vector3 player_pos) {
-    Chunk::flush_gl_delete_queue();
+    Chunk::flush_gl_delete_queue(16);
     
-    int pcx = std::floor(player_pos.x / CHUNK_SIZE);
-    int pcz = std::floor(player_pos.z / CHUNK_SIZE);
+    int pcx = static_cast<int>(std::floor(player_pos.x / CHUNK_SIZE));
+    int pcz = static_cast<int>(std::floor(player_pos.z / CHUNK_SIZE));
     
     int load_radius = Config::RENDER_DISTANCE;
-    
-    std::lock_guard<std::mutex> map_lock(chunks_mutex);
-    
-    int pending_uploads = 0;
-    for (const auto& pair : chunks) {
-        if (pair.second->needs_upload) pending_uploads++;
-    }
-    
-    upload_budget = 4 + pending_uploads / 4;
-    if (upload_budget > 16) upload_budget = 16;
-    for (auto it = chunks.begin(); it != chunks.end();) {
-        int cx = it->first.first;
-        int cz = it->first.second;
-        if (std::abs(cx - pcx) > load_radius + 1 || std::abs(cz - pcz) > load_radius + 1) {
-            if (it->second->needs_save) {
-                it->second->save_to_disk();
-            }
-            it = chunks.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    
-    
+    double now = GetTime();
     
     static std::vector<std::pair<int, int>> chunk_coords;
     static int cached_load_radius = -1;
     if (cached_load_radius != load_radius) {
         chunk_coords.clear();
-        for (int x = -load_radius; x <= load_radius; x++) {
-            for (int z = -load_radius; z <= load_radius; z++) {
-                chunk_coords.push_back({x, z});
+        int gen_r2 = (load_radius + 1) * (load_radius + 1);
+        for (int x = -load_radius - 1; x <= load_radius + 1; ++x) {
+            for (int z = -load_radius - 1; z <= load_radius + 1; ++z) {
+                if (x * x + z * z <= gen_r2) {
+                    chunk_coords.push_back({x, z});
+                }
             }
         }
         std::sort(chunk_coords.begin(), chunk_coords.end(), [](const std::pair<int, int>& a, const std::pair<int, int>& b) {
@@ -75,18 +63,140 @@ void World::update(Vector3 player_pos) {
         });
         cached_load_radius = load_radius;
     }
-    
-    for (const auto& coord : chunk_coords) {
-        int cx = pcx + coord.first;
-        int cz = pcz + coord.second;
-        
-        auto key = std::make_pair(cx, cz);
-        if (chunks.find(key) == chunks.end()) {
-            chunks[key] = std::make_shared<Chunk>(cx, cz);
-            chunks[key]->current_lod = 1;
-            chunks[key]->start_generation();
-        } else {
-            chunks[key]->update_logic(upload_budget);
+
+    std::vector<std::shared_ptr<Chunk>> dirty_list;
+    std::vector<std::shared_ptr<Chunk>> upload_candidates;
+    std::vector<std::shared_ptr<Chunk>> fluid_scan_list;
+
+    const int sim_r = Config::get_simulation_distance();
+    const int sim_r2 = sim_r * sim_r;
+    const int sim_release_r2 = (sim_r + 1) * (sim_r + 1);
+    fluid_sim.set_player_chunk(pcx, pcz, sim_r);
+
+    {
+        std::lock_guard<std::mutex> map_lock(chunks_mutex);
+
+        bool need_discovery = (pcx != last_pcx_) || (pcz != last_pcz_) ||
+                              (load_radius != last_load_radius_) ||
+                              ((now - last_discovery_time_) >= 0.05);
+        if (need_discovery) {
+            last_pcx_ = pcx;
+            last_pcz_ = pcz;
+            last_load_radius_ = load_radius;
+            last_discovery_time_ = now;
+
+            int unload_r2 = (load_radius + 2) * (load_radius + 2);
+            int unloaded_this_pass = 0;
+            bool more_to_unload = false;
+            for (auto it = chunks.begin(); it != chunks.end();) {
+                int dx = it->first.first - pcx;
+                int dz = it->first.second - pcz;
+                if (dx * dx + dz * dz > unload_r2) {
+                    if (unloaded_this_pass >= 32) {
+                        more_to_unload = true;
+                        ++it;
+                        continue;
+                    }
+                    it->second->cancelled.store(true, std::memory_order_relaxed);
+                    if (it->second->needs_save) {
+                        it->second->save_to_disk();
+                    }
+                    it = chunks.erase(it);
+                    unloaded_this_pass++;
+                } else {
+                    ++it;
+                }
+            }
+
+            int created_this_pass = 0;
+            bool more_to_create = false;
+            for (const auto& coord : chunk_coords) {
+                int cx = pcx + coord.first;
+                int cz = pcz + coord.second;
+                auto key = std::make_pair(cx, cz);
+                if (chunks.find(key) == chunks.end()) {
+                    if (created_this_pass >= 6) {
+                        more_to_create = true;
+                        break;
+                    }
+                    auto ch = std::make_shared<Chunk>(cx, cz);
+                    ch->current_lod = 1;
+                    chunks[key] = ch;
+                    ch->start_generation();
+                    created_this_pass++;
+                }
+            }
+            if (more_to_unload) {
+                last_discovery_time_ = -10.0;
+            } else if (more_to_create) {
+                last_discovery_time_ = now - 0.035;
+            }
+        }
+
+        auto chunk_settled = [this](int nx, int nz) -> bool {
+            auto it = chunks.find(std::make_pair(nx, nz));
+            return it != chunks.end() && it->second && it->second->is_ready.load(std::memory_order_relaxed);
+        };
+
+        for (auto& pair : chunks) {
+            const auto& ch = pair.second;
+            if (!ch) continue;
+            if (ch->is_dirty.load(std::memory_order_relaxed)) {
+                dirty_list.push_back(ch);
+            }
+            if (ch->needs_upload.load(std::memory_order_relaxed)) {
+                upload_candidates.push_back(ch);
+            }
+
+            // Agua siempre simulada cerca del jugador: registrar el agua de los chunks que entran al radio
+            int fdx = ch->cx - pcx;
+            int fdz = ch->cz - pcz;
+            int fd2 = fdx * fdx + fdz * fdz;
+            bool scanned = ch->fluid_scanned.load(std::memory_order_relaxed);
+            if (!scanned) {
+                if (fd2 <= sim_r2 && fluid_scan_list.size() < 8 &&
+                    ch->is_ready.load(std::memory_order_relaxed) &&
+                    chunk_settled(ch->cx + 1, ch->cz) && chunk_settled(ch->cx - 1, ch->cz) &&
+                    chunk_settled(ch->cx, ch->cz + 1) && chunk_settled(ch->cx, ch->cz - 1)) {
+                    fluid_scan_list.push_back(ch);
+                }
+            } else if (fd2 > sim_release_r2) {
+                ch->fluid_scanned.store(false, std::memory_order_relaxed);
+            }
+        }
+    }
+
+    for (auto& ch : fluid_scan_list) {
+        if (fluid_sim.activate_chunk_water(ch.get())) {
+            ch->fluid_scanned.store(true, std::memory_order_relaxed);
+        }
+    }
+
+    for (auto& ch : dirty_list) {
+        if (ch->is_dirty.exchange(false)) {
+            ch->rebuild_mesh(ch->water_only_rebuild.exchange(false));
+        }
+    }
+
+    if (!upload_candidates.empty()) {
+        std::sort(upload_candidates.begin(), upload_candidates.end(),
+            [pcx, pcz](const std::shared_ptr<Chunk>& a, const std::shared_ptr<Chunk>& b) {
+                bool ua = a->urgent_upload.load(std::memory_order_relaxed);
+                bool ub = b->urgent_upload.load(std::memory_order_relaxed);
+                if (ua != ub) return ua > ub;
+                int da = (a->cx - pcx) * (a->cx - pcx) + (a->cz - pcz) * (a->cz - pcz);
+                int db_dist = (b->cx - pcx) * (b->cx - pcx) + (b->cz - pcz) * (b->cz - pcz);
+                return da < db_dist;
+            });
+
+        int chunk_budget = 4;
+        double upload_start = GetTime();
+        for (auto& ch : upload_candidates) {
+            bool is_urgent = ch->urgent_upload.load(std::memory_order_relaxed);
+            if (!is_urgent && (chunk_budget <= 0 || (GetTime() - upload_start) >= 0.00075)) {
+                break;
+            }
+            ch->upload_meshes(chunk_budget);
         }
     }
 }
@@ -112,7 +222,7 @@ static Frustum extract_camera_frustum(Camera3D camera) {
     Matrix view = MatrixLookAt(camera.position, camera.target, camera.up);
     float aspect = (float)GetScreenWidth() / (float)GetScreenHeight();
     if (aspect <= 0.0f) aspect = 16.0f / 9.0f;
-    Matrix proj = MatrixPerspective(camera.fovy * DEG2RAD, aspect, 0.05f, Config::FOG_END + 16.0f);
+    Matrix proj = MatrixPerspective(camera.fovy * DEG2RAD, aspect, 0.05f, Config::get_fog_end() + 24.0f);
     Matrix m = MatrixMultiply(view, proj);
 
     Frustum f;
@@ -133,123 +243,205 @@ static Frustum extract_camera_frustum(Camera3D camera) {
     return f;
 }
 
-static bool is_chunk_in_frustum(const Frustum& f, int cx, int cz) {
-    Vector3 min_pt = { (float)(cx * Config::CHUNK_SIZE), 0.0f, (float)(cz * Config::CHUNK_SIZE) };
-    Vector3 max_pt = { (float)((cx + 1) * Config::CHUNK_SIZE), (float)Config::GRID_Y, (float)((cz + 1) * Config::CHUNK_SIZE) };
+static bool is_aabb_in_frustum(const Frustum& f, float min_x, float min_y, float min_z, float max_x, float max_y, float max_z) {
     for (int i = 0; i < 6; ++i) {
-        Vector3 p;
-        p.x = (f.planes[i].a >= 0.0f) ? max_pt.x : min_pt.x;
-        p.y = (f.planes[i].b >= 0.0f) ? max_pt.y : min_pt.y;
-        p.z = (f.planes[i].c >= 0.0f) ? max_pt.z : min_pt.z;
-        if (f.planes[i].a * p.x + f.planes[i].b * p.y + f.planes[i].c * p.z + f.planes[i].d < 0.0f) {
+        float px = (f.planes[i].a >= 0.0f) ? max_x : min_x;
+        float py = (f.planes[i].b >= 0.0f) ? max_y : min_y;
+        float pz = (f.planes[i].c >= 0.0f) ? max_z : min_z;
+        if (f.planes[i].a * px + f.planes[i].b * py + f.planes[i].c * pz + f.planes[i].d < 0.0f) {
             return false;
         }
     }
     return true;
 }
 
-static bool is_subchunk_in_frustum(const Frustum& f, int cx, int sy, int cz) {
-    Vector3 min_pt = { (float)(cx * Config::CHUNK_SIZE), (float)(sy * Config::SUBCHUNK_SIZE), (float)(cz * Config::CHUNK_SIZE) };
-    Vector3 max_pt = { (float)((cx + 1) * Config::CHUNK_SIZE), (float)((sy + 1) * Config::SUBCHUNK_SIZE), (float)((cz + 1) * Config::CHUNK_SIZE) };
-    for (int i = 0; i < 6; ++i) {
-        Vector3 p;
-        p.x = (f.planes[i].a >= 0.0f) ? max_pt.x : min_pt.x;
-        p.y = (f.planes[i].b >= 0.0f) ? max_pt.y : min_pt.y;
-        p.z = (f.planes[i].c >= 0.0f) ? max_pt.z : min_pt.z;
-        if (f.planes[i].a * p.x + f.planes[i].b * p.y + f.planes[i].c * p.z + f.planes[i].d < 0.0f) {
-            return false;
+static void bind_pass_material(const Material& mat, const Matrix& mvp, Color diffuse_col) {
+    rlEnableShader(mat.shader.id);
+    if (mat.shader.locs[SHADER_LOC_MATRIX_MVP] != -1) {
+        rlSetUniformMatrix(mat.shader.locs[SHADER_LOC_MATRIX_MVP], mvp);
+    }
+    if (mat.shader.locs[SHADER_LOC_COLOR_DIFFUSE] != -1) {
+        float col[4] = {
+            diffuse_col.r / 255.0f,
+            diffuse_col.g / 255.0f,
+            diffuse_col.b / 255.0f,
+            diffuse_col.a / 255.0f
+        };
+        rlSetUniform(mat.shader.locs[SHADER_LOC_COLOR_DIFFUSE], col, SHADER_UNIFORM_VEC4, 1);
+    }
+    if (mat.maps[MATERIAL_MAP_DIFFUSE].texture.id > 0) {
+        rlActiveTextureSlot(0);
+        rlEnableTexture(mat.maps[MATERIAL_MAP_DIFFUSE].texture.id);
+        if (mat.shader.locs[SHADER_LOC_MAP_DIFFUSE] != -1) {
+            int slot = 0;
+            rlSetUniform(mat.shader.locs[SHADER_LOC_MAP_DIFFUSE], &slot, SHADER_UNIFORM_INT, 1);
         }
     }
-    return true;
+}
+
+static inline void emit_gpu_buf(const GpuChunkBuf& b, int& draw_calls) {
+    rlEnableVertexArray(b.vao);
+    if (b.index_count > 0) {
+        rlDrawVertexArrayElements(0, b.index_count, nullptr);
+    } else {
+        rlDrawVertexArray(0, b.vertex_count);
+    }
+    ++draw_calls;
 }
 
 void World::draw(Camera3D camera, bool cam_underwater) {
-    Frustum frustum = extract_camera_frustum(camera);
+    rlDrawRenderBatchActive();
 
-    std::vector<std::shared_ptr<Chunk>> snapshot;
+    Frustum frustum = extract_camera_frustum(camera);
+    Matrix matMVP = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
+    float max_draw_dist = Config::get_fog_end() + 24.0f;
+    float max_draw_dist_sq = max_draw_dist * max_draw_dist;
+
+    struct VisChunk {
+        Chunk* c;
+        float dist_sq;
+        float dx_abs;
+        float dz_abs;
+        float x0, x1, z0, z1;
+    };
+
+    std::vector<std::shared_ptr<Chunk>> snapshot_refs;
+    std::vector<VisChunk> visible;
     {
         std::lock_guard<std::mutex> lock(chunks_mutex);
-        snapshot.reserve(chunks.size());
+        snapshot_refs.reserve(chunks.size());
+        visible.reserve(chunks.size());
         for (auto& [key, chunk] : chunks) {
-            snapshot.push_back(chunk);
+            if (!chunk || !chunk->is_ready.load(std::memory_order_relaxed)) continue;
+            if (!chunk->gpu_solid.vao && !chunk->gpu_plants.vao && !chunk->gpu_trans.vao && !chunk->gpu_water.vao) continue;
+
+            float x0 = static_cast<float>(chunk->cx * Config::CHUNK_SIZE);
+            float z0 = static_cast<float>(chunk->cz * Config::CHUNK_SIZE);
+            float x1 = x0 + static_cast<float>(Config::CHUNK_SIZE);
+            float z1 = z0 + static_cast<float>(Config::CHUNK_SIZE);
+            float dx = (x0 + 0.5f * Config::CHUNK_SIZE) - camera.position.x;
+            float dz = (z0 + 0.5f * Config::CHUNK_SIZE) - camera.position.z;
+            float dist_sq = dx * dx + dz * dz;
+            if (dist_sq > max_draw_dist_sq) continue;
+
+            float min_y = chunk->all_min_y.load(std::memory_order_relaxed);
+            float max_y = chunk->all_max_y.load(std::memory_order_relaxed);
+            if (max_y <= min_y) continue;
+            if (!is_aabb_in_frustum(frustum, x0, min_y, z0, x1, max_y, z1)) continue;
+
+            snapshot_refs.push_back(chunk);
+            visible.push_back({ chunk.get(), dist_sq, std::abs(dx), std::abs(dz), x0, x1, z0, z1 });
         }
     }
 
-    // Pass 1: Opaque geometry (Solid and Plants)
-    for (auto& c : snapshot) {
-        if (c && c->is_ready && is_chunk_in_frustum(frustum, c->cx, c->cz)) {
-            uint8_t mask = c->solid_subchunks_mask.load(std::memory_order_relaxed);
-            if (!mask) continue;
-            for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
-                if ((mask & (1 << s)) && is_subchunk_in_frustum(frustum, c->cx, s, c->cz)) {
-                    c->draw_subchunk_solid(s, mat_solid, mat_plants, camera.position);
-                }
-            }
-        }
-    }
-    
-    // Pass 2: Transparent cutout geometry (Leaves, Glass)
+    // Ordenar de frente hacia atrás para maximizar Early-Z / Hi-Z en la GPU
+    std::sort(visible.begin(), visible.end(), [](const VisChunk& a, const VisChunk& b) {
+        return a.dist_sq < b.dist_sq;
+    });
+
+    int draw_calls = 0;
+
+    // Pass 1: Opaque geometry (Solid Terrain + Construction Blocks en 1 VAO por chunk)
+    rlDisableColorBlend();
     rlEnableDepthMask();
     rlEnableBackfaceCulling();
-    for (auto& c : snapshot) {
-        if (c && c->is_ready && is_chunk_in_frustum(frustum, c->cx, c->cz)) {
-            uint8_t mask = c->trans_subchunks_mask.load(std::memory_order_relaxed);
-            if (!mask) continue; // Si este chunk no tiene hojas en ningún subchunk, saltar inmediatamente
-            for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
-                if ((mask & (1 << s)) && is_subchunk_in_frustum(frustum, c->cx, s, c->cz)) {
-                    c->draw_subchunk_trans(s, mat_plants, camera.position);
-                }
-            }
+    bind_pass_material(mat_solid, matMVP, WHITE);
+    for (const VisChunk& v : visible) {
+        const GpuChunkBuf& b = v.c->gpu_solid;
+        if (b.vao != 0 && is_aabb_in_frustum(frustum, v.x0, b.min_y, v.z0, v.x1, b.max_y, v.z1)) {
+            emit_gpu_buf(b, draw_calls);
         }
     }
+    rlEnableColorBlend();
+
+    // Pass 2: Plants & Cutout Foliage/Glass (mat_plants enlazado una sola vez)
+    bind_pass_material(mat_plants, matMVP, WHITE);
+    float plants_dist = Config::get_plants_draw_distance();
+    float near_trans = std::min(32.0f, Config::get_fog_end());
+    float near_trans_sq = near_trans * near_trans;
+
+    rlDisableBackfaceCulling();
+    for (const VisChunk& v : visible) {
+        const GpuChunkBuf& bp = v.c->gpu_plants;
+        if (bp.vao != 0 && v.dx_abs <= plants_dist && v.dz_abs <= plants_dist &&
+            is_aabb_in_frustum(frustum, v.x0, bp.min_y, v.z0, v.x1, bp.max_y, v.z1)) {
+            emit_gpu_buf(bp, draw_calls);
+        }
+    }
+
+    size_t first_far_idx = visible.size();
+    for (size_t i = 0; i < visible.size(); ++i) {
+        const VisChunk& v = visible[i];
+        if (v.dist_sq >= near_trans_sq) {
+            first_far_idx = i;
+            break;
+        }
+        const GpuChunkBuf& bt = v.c->gpu_trans;
+        if (bt.vao != 0 && is_aabb_in_frustum(frustum, v.x0, bt.min_y, v.z0, v.x1, bt.max_y, v.z1)) {
+            emit_gpu_buf(bt, draw_calls);
+        }
+    }
+
     rlEnableBackfaceCulling();
-
-    // Pass 3: Blended transparent geometry (Water)
-    // Pre-pase de profundidad (Z-buffer) + Pase de color para evitar caras invertidas en cascadas 3D
-    if (cam_underwater) {
-        rlDisableBackfaceCulling();
-    } else {
-        rlEnableBackfaceCulling();
-    }
-
-    // Pase 3A: Escribir únicamente la superficie de agua más cercana en el Z-Buffer
-    rlEnableDepthMask();
-    glDepthFunc(GL_LESS);
-    glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-
-    for (auto& c : snapshot) {
-        if (c && c->is_ready && is_chunk_in_frustum(frustum, c->cx, c->cz)) {
-            uint8_t mask = c->water_subchunks_mask.load(std::memory_order_relaxed);
-            if (!mask) continue;
-            for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
-                if ((mask & (1 << s)) && is_subchunk_in_frustum(frustum, c->cx, s, c->cz)) {
-                    c->draw_subchunk_water(s, mat_water, camera.position);
-                }
-            }
+    for (size_t i = first_far_idx; i < visible.size(); ++i) {
+        const VisChunk& v = visible[i];
+        const GpuChunkBuf& bt = v.c->gpu_trans;
+        if (bt.vao != 0 && is_aabb_in_frustum(frustum, v.x0, bt.min_y, v.z0, v.x1, bt.max_y, v.z1)) {
+            emit_gpu_buf(bt, draw_calls);
         }
     }
 
-    // Pase 3B: Renderizar el agua con mezcla alfa sólo en la capa frontal ganadora (GL_LEQUAL)
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    rlDisableDepthMask();
-    glDepthFunc(GL_LEQUAL);
-
-    for (auto& c : snapshot) {
-        if (c && c->is_ready && is_chunk_in_frustum(frustum, c->cx, c->cz)) {
-            uint8_t mask = c->water_subchunks_mask.load(std::memory_order_relaxed);
-            if (!mask) continue;
-            for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
-                if ((mask & (1 << s)) && is_subchunk_in_frustum(frustum, c->cx, s, c->cz)) {
-                    c->draw_subchunk_water(s, mat_water, camera.position);
-                }
-            }
+    // Pass 3: Blended transparent geometry (Water Depth Pre-pass + Color Pass)
+    std::vector<Chunk*> water_chunks;
+    water_chunks.reserve(visible.size() / 2 + 8);
+    for (const VisChunk& v : visible) {
+        const GpuChunkBuf& bw = v.c->gpu_water;
+        if (bw.vao != 0 && is_aabb_in_frustum(frustum, v.x0, bw.min_y, v.z0, v.x1, bw.max_y, v.z1)) {
+            water_chunks.push_back(v.c);
         }
     }
 
+    if (!water_chunks.empty()) {
+        if (cam_underwater) {
+            rlDisableBackfaceCulling();
+        } else {
+            rlEnableBackfaceCulling();
+        }
+
+        // Pase 3A: Z-Prepass ligero (water_depth.vs sin varyings + water_depth.fs vacío)
+        rlEnableDepthMask();
+        glDepthFunc(GL_LESS);
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        Material& water_depth_mat = (mat_water_depth.shader.id != 0) ? mat_water_depth : mat_water;
+        bind_pass_material(water_depth_mat, matMVP, WHITE);
+        for (Chunk* c : water_chunks) {
+            emit_gpu_buf(c->gpu_water, draw_calls);
+        }
+
+        // Pase 3B: Color de agua únicamente en la capa frontal ganadora (GL_LEQUAL)
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        rlDisableDepthMask();
+        glDepthFunc(GL_LEQUAL);
+        bind_pass_material(mat_water, matMVP, mat_water.maps[MATERIAL_MAP_DIFFUSE].color);
+        for (Chunk* c : water_chunks) {
+            emit_gpu_buf(c->gpu_water, draw_calls);
+        }
+    }
+
+    // Restaurar estado OpenGL limpio (desenlazar VAO antes que VBO/EBO)
+    rlDisableVertexArray();
+    rlDisableVertexBuffer();
+    rlDisableVertexBufferElement();
+    rlActiveTextureSlot(0);
+    rlDisableTexture();
+    rlDisableShader();
     glDepthFunc(GL_LEQUAL);
     rlEnableDepthMask();
     rlEnableBackfaceCulling();
     rlSetCullFace(RL_CULL_FACE_BACK);
+
+    last_visible_chunks = static_cast<int>(visible.size());
+    last_draw_calls = draw_calls;
 }
 
 void World::save_all() {

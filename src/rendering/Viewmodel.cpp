@@ -3,6 +3,14 @@
 #include "core/Config.hpp"
 #include "gameplay/ItemModel3D.hpp"
 #include "rlgl.h"
+#if defined(_WIN32)
+    #if !defined(APIENTRY)
+        #define APIENTRY __stdcall
+    #endif
+    #if !defined(WINGDIAPI)
+        #define WINGDIAPI __declspec(dllimport)
+    #endif
+#endif
 #include <GL/gl.h>
 #include <raylib.h>
 #include <raymath.h>
