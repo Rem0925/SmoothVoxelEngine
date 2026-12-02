@@ -1,4 +1,5 @@
 #include "data/BlockRegistry.hpp"
+#include "data/MobRegistry.hpp"
 #include "core/json.hpp"
 #include <iostream>
 #include <fstream>
@@ -553,6 +554,7 @@ bool load_all(const std::string& data_dir) {
     bool b2 = load_items(data_dir + "/items");
     bool b3 = load_tools(data_dir + "/tools");
     bool b4 = load_recipes(data_dir + "/recipes");
+    MobRegistry::load_all(data_dir + "/mobs");
     return b1 && b2 && b3 && b4;
 }
 

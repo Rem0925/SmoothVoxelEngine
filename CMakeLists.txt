@@ -56,6 +56,7 @@ set(SOURCES
     src/data/ResourcePackManager.cpp
     src/data/DatabaseIO.cpp
     src/data/ChunkCodec.cpp
+    src/data/MobRegistry.cpp
     src/gameplay/ItemDrop.cpp
     src/gameplay/ItemModel3D.cpp
     src/gameplay/CommandHandler.cpp

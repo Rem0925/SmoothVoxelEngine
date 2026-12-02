@@ -1,0 +1,95 @@
+{
+  "id": "boar",
+  "name": "Jabali",
+  "aliases": ["jabali", "pig"],
+  "hostile": false,
+  "behavior": "walker",
+  "health": 10,
+  "half_width": 0.40,
+  "height": 0.92,
+  "movement": {
+    "idle_speed": 1.35,
+    "active_speed": 4.40,
+    "can_graze_pause": true
+  },
+  "combat": {
+    "hit_particle_color": [225, 110, 95, 255]
+  },
+  "spawn": {
+    "enabled": true,
+    "weight": 0.28,
+    "pack_sizes": [
+      { "count": 1, "weight": 0.45 },
+      { "count": 2, "weight": 0.55 }
+    ]
+  },
+  "audio": {
+    "hurt": "animal_hurt",
+    "death": "animal_death",
+    "base_pitch": 0.72
+  },
+  "drops": [
+    { "type": "item", "item": "raw_meat", "min": 1, "max": 2, "chance": 1.0 },
+    { "type": "item", "item": "leather", "min": 1, "max": 1, "chance": 0.45 }
+  ],
+  "model": {
+    "texture": "",
+    "palette": {
+      "hide": [116, 72, 48, 255],
+      "mane": [62, 38, 26, 255],
+      "snout": [166, 108, 92, 255],
+      "tusk": [242, 232, 200, 255],
+      "hoof": [38, 28, 24, 255]
+    },
+    "groups": [
+      {
+        "name": "legs_pos",
+        "anim": "quad_leg",
+        "phase_sign": 1.0,
+        "amp": 24.0,
+        "parts": [
+          { "type": "quad_leg", "hip": [-0.15, 0.48, 0.24], "length": 0.48, "r_top": 0.085, "r_bot": 0.060, "hoof_h": 0.06, "color": "hide", "hoof_color": "hoof" },
+          { "type": "quad_leg", "hip": [0.15, 0.48, -0.24], "length": 0.48, "r_top": 0.085, "r_bot": 0.060, "hoof_h": 0.06, "color": "hide", "hoof_color": "hoof" }
+        ]
+      },
+      {
+        "name": "legs_neg",
+        "anim": "quad_leg",
+        "phase_sign": -1.0,
+        "amp": 24.0,
+        "parts": [
+          { "type": "quad_leg", "hip": [0.15, 0.48, 0.24], "length": 0.48, "r_top": 0.085, "r_bot": 0.060, "hoof_h": 0.06, "color": "hide", "hoof_color": "hoof" },
+          { "type": "quad_leg", "hip": [-0.15, 0.48, -0.24], "length": 0.48, "r_top": 0.085, "r_bot": 0.060, "hoof_h": 0.06, "color": "hide", "hoof_color": "hoof" }
+        ]
+      },
+      {
+        "name": "body",
+        "anim": "none",
+        "parts": [
+          { "type": "ellipsoid", "center": [0.0, 0.56, 0.0], "radii": [0.28, 0.24, 0.42], "rings": 4, "segs": 8, "color": "hide" },
+          { "type": "cone", "base": [0.0, 0.74, 0.18], "tip": [0.0, 0.89, 0.10], "radius": 0.065, "segs": 5, "color": "mane" },
+          { "type": "cone", "base": [0.0, 0.76, 0.00], "tip": [0.0, 0.90, -0.07], "radius": 0.062, "segs": 5, "color": "mane" },
+          { "type": "cone", "base": [0.0, 0.74, -0.17], "tip": [0.0, 0.86, -0.24], "radius": 0.055, "segs": 5, "color": "mane" },
+          { "type": "cone", "base": [0.0, 0.60, -0.40], "tip": [0.03, 0.70, -0.50], "radius": 0.035, "segs": 5, "color": "mane" }
+        ]
+      },
+      {
+        "name": "head_snout_tusks",
+        "anim": "graze_head",
+        "pause_amp": 0.06,
+        "pause_bias": -0.10,
+        "walk_amp": 0.0,
+        "parts": [
+          { "type": "ellipsoid", "center": [0.0, 0.62, 0.40], "radii": [0.19, 0.17, 0.18], "rings": 3, "segs": 7, "color": "hide" },
+          { "type": "taper", "base": [0.0, 0.58, 0.48], "top": [0.0, 0.54, 0.68], "r_bot": [0.13, 0.11], "r_top": [0.09, 0.075], "segs": 7, "color": "snout" },
+          { "type": "cone", "base": [-0.09, 0.52, 0.61], "tip": [-0.17, 0.66, 0.67], "radius": 0.028, "segs": 5, "color": "tusk" },
+          { "type": "cone", "base": [0.09, 0.52, 0.61], "tip": [0.17, 0.66, 0.67], "radius": 0.028, "segs": 5, "color": "tusk" },
+          { "type": "cone", "base": [-0.14, 0.74, 0.34], "tip": [-0.24, 0.84, 0.30], "radius": 0.055, "segs": 5, "color": "mane" },
+          { "type": "cone", "base": [0.14, 0.74, 0.34], "tip": [0.24, 0.84, 0.30], "radius": 0.055, "segs": 5, "color": "mane" },
+          { "type": "ellipsoid", "center": [-0.14, 0.66, 0.49], "radii": [0.028, 0.026, 0.024], "rings": 2, "segs": 5, "color": "hoof", "emissive": true },
+          { "type": "ellipsoid", "center": [0.14, 0.66, 0.49], "radii": [0.028, 0.026, 0.024], "rings": 2, "segs": 5, "color": "hoof", "emissive": true }
+        ]
+      }
+    ]
+  }
+}

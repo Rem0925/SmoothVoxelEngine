@@ -1,7 +1,9 @@
 #include "gameplay/CommandHandler.hpp"
 #include "gameplay/MobSystem.hpp"
+#include "data/MobRegistry.hpp"
 #include "ui/MenuOptions.hpp"
 #include <cstdio>
+#include <sstream>
 
 namespace CommandHandler {
     void process(Chat& chat, float& day_time, Camera3D& camera, bool& spectator_mode, float& player_vel_y, UI& ui, bool& show_chunks, MobSystem* mobs) {
@@ -97,29 +99,40 @@ namespace CommandHandler {
             if (!mobs) {
                 chat.add_message("Sistema de mobs no disponible.");
             } else {
+                std::istringstream iss(arg);
+                std::string mob_name;
+                int sz = 0;
+                iss >> mob_name;
+                if (!(iss >> sz)) sz = 0;
+
                 Vector3 fwd = { camera.target.x - camera.position.x, 0.0f, camera.target.z - camera.position.z };
                 float fl = std::sqrt(fwd.x * fwd.x + fwd.z * fwd.z);
                 if (fl > 1e-4f) { fwd.x /= fl; fwd.z /= fl; } else { fwd = { 0.0f, 0.0f, 1.0f }; }
                 Vector3 spawn_pos = { camera.position.x + fwd.x * 3.5f, camera.position.y - 0.5f, camera.position.z + fwd.z * 3.5f };
-                if (arg == "zombie") {
-                    mobs->spawn_mob(MobType::ZOMBIE, spawn_pos);
-                    chat.add_message("Zombie invocado.");
-                } else if (arg == "slime" || arg == "slime 1" || arg == "slime 2" || arg == "slime 3") {
-                    int sz = (arg == "slime 1") ? 1 : (arg == "slime 2") ? 2 : 3;
-                    mobs->spawn_mob(MobType::SLIME, spawn_pos, sz);
-                    chat.add_message("Slime (tamano " + std::to_string(sz) + ") invocado.");
-                } else if (arg == "deer" || arg == "ciervo") {
-                    mobs->spawn_mob(MobType::DEER, spawn_pos);
-                    chat.add_message("Ciervo invocado.");
-                } else if (arg == "sheep" || arg == "oveja") {
-                    mobs->spawn_mob(MobType::SHEEP, spawn_pos);
-                    chat.add_message("Oveja invocada.");
-                } else if (arg == "boar" || arg == "jabali" || arg == "pig") {
-                    mobs->spawn_mob(MobType::BOAR, spawn_pos);
-                    chat.add_message("Jabali invocado.");
+
+                if (!mob_name.empty() && mobs->spawn_mob(mob_name, spawn_pos, sz)) {
+                    int didx = MobRegistry::find(mob_name);
+                    std::string disp = (didx >= 0) ? MobRegistry::get(didx).name : mob_name;
+                    if (sz > 0) disp += " (tamano " + std::to_string(sz) + ")";
+                    chat.add_message(disp + " invocado.");
                 } else {
-                    chat.add_message("Uso: /summon <zombie|slime [1-3]|deer|sheep|boar>");
+                    std::string list;
+                    for (const auto& d : MobRegistry::all()) {
+                        if (!list.empty()) list += "|";
+                        list += d.id;
+                    }
+                    chat.add_message("Uso: /summon <" + (list.empty() ? std::string("mob") : list) + "> [tam]");
                 }
+            }
+        }
+        else if (cmd == "/reloadmobs") {
+            bool ok = MobRegistry::load_all("assets/data/mobs");
+            MobRegistry::load_textures();
+            if (mobs) mobs->on_definitions_reloaded();
+            if (ok) {
+                chat.add_message("Mobs recargados desde assets/data/mobs (" + std::to_string(MobRegistry::all().size()) + " definiciones).");
+            } else {
+                chat.add_message("Error al recargar assets/data/mobs.");
             }
         }
         else if (cmd == "/killmobs") {
@@ -129,7 +142,7 @@ namespace CommandHandler {
             }
         }
         else if (cmd == "/help") {
-            chat.add_message("Comandos: /time set <day|night>, /tp <x> <y> <z>, /give <id>, /give item <id> [cant], /give tool <tipo> <tier>, /summon <zombie|slime|deer|sheep|boar>, /killmobs, /spectator, /chunks, /rd <2-24>");
+            chat.add_message("Comandos: /time set <day|night>, /tp <x> <y> <z>, /give <id>, /give item <id> [cant], /give tool <tipo> <tier>, /summon <mob> [tam], /reloadmobs, /killmobs, /spectator, /chunks, /rd <2-24>");
         }
         else {
             chat.add_message("Comando desconocido: " + cmd);

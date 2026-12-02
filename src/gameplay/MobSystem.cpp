@@ -2,6 +2,7 @@
 
 #include "core/AudioManager.hpp"
 #include "core/Config.hpp"
+#include "data/MobRegistry.hpp"
 #include "gameplay/ItemDrop.hpp"
 #include "world/VoxelLighting.hpp"
 #include "world/World.hpp"
@@ -32,51 +33,17 @@ inline float lerp_angle_deg(float a, float b, float t) {
     return a + angle_wrap_deg(b - a) * t;
 }
 
-void play_mob_hurt_sound(const MobEntity& m) {
-    switch (m.type) {
-        case MobType::ZOMBIE:
-            AudioManager::get().play(SoundType::MOB_ZOMBIE_HURT, 0.85f, 0.10f, 1.0f);
-            break;
-        case MobType::SLIME: {
-            float pitch = 0.85f + static_cast<float>(3 - m.slime_size) * 0.22f;
-            AudioManager::get().play(SoundType::MOB_SLIME_HURT, 0.82f, 0.10f, pitch);
-            break;
-        }
-        case MobType::DEER:
-            AudioManager::get().play(SoundType::MOB_ANIMAL_HURT, 0.80f, 0.08f, 1.18f);
-            break;
-        case MobType::SHEEP:
-            AudioManager::get().play(SoundType::MOB_ANIMAL_HURT, 0.80f, 0.08f, 1.0f);
-            break;
-        case MobType::BOAR:
-            AudioManager::get().play(SoundType::MOB_ANIMAL_HURT, 0.82f, 0.08f, 0.72f);
-            break;
-    }
+void play_mob_hurt_sound(const MobEntity& m, const MobDefinition& def) {
+    float pitch = def.base_pitch + static_cast<float>(std::max(0, 3 - m.slime_size)) * def.pitch_per_size_down;
+    AudioManager::get().play(def.hurt_sound, 0.82f, 0.09f, pitch);
 }
 
-void play_mob_death_sound(const MobEntity& m) {
-    switch (m.type) {
-        case MobType::ZOMBIE:
-            AudioManager::get().play(SoundType::MOB_ZOMBIE_DEATH, 0.90f, 0.08f, 1.0f);
-            break;
-        case MobType::SLIME: {
-            float pitch = 0.85f + static_cast<float>(3 - m.slime_size) * 0.22f;
-            AudioManager::get().play(SoundType::MOB_SLIME_DEATH, 0.85f, 0.09f, pitch);
-            break;
-        }
-        case MobType::DEER:
-            AudioManager::get().play(SoundType::MOB_ANIMAL_DEATH, 0.85f, 0.07f, 1.18f);
-            break;
-        case MobType::SHEEP:
-            AudioManager::get().play(SoundType::MOB_ANIMAL_DEATH, 0.85f, 0.07f, 1.0f);
-            break;
-        case MobType::BOAR:
-            AudioManager::get().play(SoundType::MOB_ANIMAL_DEATH, 0.86f, 0.07f, 0.72f);
-            break;
-    }
+void play_mob_death_sound(const MobEntity& m, const MobDefinition& def) {
+    float pitch = def.base_pitch + static_cast<float>(std::max(0, 3 - m.slime_size)) * def.pitch_per_size_down;
+    AudioManager::get().play(def.death_sound, 0.88f, 0.08f, pitch);
 }
 
-void begin_mob_death(MobEntity& m) {
+void begin_mob_death(MobEntity& m, const MobDefinition& def) {
     if (m.is_dying) return;
     m.is_dying = true;
     m.health = 0;
@@ -85,11 +52,34 @@ void begin_mob_death(MobEntity& m) {
     m.hurt_timer = kDeathDuration;
     m.is_aggro = false;
     m.death_fall_dir = ((m.id & 1) == 0) ? 1.0f : -1.0f;
-    play_mob_death_sound(m);
+    play_mob_death_sound(m, def);
+}
+
+void apply_definition_stats(MobEntity& m, const MobDefinition& def, int size_override, bool reset_health) {
+    m.type_id = def.id;
+    if (!def.size_variants.empty()) {
+        int want_size = (size_override > 0) ? size_override : def.size_variants.front().size;
+        const MobSizeVariant* sv = def.find_variant(want_size);
+        if (!sv) sv = &def.size_variants.front();
+        m.slime_size = sv->size;
+        m.max_health = sv->health;
+        m.half_width = sv->half_width;
+        m.height = sv->height;
+    } else {
+        m.slime_size = 1;
+        m.max_health = def.health;
+        m.half_width = def.half_width;
+        m.height = def.height;
+    }
+    if (reset_health) {
+        m.health = m.max_health;
+    } else {
+        m.health = std::clamp(m.health, 1, m.max_health);
+    }
 }
 
 // =========================================================================
-// Primitivas low-poly organicas (flat-shaded por normal geometrica)
+// Primitivas low-poly organicas (flat-shaded por normal geometrica + UVs)
 // =========================================================================
 inline Color shade_face_color(Color base, float light, Vector3 p0, Vector3 p1, Vector3 p2, float hurt_mix, unsigned char alpha_override) {
     Vector3 e1 = Vector3Subtract(p1, p0);
@@ -103,7 +93,6 @@ inline Color shade_face_color(Color base, float light, Vector3 p0, Vector3 p1, V
     } else {
         n = { 0.0f, 1.0f, 0.0f };
     }
-    // Luz estilizada: principal arriba-adelante-derecha + rebote calido suave
     float sun_dot = std::max(0.0f, n.x * 0.42f + n.y * 0.78f + n.z * 0.46f);
     float hemi = 0.56f + 0.24f * n.y + 0.34f * sun_dot;
     float mul = std::clamp(hemi, 0.48f, 1.12f) * light;
@@ -124,87 +113,96 @@ inline Color shade_face_color(Color base, float light, Vector3 p0, Vector3 p1, V
     };
 }
 
-inline void emit_tri(Vector3 p0, Vector3 p1, Vector3 p2, Color col, float light, float hurt_mix, unsigned char alpha) {
+inline void emit_tri_uv(Vector3 p0, Vector2 uv0, Vector3 p1, Vector2 uv1, Vector3 p2, Vector2 uv2,
+                        Color col, float light, float hurt_mix, unsigned char alpha) {
     Color c = shade_face_color(col, light, p0, p1, p2, hurt_mix, alpha);
     rlColor4ub(c.r, c.g, c.b, c.a);
-    rlVertex3f(p0.x, p0.y, p0.z);
-    rlVertex3f(p1.x, p1.y, p1.z);
-    rlVertex3f(p2.x, p2.y, p2.z);
+    rlTexCoord2f(uv0.x, uv0.y); rlVertex3f(p0.x, p0.y, p0.z);
+    rlTexCoord2f(uv1.x, uv1.y); rlVertex3f(p1.x, p1.y, p1.z);
+    rlTexCoord2f(uv2.x, uv2.y); rlVertex3f(p2.x, p2.y, p2.z);
 }
 
-inline void emit_quad_tris(Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3, Color col, float light, float hurt_mix, unsigned char alpha) {
-    emit_tri(p0, p1, p2, col, light, hurt_mix, alpha);
-    emit_tri(p0, p2, p3, col, light, hurt_mix, alpha);
+inline void emit_quad_tris_uv(Vector3 p0, Vector2 uv0, Vector3 p1, Vector2 uv1,
+                              Vector3 p2, Vector2 uv2, Vector3 p3, Vector2 uv3,
+                              Color col, float light, float hurt_mix, unsigned char alpha) {
+    emit_tri_uv(p0, uv0, p1, uv1, p2, uv2, col, light, hurt_mix, alpha);
+    emit_tri_uv(p0, uv0, p2, uv2, p3, uv3, col, light, hurt_mix, alpha);
 }
 
 void draw_faceted_ellipsoid(Vector3 center, float rx, float ry, float rz, int rings, int segs,
                             Color col, float light, float hurt_mix, unsigned char alpha = 255) {
     rlBegin(RL_TRIANGLES);
     for (int r = 0; r < rings; ++r) {
-        float phi0 = -kHalfPi + static_cast<float>(r) * (3.14159265f / static_cast<float>(rings));
-        float phi1 = -kHalfPi + static_cast<float>(r + 1) * (3.14159265f / static_cast<float>(rings));
+        float v0 = static_cast<float>(r) / static_cast<float>(rings);
+        float v1 = static_cast<float>(r + 1) / static_cast<float>(rings);
+        float phi0 = -kHalfPi + v0 * 3.14159265f;
+        float phi1 = -kHalfPi + v1 * 3.14159265f;
         float y0 = center.y + ry * std::sin(phi0);
         float y1 = center.y + ry * std::sin(phi1);
         float c0 = std::cos(phi0);
         float c1 = std::cos(phi1);
 
         for (int s = 0; s < segs; ++s) {
-            float th0 = static_cast<float>(s) * (kTwoPi / static_cast<float>(segs));
-            float th1 = static_cast<float>(s + 1) * (kTwoPi / static_cast<float>(segs));
+            float u0 = static_cast<float>(s) / static_cast<float>(segs);
+            float u1 = static_cast<float>(s + 1) / static_cast<float>(segs);
+            float th0 = u0 * kTwoPi;
+            float th1 = u1 * kTwoPi;
 
-            Vector3 v00 = { center.x + rx * c0 * std::cos(th0), y0, center.z + rz * c0 * std::sin(th0) };
-            Vector3 v01 = { center.x + rx * c0 * std::cos(th1), y0, center.z + rz * c0 * std::sin(th1) };
-            Vector3 v10 = { center.x + rx * c1 * std::cos(th0), y1, center.z + rz * c1 * std::sin(th0) };
-            Vector3 v11 = { center.x + rx * c1 * std::cos(th1), y1, center.z + rz * c1 * std::sin(th1) };
+            Vector3 p00 = { center.x + rx * c0 * std::cos(th0), y0, center.z + rz * c0 * std::sin(th0) };
+            Vector3 p01 = { center.x + rx * c0 * std::cos(th1), y0, center.z + rz * c0 * std::sin(th1) };
+            Vector3 p10 = { center.x + rx * c1 * std::cos(th0), y1, center.z + rz * c1 * std::sin(th0) };
+            Vector3 p11 = { center.x + rx * c1 * std::cos(th1), y1, center.z + rz * c1 * std::sin(th1) };
 
             if (r == 0) {
-                emit_tri(v00, v10, v11, col, light, hurt_mix, alpha);
+                emit_tri_uv(p00, { u0, v0 }, p10, { u0, v1 }, p11, { u1, v1 }, col, light, hurt_mix, alpha);
             } else if (r == rings - 1) {
-                emit_tri(v00, v10, v01, col, light, hurt_mix, alpha);
+                emit_tri_uv(p00, { u0, v0 }, p10, { u0, v1 }, p01, { u1, v0 }, col, light, hurt_mix, alpha);
             } else {
-                emit_quad_tris(v00, v10, v11, v01, col, light, hurt_mix, alpha);
+                emit_quad_tris_uv(p00, { u0, v0 }, p10, { u0, v1 }, p11, { u1, v1 }, p01, { u1, v0 }, col, light, hurt_mix, alpha);
             }
         }
     }
     rlEnd();
 }
 
-// Domo suave redondeado con base plana en center.y
 void draw_faceted_dome(Vector3 base_center, float rx, float ry, float rz, int rings, int segs,
                        Color col, float light, float hurt_mix, unsigned char alpha = 255) {
     rlBegin(RL_TRIANGLES);
     Vector3 base_mid = base_center;
     for (int r = 0; r < rings; ++r) {
-        float phi0 = static_cast<float>(r) * (kHalfPi / static_cast<float>(rings));
-        float phi1 = static_cast<float>(r + 1) * (kHalfPi / static_cast<float>(rings));
+        float v0 = static_cast<float>(r) / static_cast<float>(rings);
+        float v1 = static_cast<float>(r + 1) / static_cast<float>(rings);
+        float phi0 = v0 * kHalfPi;
+        float phi1 = v1 * kHalfPi;
         float y0 = base_center.y + ry * std::sin(phi0);
         float y1 = base_center.y + ry * std::sin(phi1);
         float c0 = std::cos(phi0);
         float c1 = std::cos(phi1);
 
         for (int s = 0; s < segs; ++s) {
-            float th0 = static_cast<float>(s) * (kTwoPi / static_cast<float>(segs));
-            float th1 = static_cast<float>(s + 1) * (kTwoPi / static_cast<float>(segs));
+            float u0 = static_cast<float>(s) / static_cast<float>(segs);
+            float u1 = static_cast<float>(s + 1) / static_cast<float>(segs);
+            float th0 = u0 * kTwoPi;
+            float th1 = u1 * kTwoPi;
 
-            Vector3 v00 = { base_center.x + rx * c0 * std::cos(th0), y0, base_center.z + rz * c0 * std::sin(th0) };
-            Vector3 v01 = { base_center.x + rx * c0 * std::cos(th1), y0, base_center.z + rz * c0 * std::sin(th1) };
-            Vector3 v10 = { base_center.x + rx * c1 * std::cos(th0), y1, base_center.z + rz * c1 * std::sin(th0) };
-            Vector3 v11 = { base_center.x + rx * c1 * std::cos(th1), y1, base_center.z + rz * c1 * std::sin(th1) };
+            Vector3 p00 = { base_center.x + rx * c0 * std::cos(th0), y0, base_center.z + rz * c0 * std::sin(th0) };
+            Vector3 p01 = { base_center.x + rx * c0 * std::cos(th1), y0, base_center.z + rz * c0 * std::sin(th1) };
+            Vector3 p10 = { base_center.x + rx * c1 * std::cos(th0), y1, base_center.z + rz * c1 * std::sin(th0) };
+            Vector3 p11 = { base_center.x + rx * c1 * std::cos(th1), y1, base_center.z + rz * c1 * std::sin(th1) };
 
             if (r == 0) {
-                emit_tri(base_mid, v00, v01, col, light, hurt_mix, alpha);
+                emit_tri_uv(base_mid, { 0.5f, 0.0f }, p00, { u0, 0.0f }, p01, { u1, 0.0f }, col, light, hurt_mix, alpha);
             }
             if (r == rings - 1) {
-                emit_tri(v00, v10, v01, col, light, hurt_mix, alpha);
+                emit_tri_uv(p00, { u0, v0 }, p10, { u0, v1 }, p01, { u1, v0 }, col, light, hurt_mix, alpha);
             } else {
-                emit_quad_tris(v00, v10, v11, v01, col, light, hurt_mix, alpha);
+                emit_quad_tris_uv(p00, { u0, v0 }, p10, { u0, v1 }, p11, { u1, v1 }, p01, { u1, v0 }, col, light, hurt_mix, alpha);
             }
         }
     }
     rlEnd();
 }
 
-// Prisma / cilindro poligonal con seccion eliptica variable (extremidades, cuellos, torsos)
 void draw_faceted_taper(Vector3 base, Vector3 top, float rx_bot, float rz_bot, float rx_top, float rz_top, int segs,
                         Color col, float light, float hurt_mix, unsigned char alpha = 255) {
     Vector3 axis = Vector3Subtract(top, base);
@@ -217,8 +215,10 @@ void draw_faceted_taper(Vector3 base, Vector3 top, float rx_bot, float rz_bot, f
 
     rlBegin(RL_TRIANGLES);
     for (int s = 0; s < segs; ++s) {
-        float th0 = static_cast<float>(s) * (kTwoPi / static_cast<float>(segs));
-        float th1 = static_cast<float>(s + 1) * (kTwoPi / static_cast<float>(segs));
+        float u0 = static_cast<float>(s) / static_cast<float>(segs);
+        float u1 = static_cast<float>(s + 1) / static_cast<float>(segs);
+        float th0 = u0 * kTwoPi;
+        float th1 = u1 * kTwoPi;
         float c0 = std::cos(th0), s0 = std::sin(th0);
         float c1 = std::cos(th1), s1 = std::sin(th1);
 
@@ -227,9 +227,9 @@ void draw_faceted_taper(Vector3 base, Vector3 top, float rx_bot, float rz_bot, f
         Vector3 t0 = Vector3Add(top,  Vector3Add(Vector3Scale(side, rx_top * c0), Vector3Scale(fwd, rz_top * s0)));
         Vector3 t1 = Vector3Add(top,  Vector3Add(Vector3Scale(side, rx_top * c1), Vector3Scale(fwd, rz_top * s1)));
 
-        emit_quad_tris(b0, b1, t1, t0, col, light, hurt_mix, alpha);
-        emit_tri(base, b1, b0, col, light, hurt_mix, alpha);
-        emit_tri(top,  t0, t1, col, light, hurt_mix, alpha);
+        emit_quad_tris_uv(b0, { u0, 0.0f }, b1, { u1, 0.0f }, t1, { u1, 1.0f }, t0, { u0, 1.0f }, col, light, hurt_mix, alpha);
+        emit_tri_uv(base, { 0.5f, 0.0f }, b1, { u1, 0.0f }, b0, { u0, 0.0f }, col, light, hurt_mix, alpha);
+        emit_tri_uv(top,  { 0.5f, 1.0f }, t0, { u0, 1.0f }, t1, { u1, 1.0f }, col, light, hurt_mix, alpha);
     }
     rlEnd();
 }
@@ -246,12 +246,14 @@ void draw_faceted_cone(Vector3 base, Vector3 tip, float radius, int segs,
 
     rlBegin(RL_TRIANGLES);
     for (int s = 0; s < segs; ++s) {
-        float th0 = static_cast<float>(s) * (kTwoPi / static_cast<float>(segs));
-        float th1 = static_cast<float>(s + 1) * (kTwoPi / static_cast<float>(segs));
+        float u0 = static_cast<float>(s) / static_cast<float>(segs);
+        float u1 = static_cast<float>(s + 1) / static_cast<float>(segs);
+        float th0 = u0 * kTwoPi;
+        float th1 = u1 * kTwoPi;
         Vector3 b0 = Vector3Add(base, Vector3Add(Vector3Scale(side, radius * std::cos(th0)), Vector3Scale(fwd, radius * std::sin(th0))));
         Vector3 b1 = Vector3Add(base, Vector3Add(Vector3Scale(side, radius * std::cos(th1)), Vector3Scale(fwd, radius * std::sin(th1))));
-        emit_tri(b0, b1, tip, col, light, hurt_mix, alpha);
-        emit_tri(base, b1, b0, col, light, hurt_mix, alpha);
+        emit_tri_uv(b0, { u0, 0.0f }, b1, { u1, 0.0f }, tip, { 0.5f, 1.0f }, col, light, hurt_mix, alpha);
+        emit_tri_uv(base, { 0.5f, 0.0f }, b1, { u1, 0.0f }, b0, { u0, 0.0f }, col, light, hurt_mix, alpha);
     }
     rlEnd();
 }
@@ -267,6 +269,87 @@ void draw_quadruped_leg(Vector3 hip, float length, float r_top, float r_bot, flo
             draw_faceted_taper({ 0.0f, -upper_len, 0.0f }, { 0.0f, -length, 0.0f }, r_bot * 1.05f, r_bot * 1.15f, r_bot * 1.15f, r_bot * 1.25f, 6, hoof_col, light, hurt_mix);
         }
     rlPopMatrix();
+}
+
+void render_model_group(const MobEntity& m,
+                        const MobDefinition& def,
+                        const MobModelGroup& grp,
+                        float light,
+                        float hurt_mix) {
+    if (grp.anim == MobAnimType::BURN_ONLY && m.burn_timer <= 0.0f) return;
+
+    float rot_x = grp.base_rot_x;
+    float rot_z = grp.base_rot_z;
+    float swing_deg = 0.0f;
+    float graze = 0.0f;
+
+    if (!m.is_dying) {
+        if (grp.anim == MobAnimType::BIPED_LEG) {
+            rot_x += std::sin(m.walk_phase) * grp.amp * grp.phase_sign;
+        } else if (grp.anim == MobAnimType::BIPED_ARM) {
+            rot_x += std::cos(m.walk_phase * 0.5f) * grp.amp * grp.phase_sign;
+        } else if (grp.anim == MobAnimType::QUAD_LEG) {
+            swing_deg = std::sin(m.walk_phase) * grp.amp * grp.phase_sign;
+        } else if (grp.anim == MobAnimType::GRAZE_HEAD) {
+            graze = m.wander_paused
+                ? (std::sin(m.head_bob_phase) * grp.pause_amp + grp.pause_bias)
+                : (std::sin(m.walk_phase) * grp.walk_amp);
+        }
+    }
+
+    const float scale_k = def.scale_by_half_width ? m.half_width : 1.0f;
+    const bool has_pivot = (grp.anim == MobAnimType::BIPED_LEG || grp.anim == MobAnimType::BIPED_ARM);
+    const float time_sec = static_cast<float>(GetTime());
+
+    if (has_pivot) {
+        rlPushMatrix();
+        rlTranslatef(grp.pivot.x * scale_k, grp.pivot.y * scale_k, grp.pivot.z * scale_k);
+        if (std::abs(rot_z) > 0.01f) rlRotatef(rot_z, 0.0f, 0.0f, 1.0f);
+        if (std::abs(rot_x) > 0.01f) rlRotatef(rot_x, 1.0f, 0.0f, 0.0f);
+    }
+
+    for (const auto& part : grp.parts) {
+        Vector3 p0 = Vector3Scale(part.p0, scale_k);
+        Vector3 p1 = Vector3Scale(part.p1, scale_k);
+        Vector3 rad = Vector3Scale(part.radii, scale_k);
+        Vector2 rt = { part.r_top.x * scale_k, part.r_top.y * scale_k };
+        float ext = part.extra * scale_k;
+
+        if (grp.anim == MobAnimType::GRAZE_HEAD) {
+            p0.y += graze * part.p0_graze_y;
+            p1.y += graze * part.p1_graze_y;
+        }
+        if (part.tip_flicker_y != 0.0f) {
+            p1.y += std::sin(time_sec * 18.0f + static_cast<float>(m.id)) * part.tip_flicker_y;
+        }
+
+        float p_light = part.emissive ? 1.0f : light;
+        float p_hurt = part.no_hurt_tint ? 0.0f : hurt_mix;
+        Color col = part.resolved_color;
+        Color col2 = part.resolved_secondary_color;
+
+        switch (part.type) {
+            case MobPrimType::ELLIPSOID:
+                draw_faceted_ellipsoid(p0, rad.x, rad.y, rad.z, part.rings, part.segs, col, p_light, p_hurt, part.alpha);
+                break;
+            case MobPrimType::DOME:
+                draw_faceted_dome(p0, rad.x, rad.y, rad.z, part.rings, part.segs, col, p_light, p_hurt, part.alpha);
+                break;
+            case MobPrimType::TAPER:
+                draw_faceted_taper(p0, p1, rad.x, rad.y, rt.x, rt.y, part.segs, col, p_light, p_hurt, part.alpha);
+                break;
+            case MobPrimType::CONE:
+                draw_faceted_cone(p0, p1, ext, part.segs, col, p_light, p_hurt, part.alpha);
+                break;
+            case MobPrimType::QUAD_LEG:
+                draw_quadruped_leg(p0, rad.x, rt.x, rt.y, ext, swing_deg, col, col2, p_light, p_hurt);
+                break;
+        }
+    }
+
+    if (has_pivot) {
+        rlPopMatrix();
+    }
 }
 
 // =========================================================================
@@ -378,7 +461,7 @@ float get_mob_surface_height(World& world, float px, float pz, float ref_feet_y,
     return max_g;
 }
 
-void drop_mob_loot(const MobEntity& m, ItemDropManager& drops) {
+void drop_mob_loot(const MobEntity& m, const MobDefinition& def, ItemDropManager& drops) {
     Vector3 origin = { m.pos.x, m.pos.y + m.height * 0.45f, m.pos.z };
     auto rand_vel = []() -> Vector3 {
         return Vector3{
@@ -388,52 +471,42 @@ void drop_mob_loot(const MobEntity& m, ItemDropManager& drops) {
         };
     };
 
-    switch (m.type) {
-        case MobType::ZOMBIE: {
-            int coal_cnt = (Config::rand_float(0.0f, 1.0f) < 0.7f) ? 1 : 2;
-            drops.spawn(origin, Config::ITEM_COAL, true, coal_cnt, rand_vel(), 0.25f);
-            if (Config::rand_float(0.0f, 1.0f) < 0.18f) {
-                drops.spawn(origin, Config::ITEM_IRON_INGOT, true, 1, rand_vel(), 0.25f);
-            }
-            if (Config::rand_float(0.0f, 1.0f) < 0.22f) {
-                drops.spawn(origin, Config::TORCH, false, 1, rand_vel(), 0.25f);
-            }
-            break;
+    for (const auto& dr : def.drops) {
+        if (m.slime_size > dr.max_size_filter) continue;
+        if (dr.chance < 1.0f && Config::rand_float(0.0f, 1.0f) > dr.chance) continue;
+        int cnt = dr.min_count;
+        if (dr.max_count > dr.min_count) {
+            float t = Config::rand_float(0.0f, static_cast<float>(dr.max_count - dr.min_count + 1) - 0.001f);
+            cnt = dr.min_count + static_cast<int>(std::floor(t));
         }
-        case MobType::SLIME: {
-            if (m.slime_size <= 1) {
-                drops.spawn(origin, Config::ITEM_SLIMEBALL, true, 1, rand_vel(), 0.25f);
-                if (Config::rand_float(0.0f, 1.0f) < 0.20f) {
-                    drops.spawn(origin, Config::ITEM_APPLE, true, 1, rand_vel(), 0.25f);
-                }
-            }
-            break;
-        }
-        case MobType::DEER: {
-            int meat_cnt = (Config::rand_float(0.0f, 1.0f) < 0.5f) ? 1 : 2;
-            drops.spawn(origin, Config::ITEM_RAW_MEAT, true, meat_cnt, rand_vel(), 0.25f);
-            if (Config::rand_float(0.0f, 1.0f) < 0.75f) {
-                drops.spawn(origin, Config::ITEM_LEATHER, true, 1, rand_vel(), 0.25f);
-            }
-            break;
-        }
-        case MobType::SHEEP: {
-            int wool_cnt = (Config::rand_float(0.0f, 1.0f) < 0.5f) ? 1 : 2;
-            drops.spawn(origin, Config::ITEM_WOOL, true, wool_cnt, rand_vel(), 0.25f);
-            if (Config::rand_float(0.0f, 1.0f) < 0.70f) {
-                drops.spawn(origin, Config::ITEM_RAW_MEAT, true, 1, rand_vel(), 0.25f);
-            }
-            break;
-        }
-        case MobType::BOAR: {
-            int meat_cnt = (Config::rand_float(0.0f, 1.0f) < 0.6f) ? 1 : 2;
-            drops.spawn(origin, Config::ITEM_RAW_MEAT, true, meat_cnt, rand_vel(), 0.25f);
-            if (Config::rand_float(0.0f, 1.0f) < 0.45f) {
-                drops.spawn(origin, Config::ITEM_LEATHER, true, 1, rand_vel(), 0.25f);
-            }
-            break;
-        }
+        drops.spawn(origin, dr.id, dr.is_item, cnt, rand_vel(), 0.25f);
     }
+}
+
+int pick_weighted_mob(const std::vector<int>& indices, const std::vector<MobDefinition>& defs) {
+    if (indices.empty()) return -1;
+    float total = 0.0f;
+    for (int idx : indices) total += std::max(0.01f, defs[idx].spawn_weight);
+    float r = Config::rand_float(0.0f, total);
+    float acc = 0.0f;
+    for (int idx : indices) {
+        acc += std::max(0.01f, defs[idx].spawn_weight);
+        if (r <= acc) return idx;
+    }
+    return indices.back();
+}
+
+int pick_weighted_pack_size(const MobDefinition& def) {
+    if (def.pack_options.empty()) return 1;
+    float total = 0.0f;
+    for (const auto& opt : def.pack_options) total += std::max(0.01f, opt.weight);
+    float r = Config::rand_float(0.0f, total);
+    float acc = 0.0f;
+    for (const auto& opt : def.pack_options) {
+        acc += std::max(0.01f, opt.weight);
+        if (r <= acc) return opt.count;
+    }
+    return def.pack_options.back().count;
 }
 
 } // namespace
@@ -458,10 +531,20 @@ int MobSystem::active_count() const {
     return c;
 }
 
-void MobSystem::spawn_mob(MobType type, Vector3 feet_pos, int slime_size) {
+bool MobSystem::spawn_mob(const std::string& id_or_alias, Vector3 feet_pos, int size_override) {
+    int idx = MobRegistry::find(id_or_alias);
+    if (idx < 0) return false;
+    spawn_mob_idx(idx, feet_pos, size_override);
+    return true;
+}
+
+void MobSystem::spawn_mob_idx(int def_idx, Vector3 feet_pos, int size_override) {
+    const MobDefinition& def = MobRegistry::get(def_idx);
+    if (def.id.empty()) return;
+
     MobEntity m;
     m.id = next_id++;
-    m.type = type;
+    m.def_idx = def_idx;
     m.pos = feet_pos;
     m.prev_pos = feet_pos;
     m.yaw = Config::rand_float(-180.0f, 180.0f);
@@ -470,31 +553,20 @@ void MobSystem::spawn_mob(MobType type, Vector3 feet_pos, int slime_size) {
     m.wander_timer = Config::rand_float(0.8f, 3.0f);
     m.jump_timer = Config::rand_float(0.3f, 1.4f);
 
-    switch (type) {
-        case MobType::ZOMBIE:
-            m.health = 20; m.max_health = 20; m.half_width = 0.34f; m.height = 1.92f;
-            break;
-        case MobType::SLIME:
-            m.slime_size = std::clamp(slime_size, 1, 3);
-            if (m.slime_size == 3) {
-                m.health = 16; m.max_health = 16; m.half_width = 0.56f; m.height = 1.04f;
-            } else if (m.slime_size == 2) {
-                m.health = 8;  m.max_health = 8;  m.half_width = 0.38f; m.height = 0.72f;
-            } else {
-                m.health = 4;  m.max_health = 4;  m.half_width = 0.24f; m.height = 0.46f;
-            }
-            break;
-        case MobType::DEER:
-            m.health = 10; m.max_health = 10; m.half_width = 0.42f; m.height = 1.48f;
-            break;
-        case MobType::SHEEP:
-            m.health = 8;  m.max_health = 8;  m.half_width = 0.42f; m.height = 1.10f;
-            break;
-        case MobType::BOAR:
-            m.health = 10; m.max_health = 10; m.half_width = 0.40f; m.height = 0.92f;
-            break;
+    apply_definition_stats(m, def, size_override, true);
+    mobs.push_back(std::move(m));
+}
+
+void MobSystem::on_definitions_reloaded() {
+    for (auto& m : mobs) {
+        int new_idx = MobRegistry::find(m.type_id);
+        if (new_idx < 0 && !MobRegistry::all().empty()) new_idx = 0;
+        m.def_idx = new_idx;
+        if (new_idx >= 0) {
+            const MobDefinition& def = MobRegistry::get(new_idx);
+            apply_definition_stats(m, def, m.slime_size, false);
+        }
     }
-    mobs.push_back(m);
 }
 
 MobHitResult MobSystem::raycast(Vector3 origin, Vector3 dir, float max_dist) const {
@@ -553,18 +625,20 @@ bool MobSystem::damage_mob(int mob_id,
                            bool is_crit,
                            ItemDropManager& drops,
                            Vector3& out_hit_pos,
-                           MobType& out_type) {
+                           Color& out_hit_color) {
+    (void)drops;
     for (size_t i = 0; i < mobs.size(); ++i) {
         MobEntity& m = mobs[i];
         if (m.id != mob_id || m.is_dying) continue;
         if (m.hurt_timer > 0.0f) return false;
 
+        const MobDefinition& def = MobRegistry::get(m.def_idx);
         int dmg = std::max(1, amount);
         if (is_crit) dmg = static_cast<int>(std::round(dmg * 1.5f));
 
         m.health -= dmg;
         m.hurt_timer = 0.42f;
-        m.squash_y = (m.type == MobType::SLIME) ? 0.62f : 1.0f;
+        m.squash_y = def.squash_stretch ? 0.62f : 1.0f;
 
         Vector3 kb = { knockback_dir.x, 0.0f, knockback_dir.z };
         float len = std::sqrt(kb.x * kb.x + kb.z * kb.z);
@@ -579,7 +653,7 @@ bool MobSystem::damage_mob(int mob_id,
         m.vel.y = std::max(m.vel.y, 4.2f);
         m.grounded = false;
 
-        if (is_hostile_mob(m.type)) {
+        if (def.hostile) {
             m.is_aggro = true;
         } else {
             m.flee_timer = 5.0f;
@@ -588,12 +662,12 @@ bool MobSystem::damage_mob(int mob_id,
         }
 
         out_hit_pos = { m.pos.x, m.pos.y + m.height * 0.55f, m.pos.z };
-        out_type = m.type;
+        out_hit_color = def.hit_particle_color;
 
         if (m.health <= 0) {
-            begin_mob_death(m);
+            begin_mob_death(m, def);
         } else {
-            play_mob_hurt_sound(m);
+            play_mob_hurt_sound(m, def);
         }
         return true;
     }
@@ -609,6 +683,9 @@ void MobSystem::update(float dt,
                        ItemDropManager& drops,
                        const std::function<void(int, const std::string&)>& damage_player_cb,
                        std::vector<Vector3>* out_death_poofs) {
+    const auto& defs = MobRegistry::all();
+    if (defs.empty()) return;
+
     float sun_y = std::sin(day_time);
     float day_factor = std::clamp(sun_y * 2.0f + 0.2f, 0.0f, 1.0f);
     bool is_daylight = (day_factor >= 0.55f);
@@ -618,7 +695,7 @@ void MobSystem::update(float dt,
     const int sim_chunks = Config::get_simulation_distance();
     const float sim_max_dist = std::max(18.0f, static_cast<float>(sim_chunks * Config::CHUNK_SIZE) - 4.0f);
 
-    // 1. Spawning natural estilo Minecraft en manadas/grupos y cuevas, dentro de chunks simulados
+    // 1. Spawning natural data-driven en manadas/grupos y cuevas dentro de chunks simulados
     spawn_timer += dt;
     if (spawn_timer >= 1.35f) {
         spawn_timer = 0.0f;
@@ -626,15 +703,26 @@ void MobSystem::update(float dt,
         int passive_cnt = 0;
         for (const auto& m : mobs) {
             if (m.is_dying) continue;
-            if (is_hostile_mob(m.type)) hostile_cnt++;
+            if (MobRegistry::get(m.def_idx).hostile) hostile_cnt++;
             else passive_cnt++;
+        }
+
+        std::vector<int> hostile_pool;
+        std::vector<int> passive_pool;
+        for (int idx = 0; idx < static_cast<int>(defs.size()); ++idx) {
+            if (!defs[idx].natural_spawn) continue;
+            if (defs[idx].hostile) hostile_pool.push_back(idx);
+            else passive_pool.push_back(idx);
         }
 
         const int near_chunks = std::min(sim_chunks, 4);
         const int max_attempts = (hostile_cnt < (kMaxHostileMobs * 2) / 5 || passive_cnt < (kMaxPassiveMobs * 2) / 5) ? 6 : 4;
 
         for (int attempt = 0; attempt < max_attempts; ++attempt) {
-            if (hostile_cnt >= kMaxHostileMobs && passive_cnt >= kMaxPassiveMobs) break;
+            if ((hostile_pool.empty() || hostile_cnt >= kMaxHostileMobs) &&
+                (passive_pool.empty() || passive_cnt >= kMaxPassiveMobs)) {
+                break;
+            }
 
             int ring = (Config::rand_float(0.0f, 1.0f) < 0.80f) ? near_chunks : sim_chunks;
             int dcx = std::clamp(static_cast<int>(std::floor(Config::rand_float(static_cast<float>(-ring), static_cast<float>(ring) + 0.9999f))), -ring, ring);
@@ -669,7 +757,7 @@ void MobSystem::update(float dt,
             auto has_nearby_same_group = [&](bool want_hostile, float radius) -> bool {
                 float r2 = radius * radius;
                 for (const auto& ex : mobs) {
-                    if (ex.is_dying || is_hostile_mob(ex.type) != want_hostile) continue;
+                    if (ex.is_dying || MobRegistry::get(ex.def_idx).hostile != want_hostile) continue;
                     float ex_dx = ex.pos.x - sx;
                     float ex_dz = ex.pos.z - sz;
                     if (ex_dx * ex_dx + ex_dz * ex_dz < r2) return true;
@@ -694,12 +782,11 @@ void MobSystem::update(float dt,
 
             bool spawned_here = false;
 
-            if (day_surface && passive_cnt < kMaxPassiveMobs && dist_p >= min_passive_dist && !has_nearby_same_group(false, 18.0f)) {
-                float r = Config::rand_float(0.0f, 1.0f);
-                MobType species = (r < 0.36f) ? MobType::DEER : ((r < 0.72f) ? MobType::SHEEP : MobType::BOAR);
-                int herd_size = (species == MobType::SHEEP) ? ((Config::rand_float(0.0f, 1.0f) < 0.55f) ? 3 : 2)
-                              : (species == MobType::DEER)  ? 2
-                              : ((Config::rand_float(0.0f, 1.0f) < 0.55f) ? 2 : 1);
+            if (day_surface && !passive_pool.empty() && passive_cnt < kMaxPassiveMobs &&
+                dist_p >= min_passive_dist && !has_nearby_same_group(false, 18.0f)) {
+                int spec_idx = pick_weighted_mob(passive_pool, defs);
+                const MobDefinition& spec = defs[spec_idx];
+                int herd_size = pick_weighted_pack_size(spec);
 
                 for (int m_i = 0; m_i < herd_size && passive_cnt < kMaxPassiveMobs; ++m_i) {
                     float mx = sx + ((m_i == 0) ? 0.0f : Config::rand_float(-4.4f, 4.4f));
@@ -717,13 +804,14 @@ void MobSystem::update(float dt,
                     if (Config::is_fluid_block(mb_at) || Config::is_fluid_block(mb_below)) continue;
                     if (is_solid_for_mob(world, mx, my + 0.85f, mz) || is_solid_for_mob(world, mx, my + 1.65f, mz)) continue;
 
-                    spawn_mob(species, { mx, my + 0.04f, mz });
+                    spawn_mob_idx(spec_idx, { mx, my + 0.04f, mz });
                     passive_cnt++;
                     spawned_here = true;
                 }
             }
 
-            if (!spawned_here && hostile_cnt < kMaxHostileMobs && dist_p >= min_hostile_dist && !has_nearby_same_group(true, 18.0f)) {
+            if (!spawned_here && !hostile_pool.empty() && hostile_cnt < kMaxHostileMobs &&
+                dist_p >= min_hostile_dist && !has_nearby_same_group(true, 18.0f)) {
                 bool found_hostile_spot = false;
                 float host_y = sy;
                 bool is_cave_spot = false;
@@ -731,7 +819,6 @@ void MobSystem::update(float dt,
                 if (dark_surface) {
                     found_hostile_spot = true;
                 } else {
-                    // Sondear cuevas subterraneas oscuras debajo del punto de muestra
                     int max_cave_y = std::min(wy - 5, Config::GRID_Y - 12);
                     for (int cy = max_cave_y; cy >= 8; --cy) {
                         uint8_t b_floor = world.get_block(wx, cy - 1, wz);
@@ -753,11 +840,15 @@ void MobSystem::update(float dt,
                 }
 
                 if (found_hostile_spot) {
-                    bool is_zombie = (Config::rand_float(0.0f, 1.0f) < 0.72f);
-                    float pack_r = Config::rand_float(0.0f, 1.0f);
-                    int pack_size = is_zombie ? ((pack_r < 0.25f) ? 3 : ((pack_r < 0.70f) ? 2 : 1))
-                                              : ((pack_r < 0.40f) ? 2 : 1);
-                    int sl_sz = (Config::rand_float(0.0f, 1.0f) < 0.45f) ? 3 : 2;
+                    int spec_idx = pick_weighted_mob(hostile_pool, defs);
+                    const MobDefinition& spec = defs[spec_idx];
+                    int pack_size = pick_weighted_pack_size(spec);
+                    int size_choice = 0;
+                    if (!spec.spawn_sizes.empty()) {
+                        int si = std::clamp(static_cast<int>(std::floor(Config::rand_float(0.0f, static_cast<float>(spec.spawn_sizes.size()) - 0.001f))),
+                                            0, static_cast<int>(spec.spawn_sizes.size()) - 1);
+                        size_choice = spec.spawn_sizes[si];
+                    }
 
                     for (int h_i = 0; h_i < pack_size && hostile_cnt < kMaxHostileMobs; ++h_i) {
                         float mx = sx + ((h_i == 0) ? 0.0f : Config::rand_float(-4.2f, 4.2f));
@@ -798,11 +889,7 @@ void MobSystem::update(float dt,
                         }
 
                         if (!member_ok) continue;
-                        if (is_zombie) {
-                            spawn_mob(MobType::ZOMBIE, { mx, my + 0.04f, mz });
-                        } else {
-                            spawn_mob(MobType::SLIME, { mx, my + 0.04f, mz }, sl_sz);
-                        }
+                        spawn_mob_idx(spec_idx, { mx, my + 0.04f, mz }, size_choice);
                         hostile_cnt++;
                     }
                 }
@@ -815,6 +902,8 @@ void MobSystem::update(float dt,
     // 2. Actualizacion de animacion de muerte, IA, movimiento suave y combate por mob
     for (size_t i = 0; i < mobs.size();) {
         MobEntity& m = mobs[i];
+        const MobDefinition& def = MobRegistry::get(m.def_idx);
+
         m.prev_pos = m.pos;
         m.prev_yaw = m.yaw;
         m.prev_squash_y = m.squash_y;
@@ -844,19 +933,22 @@ void MobSystem::update(float dt,
 
             if (m.death_timer >= kDeathDuration) {
                 MobEntity dead = m;
+                int dead_idx = m.def_idx;
                 mobs.erase(mobs.begin() + i);
-                drop_mob_loot(dead, drops);
+                drop_mob_loot(dead, def, drops);
                 if (out_death_poofs) {
                     out_death_poofs->push_back({ dead.pos.x, dead.pos.y + dead.height * 0.45f, dead.pos.z });
                 }
-                if (dead.type == MobType::SLIME && dead.slime_size > 1) {
+                const MobSizeVariant* sv = def.find_variant(dead.slime_size);
+                if (sv && sv->split_count > 0 && dead.slime_size > 1) {
                     int child_size = dead.slime_size - 1;
-                    for (int c = 0; c < 2; ++c) {
-                        float ox = (c == 0) ? -0.40f : 0.40f;
-                        float oz = (c == 0) ? 0.28f : -0.28f;
-                        spawn_mob(MobType::SLIME, { dead.pos.x + ox, dead.pos.y + 0.1f, dead.pos.z + oz }, child_size);
+                    for (int c = 0; c < sv->split_count; ++c) {
+                        float ang = static_cast<float>(c) * (kTwoPi / static_cast<float>(sv->split_count));
+                        float ox = std::cos(ang + 0.6f) * 0.45f;
+                        float oz = std::sin(ang + 0.6f) * 0.45f;
+                        spawn_mob_idx(dead_idx, { dead.pos.x + ox, dead.pos.y + 0.1f, dead.pos.z + oz }, child_size);
                         if (!mobs.empty()) {
-                            mobs.back().vel = { ox * 4.2f, 3.8f, oz * 4.2f };
+                            mobs.back().vel = { ox * 4.0f, 3.8f, oz * 4.0f };
                             mobs.back().hurt_timer = 0.25f;
                         }
                     }
@@ -874,7 +966,7 @@ void MobSystem::update(float dt,
         int m_cx = static_cast<int>(std::floor(m.pos.x / static_cast<float>(Config::CHUNK_SIZE)));
         int m_cz = static_cast<int>(std::floor(m.pos.z / static_cast<float>(Config::CHUNK_SIZE)));
         float far_xz_sq = dx_p * dx_p + dz_p * dz_p;
-        bool far_hostile_despawn = is_hostile_mob(m.type) && !m.is_aggro && far_xz_sq > 52.0f * 52.0f &&
+        bool far_hostile_despawn = def.hostile && !m.is_aggro && far_xz_sq > 52.0f * 52.0f &&
                                    (Config::rand_float(0.0f, 1.0f) < 0.008f);
         if (std::max(std::abs(m_cx - p_cx), std::abs(m_cz - p_cz)) > sim_chunks + 1 || m.pos.y < -15.0f || far_hostile_despawn) {
             mobs.erase(mobs.begin() + i);
@@ -886,7 +978,6 @@ void MobSystem::update(float dt,
         if (m.jump_cooldown > 0.0f)   m.jump_cooldown = std::max(0.0f, m.jump_cooldown - dt);
         if (m.flee_timer > 0.0f)      m.flee_timer = std::max(0.0f, m.flee_timer - dt);
 
-        // Fluido en la posicion del mob
         bool feet_w = false, body_w = false, head_w = false;
         Vector3 m_eye = { m.pos.x, m.pos.y + m.height * 0.82f, m.pos.z };
         world.query_water_state(m_eye, m.pos.y, feet_w, body_w, head_w);
@@ -894,8 +985,7 @@ void MobSystem::update(float dt,
         world.query_lava_state(m_eye, m.pos.y, m.in_lava, head_lava);
         m.in_water = feet_w || body_w;
 
-        // Quemadura solar en Zombies (de dia y expuestos al cielo fuera del agua)
-        if (m.type == MobType::ZOMBIE && is_daylight && !m.in_water) {
+        if (def.burns_in_daylight && is_daylight && !m.in_water) {
             uint8_t raw_l = world.get_light(static_cast<int>(std::round(m.pos.x)),
                                             std::clamp(static_cast<int>(std::round(m.pos.y + m.height)), 0, Config::GRID_Y - 1),
                                             static_cast<int>(std::round(m.pos.z)));
@@ -929,25 +1019,22 @@ void MobSystem::update(float dt,
         }
 
         if (m.health <= 0) {
-            begin_mob_death(m);
+            begin_mob_death(m, def);
             ++i;
             continue;
         }
 
-        // IA por tipo (hostil con rango de aggro e histeresis; pasivo pasta o huye si fue herido)
         float dist_xz = std::sqrt(dx_p * dx_p + dz_p * dz_p);
         bool chasing = false;
         float target_yaw = m.wander_yaw;
         float move_speed = 0.0f;
 
-        if (is_hostile_mob(m.type)) {
-            float aggro_start = (m.type == MobType::ZOMBIE) ? 13.0f : 10.0f;
-            float aggro_lose  = (m.type == MobType::ZOMBIE) ? 20.0f : 16.0f;
+        if (def.hostile) {
             if (!player_alive || player_spectator || std::abs(dy_p) >= 12.0f) {
                 m.is_aggro = false;
-            } else if (!m.is_aggro && dist_xz <= aggro_start) {
+            } else if (!m.is_aggro && dist_xz <= def.aggro_start) {
                 m.is_aggro = true;
-            } else if (m.is_aggro && dist_xz > aggro_lose) {
+            } else if (m.is_aggro && dist_xz > def.aggro_lose) {
                 m.is_aggro = false;
             }
             chasing = m.is_aggro;
@@ -962,29 +1049,29 @@ void MobSystem::update(float dt,
                     tz += nx * flank;
                 }
                 target_yaw = std::atan2(tx, tz) * RAD2DEG;
-                move_speed = (m.type == MobType::ZOMBIE) ? 3.25f : (2.35f + 0.35f * m.slime_size);
+                move_speed = def.active_speed + def.active_speed_per_size * static_cast<float>(m.slime_size);
             } else {
                 m.wander_timer -= dt;
                 if (m.wander_timer <= 0.0f) {
                     m.wander_timer = Config::rand_float(1.6f, 4.2f);
                     m.wander_yaw += Config::rand_float(-110.0f, 110.0f);
                 }
-                move_speed = (m.type == MobType::ZOMBIE) ? 1.45f : 1.50f;
+                move_speed = def.idle_speed;
             }
         } else {
             if (m.flee_timer > 0.0f) {
                 target_yaw = m.flee_yaw + std::sin(m.flee_timer * 2.5f) * 18.0f;
-                move_speed = (m.type == MobType::DEER) ? 5.2f : (m.type == MobType::BOAR ? 4.4f : 4.0f);
+                move_speed = def.active_speed;
             } else {
                 m.wander_timer -= dt;
                 if (m.wander_timer <= 0.0f) {
-                    m.wander_paused = (Config::rand_float(0.0f, 1.0f) < 0.38f);
+                    m.wander_paused = def.can_graze_pause && (Config::rand_float(0.0f, 1.0f) < 0.38f);
                     m.wander_timer = m.wander_paused ? Config::rand_float(1.5f, 3.6f) : Config::rand_float(2.0f, 4.8f);
                     if (!m.wander_paused) {
                         m.wander_yaw += Config::rand_float(-95.0f, 95.0f);
                     }
                 }
-                move_speed = m.wander_paused ? 0.0f : ((m.type == MobType::DEER) ? 1.85f : 1.35f);
+                move_speed = m.wander_paused ? 0.0f : def.idle_speed;
             }
         }
 
@@ -993,7 +1080,7 @@ void MobSystem::update(float dt,
         float dir_x = std::sin(rad);
         float dir_z = std::cos(rad);
 
-        if (m.type != MobType::SLIME) {
+        if (def.behavior == MobBehavior::WALKER) {
             float accel = m.grounded ? 14.0f : 5.0f;
             float want_vx = dir_x * move_speed;
             float want_vz = dir_z * move_speed;
@@ -1002,11 +1089,11 @@ void MobSystem::update(float dt,
         } else {
             m.jump_timer -= dt;
             if (m.grounded && m.jump_timer <= 0.0f) {
-                m.vel.y = 5.4f + 0.45f * m.slime_size;
+                m.vel.y = def.hop_vel_base + def.hop_vel_per_size * static_cast<float>(m.slime_size);
                 m.vel.x = dir_x * move_speed;
                 m.vel.z = dir_z * move_speed;
                 m.grounded = false;
-                m.squash_y = 1.32f;
+                m.squash_y = def.squash_stretch ? 1.32f : 1.0f;
                 m.jump_timer = chasing ? Config::rand_float(0.45f, 0.75f) : Config::rand_float(0.95f, 1.85f);
             } else if (m.grounded) {
                 m.vel.x *= std::max(0.0f, 1.0f - 10.0f * dt);
@@ -1014,7 +1101,6 @@ void MobSystem::update(float dt,
             }
         }
 
-        // Gravedad y flotacion en agua
         if (m.in_water) {
             m.vel.y = std::min(3.4f, m.vel.y + 18.0f * dt);
             m.vel.x *= 0.88f;
@@ -1024,7 +1110,6 @@ void MobSystem::update(float dt,
             m.vel.y = std::max(m.vel.y, -35.0f);
         }
 
-        // Movimiento horizontal X y Z por separado sobre la misma pared suave que el jugador (no colisiona con rampas)
         bool blocked_x = false;
         bool blocked_z = false;
         float cand_x = m.pos.x + m.vel.x * dt;
@@ -1043,8 +1128,7 @@ void MobSystem::update(float dt,
             m.vel.z = 0.0f;
         }
 
-        // Salto controlado solo ante obstaculos de 1 bloque reales (nunca sobre rampas suaves!)
-        if (m.type != MobType::SLIME && m.grounded && m.jump_cooldown <= 0.0f &&
+        if (def.behavior == MobBehavior::WALKER && m.grounded && m.jump_cooldown <= 0.0f &&
             (blocked_x || blocked_z) && (chasing || m.flee_timer > 0.0f)) {
             float probe_x = m.pos.x + dir_x * 0.45f;
             float probe_z = m.pos.z + dir_z * 0.45f;
@@ -1055,14 +1139,13 @@ void MobSystem::update(float dt,
             }
         }
 
-        // Movimiento vertical + ajuste suave al terreno trilineal (estilo PlayerPhysics)
         m.pos.y += m.vel.y * dt;
         m.grounded = false;
         float ground_y = get_mob_surface_height(world, m.pos.x, m.pos.z, m.pos.y, m.half_width);
         if (m.vel.y <= 0.0f && ground_y > -900.0f) {
             float diff = ground_y - m.pos.y;
             if (diff >= -0.45f && diff <= 0.85f) {
-                if (m.vel.y < -2.2f && m.type == MobType::SLIME) {
+                if (m.vel.y < -2.2f && def.squash_stretch) {
                     m.squash_y = 0.62f;
                 }
                 m.pos.y = ground_y;
@@ -1120,7 +1203,6 @@ void MobSystem::update(float dt,
                     b.pos.z = bz;
                 }
 
-                // Amortiguar velocidad relativa entrante
                 float rel_v = (b.vel.x - a.vel.x) * nx + (b.vel.z - a.vel.z) * nz;
                 if (rel_v < 0.0f) {
                     float imp = -rel_v * 0.5f;
@@ -1131,10 +1213,11 @@ void MobSystem::update(float dt,
         }
     }
 
-    // Separacion con el jugador + ataque cuerpo a cuerpo de mobs hostiles
     if (player_alive && !player_spectator) {
         for (auto& m : mobs) {
             if (m.is_dying) continue;
+            const MobDefinition& def = MobRegistry::get(m.def_idx);
+
             if (m.pos.y < player_feet.y + Config::PLAYER_HEIGHT && player_feet.y < m.pos.y + m.height) {
                 float dx = m.pos.x - player_feet.x;
                 float dz = m.pos.z - player_feet.z;
@@ -1153,17 +1236,19 @@ void MobSystem::update(float dt,
                 }
             }
 
-            if (is_hostile_mob(m.type) && m.attack_cooldown <= 0.0f) {
+            if (def.hostile && m.attack_cooldown <= 0.0f) {
                 float dx_p = player_feet.x - m.pos.x;
                 float dz_p = player_feet.z - m.pos.z;
                 float dist_xz = std::sqrt(dx_p * dx_p + dz_p * dz_p);
-                float reach = m.half_width + 0.88f;
+                float reach = m.half_width + def.attack_reach;
                 float dy_hit = std::abs((player_feet.y + 0.9f) - (m.pos.y + m.height * 0.5f));
                 if (dist_xz <= reach && dy_hit <= 1.65f) {
-                    int atk_dmg = (m.type == MobType::ZOMBIE) ? 3 : ((m.slime_size == 3) ? 3 : (m.slime_size == 2 ? 2 : 1));
-                    std::string reason = (m.type == MobType::ZOMBIE) ? "Eliminado por un Zombie" : "Aplastado por un Slime";
-                    damage_player_cb(atk_dmg, reason);
-                    m.attack_cooldown = (m.type == MobType::ZOMBIE) ? 1.0f : 0.85f;
+                    const MobSizeVariant* sv = def.find_variant(m.slime_size);
+                    int atk_dmg = sv ? sv->attack_damage : def.attack_damage;
+                    if (atk_dmg > 0) {
+                        damage_player_cb(atk_dmg, def.death_message);
+                        m.attack_cooldown = def.attack_cooldown;
+                    }
                 }
             }
         }
@@ -1188,265 +1273,61 @@ void MobSystem::draw(const Camera3D& camera, World& world, float day_light_inten
         return std::clamp(std::max(sun_l, blk_l), 0.16f, 1.0f);
     };
 
-    // Pass 1: Modelos low-poly opacos (Zombis, animales y nucleo/ojos del Slime)
-    for (const auto& m : mobs) {
-        Vector3 rpos = Vector3Lerp(m.prev_pos, m.pos, partial_ticks);
-        if (Vector3DistanceSqr(rpos, camera.position) > 84.0f * 84.0f) continue;
+    auto draw_pass = [&](bool translucent_pass) {
+        unsigned int bound_tex = 0;
+        for (const auto& m : mobs) {
+            const MobDefinition& def = MobRegistry::get(m.def_idx);
+            bool has_pass_groups = false;
+            for (const auto& grp : def.groups) {
+                if (grp.translucent_pass == translucent_pass) {
+                    has_pass_groups = true;
+                    break;
+                }
+            }
+            if (!has_pass_groups) continue;
 
-        float ryaw = lerp_angle_deg(m.prev_yaw, m.yaw, partial_ticks);
-        float light = sample_mob_light({ rpos.x, rpos.y + m.height * 0.55f, rpos.z });
-        float death_u = m.is_dying
-            ? std::clamp((m.prev_death_timer + (m.death_timer - m.prev_death_timer) * partial_ticks) / kDeathDuration, 0.0f, 1.0f)
-            : 0.0f;
-        float death_roll = m.is_dying ? ((1.0f - (1.0f - death_u) * (1.0f - death_u)) * 90.0f * m.death_fall_dir) : 0.0f;
-        float hurt_mix = m.is_dying ? 0.68f : ((m.hurt_timer > 0.20f) ? 0.68f : 0.0f);
-        float swing = m.is_dying ? 0.0f : (std::sin(m.walk_phase) * 32.0f);
-        float quad_swing = m.is_dying ? 0.0f : (std::sin(m.walk_phase) * 24.0f);
+            Vector3 rpos = Vector3Lerp(m.prev_pos, m.pos, partial_ticks);
+            if (Vector3DistanceSqr(rpos, camera.position) > 84.0f * 84.0f) continue;
 
-        if (m.type == MobType::ZOMBIE) {
-            // "Caminante Musgoso": silueta encorvada, tunica desgarrada, extremidades ahusadas, brotes de musgo
-            const Color skin_col   = { 86, 134, 76, 255 };
-            const Color skin_dark  = { 54, 88, 48, 255 };
-            const Color moss_col   = { 68, 122, 46, 255 };
-            const Color eye_glow   = { 196, 238, 98, 255 };
-            const Color rag_col    = { 52, 112, 114, 255 };
-            const Color shawl_col  = { 68, 76, 86, 255 };
-            const Color pants_col  = { 44, 52, 92, 255 };
-            const Color boot_col   = { 36, 34, 38, 255 };
+            unsigned int want_tex = def.has_texture ? def.texture.id : 0;
+            if (want_tex != bound_tex) {
+                rlSetTexture(want_tex);
+                bound_tex = want_tex;
+            }
 
-            float arm_bob = m.is_dying ? 0.0f : (std::cos(m.walk_phase * 0.5f) * 6.0f);
+            float ryaw = lerp_angle_deg(m.prev_yaw, m.yaw, partial_ticks);
+            float light = sample_mob_light({ rpos.x, rpos.y + m.height * 0.55f, rpos.z });
+            float death_u = m.is_dying
+                ? std::clamp((m.prev_death_timer + (m.death_timer - m.prev_death_timer) * partial_ticks) / kDeathDuration, 0.0f, 1.0f)
+                : 0.0f;
+            float death_roll = m.is_dying ? ((1.0f - (1.0f - death_u) * (1.0f - death_u)) * 90.0f * m.death_fall_dir) : 0.0f;
+            float hurt_mix = (m.is_dying || m.hurt_timer > 0.20f) ? (translucent_pass ? 0.55f : 0.68f) : 0.0f;
+
             rlPushMatrix();
                 rlTranslatef(rpos.x, rpos.y, rpos.z);
                 rlRotatef(ryaw, 0.0f, 1.0f, 0.0f);
                 if (death_roll != 0.0f) rlRotatef(death_roll, 0.0f, 0.0f, 1.0f);
-
-                // Piernas articuladas (muslo + pantorrilla + bota) encajadas en la cadera
-                auto draw_z_leg = [&](float lx, float phase) {
-                    rlPushMatrix();
-                        rlTranslatef(lx, 0.82f, 0.0f);
-                        rlRotatef(phase, 1.0f, 0.0f, 0.0f);
-                        draw_faceted_taper({ 0.0f, 0.0f, 0.0f }, { 0.0f, -0.40f, 0.0f }, 0.115f, 0.115f, 0.095f, 0.095f, 6, pants_col, light, hurt_mix);
-                        draw_faceted_taper({ 0.0f, -0.40f, 0.0f }, { 0.0f, -0.74f, 0.0f }, 0.092f, 0.092f, 0.078f, 0.085f, 6, skin_dark, light, hurt_mix);
-                        draw_faceted_ellipsoid({ 0.0f, -0.77f, 0.03f }, 0.09f, 0.06f, 0.13f, 3, 6, boot_col, light, hurt_mix);
-                    rlPopMatrix();
-                };
-                draw_z_leg(-0.12f, swing);
-                draw_z_leg( 0.12f, -swing);
-
-                // Torso ligeramente encorvado hacia adelante (+Z)
-                draw_faceted_taper({ 0.0f, 0.76f, -0.02f }, { 0.0f, 1.42f, 0.06f }, 0.19f, 0.12f, 0.25f, 0.14f, 8, rag_col, light, hurt_mix);
-                // Manto asimetrico en los hombros y placa dorsal musgosa
-                draw_faceted_ellipsoid({ 0.0f, 1.38f, 0.05f }, 0.27f, 0.11f, 0.17f, 3, 8, shawl_col, light, hurt_mix);
-                draw_faceted_ellipsoid({ -0.17f, 1.44f, 0.02f }, 0.11f, 0.08f, 0.10f, 3, 6, moss_col, light, hurt_mix);
-                draw_faceted_cone({ -0.19f, 1.49f, 0.02f }, { -0.26f, 1.62f, -0.02f }, 0.045f, 5, moss_col, light, hurt_mix);
-
-                // Brazos largos ahusados con garras extendidas
-                auto draw_z_arm = [&](float ax, float rot_x, float rot_z) {
-                    rlPushMatrix();
-                        rlTranslatef(ax, 1.36f, 0.05f);
-                        rlRotatef(rot_z, 0.0f, 0.0f, 1.0f);
-                        rlRotatef(rot_x, 1.0f, 0.0f, 0.0f);
-                        draw_faceted_taper({ 0.0f, 0.0f, 0.0f }, { 0.0f, -0.34f, 0.0f }, 0.095f, 0.095f, 0.078f, 0.078f, 6, rag_col, light, hurt_mix);
-                        draw_faceted_taper({ 0.0f, -0.34f, 0.0f }, { 0.0f, -0.64f, 0.03f }, 0.075f, 0.075f, 0.058f, 0.068f, 6, skin_col, light, hurt_mix);
-                        draw_faceted_cone({ 0.0f, -0.63f, 0.03f }, { 0.0f, -0.74f, 0.07f }, 0.05f, 5, skin_dark, light, hurt_mix);
-                    rlPopMatrix();
-                };
-                draw_z_arm(-0.31f, -72.0f + arm_bob,  5.0f);
-                draw_z_arm( 0.31f, -72.0f - arm_bob, -5.0f);
-
-                // Cuello continuo y cabeza craneal esculpida con ojos luminosos
-                draw_faceted_taper({ 0.0f, 1.38f, 0.06f }, { 0.0f, 1.56f, 0.11f }, 0.115f, 0.105f, 0.10f, 0.095f, 6, skin_dark, light, hurt_mix);
-                draw_faceted_ellipsoid({ 0.0f, 1.70f, 0.12f }, 0.21f, 0.23f, 0.23f, 4, 8, skin_col, light, hurt_mix);
-                // Mandibula inferior / entrecejo
-                draw_faceted_ellipsoid({ 0.0f, 1.78f, 0.28f }, 0.17f, 0.04f, 0.06f, 2, 6, skin_dark, light, hurt_mix);
-                // Ojos hundidos palido-verdosos emisivos
-                draw_faceted_ellipsoid({ -0.09f, 1.71f, 0.32f }, 0.042f, 0.030f, 0.028f, 2, 6, eye_glow, 1.0f, hurt_mix);
-                draw_faceted_ellipsoid({  0.09f, 1.71f, 0.32f }, 0.042f, 0.030f, 0.028f, 2, 6, eye_glow, 1.0f, hurt_mix);
-
-                // Conos de fuego al arder
-                if (m.burn_timer > 0.0f) {
-                    float f = static_cast<float>(std::sin(GetTime() * 18.0 + m.id)) * 0.07f;
-                    draw_faceted_cone({ -0.14f, 0.90f,  0.14f }, { -0.18f, 1.50f + f,  0.16f }, 0.11f, 5, Color{ 255, 115, 20, 255 }, 1.0f, 0.0f);
-                    draw_faceted_cone({  0.15f, 0.96f, -0.10f }, {  0.17f, 1.58f - f, -0.12f }, 0.10f, 5, Color{ 255, 205, 45, 255 }, 1.0f, 0.0f);
+                if (def.squash_stretch) {
+                    float rsq = m.prev_squash_y + (m.squash_y - m.prev_squash_y) * partial_ticks;
+                    float inv_xz = 1.0f / std::sqrt(std::max(0.35f, rsq));
+                    rlScalef(inv_xz, rsq, inv_xz);
+                }
+                for (const auto& grp : def.groups) {
+                    if (grp.translucent_pass == translucent_pass) {
+                        render_model_group(m, def, grp, light, hurt_mix);
+                    }
                 }
             rlPopMatrix();
-        } else if (m.type == MobType::SLIME) {
-            // Nucleo cristalino interno + burbujas + ojos/boca dentro del domo de gel
-            float rsq = m.prev_squash_y + (m.squash_y - m.prev_squash_y) * partial_ticks;
-            float inv_xz = 1.0f / std::sqrt(std::max(0.35f, rsq));
-            float r = m.half_width;
-
-            const Color core_col   = { 46, 128, 62, 255 };
-            const Color bubble_col = { 132, 224, 138, 255 };
-            const Color eye_col    = { 14, 28, 18, 255 };
-
-            rlPushMatrix();
-                rlTranslatef(rpos.x, rpos.y, rpos.z);
-                rlRotatef(ryaw, 0.0f, 1.0f, 0.0f);
-                if (death_roll != 0.0f) rlRotatef(death_roll, 0.0f, 0.0f, 1.0f);
-                rlScalef(inv_xz, rsq, inv_xz);
-
-                draw_faceted_ellipsoid({ 0.0f, r * 0.72f, -r * 0.04f }, r * 0.44f, r * 0.42f, r * 0.42f, 3, 7, core_col, light, hurt_mix);
-                draw_faceted_ellipsoid({ -r * 0.34f, r * 0.46f, r * 0.18f }, r * 0.12f, r * 0.12f, r * 0.12f, 2, 5, bubble_col, light, hurt_mix);
-                draw_faceted_ellipsoid({  r * 0.32f, r * 0.98f, -r * 0.15f }, r * 0.10f, r * 0.10f, r * 0.10f, 2, 5, bubble_col, light, hurt_mix);
-
-                draw_faceted_ellipsoid({ -r * 0.26f, r * 0.86f, r * 0.56f }, r * 0.10f, r * 0.12f, r * 0.06f, 2, 6, eye_col, 1.0f, hurt_mix);
-                draw_faceted_ellipsoid({  r * 0.26f, r * 0.86f, r * 0.56f }, r * 0.10f, r * 0.12f, r * 0.06f, 2, 6, eye_col, 1.0f, hurt_mix);
-                draw_faceted_ellipsoid({  0.0f,      r * 0.52f, r * 0.62f }, r * 0.16f, r * 0.07f, r * 0.05f, 2, 6, eye_col, 1.0f, hurt_mix);
-            rlPopMatrix();
-        } else if (m.type == MobType::DEER) {
-            // "Ciervo": cuerpo esbelto castano, pecho crema, cola blanca, patas con pezuñas, astas ramificadas
-            const Color coat_col   = { 156, 98, 56, 255 };
-            const Color belly_col  = { 226, 206, 174, 255 };
-            const Color tail_col   = { 244, 240, 232, 255 };
-            const Color hoof_col   = { 44, 34, 28, 255 };
-            const Color nose_col   = { 38, 28, 24, 255 };
-            const Color antler_col = { 218, 198, 152, 255 };
-
-            float graze = m.is_dying ? 0.0f : (m.wander_paused ? (std::sin(m.head_bob_phase) * 0.10f - 0.18f) : (std::sin(m.walk_phase) * 0.03f));
-            rlPushMatrix();
-                rlTranslatef(rpos.x, rpos.y, rpos.z);
-                rlRotatef(ryaw, 0.0f, 1.0f, 0.0f);
-                if (death_roll != 0.0f) rlRotatef(death_roll, 0.0f, 0.0f, 1.0f);
-
-                // 4 patas delgadas encajadas en hombros y cuartos traseros
-                draw_quadruped_leg({ -0.14f, 0.76f,  0.30f }, 0.76f, 0.075f, 0.048f, 0.08f,  quad_swing, coat_col, hoof_col, light, hurt_mix);
-                draw_quadruped_leg({  0.14f, 0.76f,  0.30f }, 0.76f, 0.075f, 0.048f, 0.08f, -quad_swing, coat_col, hoof_col, light, hurt_mix);
-                draw_quadruped_leg({ -0.14f, 0.76f, -0.30f }, 0.76f, 0.082f, 0.048f, 0.08f, -quad_swing, coat_col, hoof_col, light, hurt_mix);
-                draw_quadruped_leg({  0.14f, 0.76f, -0.30f }, 0.76f, 0.082f, 0.048f, 0.08f,  quad_swing, coat_col, hoof_col, light, hurt_mix);
-
-                // Cuerpo y vientre crema suave
-                draw_faceted_ellipsoid({ 0.0f, 0.80f, 0.0f }, 0.25f, 0.24f, 0.50f, 4, 8, coat_col, light, hurt_mix);
-                draw_faceted_ellipsoid({ 0.0f, 0.69f, 0.08f }, 0.18f, 0.14f, 0.34f, 3, 7, belly_col, light, hurt_mix);
-
-                // Cola blanca levantada
-                draw_faceted_cone({ 0.0f, 0.86f, -0.46f }, { 0.0f, 1.02f, -0.62f }, 0.075f, 6, tail_col, light, hurt_mix);
-
-                // Cuello elegante + cabeza esculpida + orejas + astas
-                Vector3 neck_top = { 0.0f, 1.24f + graze, 0.45f };
-                draw_faceted_taper({ 0.0f, 0.88f, 0.32f }, neck_top, 0.15f, 0.16f, 0.10f, 0.11f, 7, coat_col, light, hurt_mix);
-                draw_faceted_ellipsoid({ 0.0f, 1.26f + graze, 0.50f }, 0.125f, 0.12f, 0.16f, 3, 7, coat_col, light, hurt_mix);
-                // Hocico en cuña
-                draw_faceted_taper({ 0.0f, 1.25f + graze, 0.58f }, { 0.0f, 1.20f + graze, 0.76f }, 0.09f, 0.085f, 0.055f, 0.05f, 6, belly_col, light, hurt_mix);
-                draw_faceted_ellipsoid({ 0.0f, 1.21f + graze, 0.76f }, 0.045f, 0.036f, 0.036f, 2, 5, nose_col, light, hurt_mix);
-                // Ojos
-                draw_faceted_ellipsoid({ -0.095f, 1.29f + graze, 0.56f }, 0.025f, 0.028f, 0.025f, 2, 5, nose_col, 1.0f, hurt_mix);
-                draw_faceted_ellipsoid({  0.095f, 1.29f + graze, 0.56f }, 0.025f, 0.028f, 0.025f, 2, 5, nose_col, 1.0f, hurt_mix);
-                // Orejas punteadas
-                draw_faceted_cone({ -0.10f, 1.34f + graze, 0.45f }, { -0.22f, 1.46f + graze, 0.40f }, 0.05f, 5, coat_col, light, hurt_mix);
-                draw_faceted_cone({  0.10f, 1.34f + graze, 0.45f }, {  0.22f, 1.46f + graze, 0.40f }, 0.05f, 5, coat_col, light, hurt_mix);
-                // Astas ramificadas
-                draw_faceted_taper({ -0.06f, 1.36f + graze, 0.48f }, { -0.16f, 1.62f + graze, 0.43f }, 0.024f, 0.024f, 0.016f, 0.016f, 5, antler_col, light, hurt_mix);
-                draw_faceted_cone({ -0.12f, 1.50f + graze, 0.45f }, { -0.24f, 1.65f + graze, 0.52f }, 0.018f, 4, antler_col, light, hurt_mix);
-                draw_faceted_cone({ -0.15f, 1.58f + graze, 0.44f }, { -0.11f, 1.74f + graze, 0.38f }, 0.015f, 4, antler_col, light, hurt_mix);
-                draw_faceted_taper({  0.06f, 1.36f + graze, 0.48f }, {  0.16f, 1.62f + graze, 0.43f }, 0.024f, 0.024f, 0.016f, 0.016f, 5, antler_col, light, hurt_mix);
-                draw_faceted_cone({  0.12f, 1.50f + graze, 0.45f }, {  0.24f, 1.65f + graze, 0.52f }, 0.018f, 4, antler_col, light, hurt_mix);
-                draw_faceted_cone({  0.15f, 1.58f + graze, 0.44f }, {  0.11f, 1.74f + graze, 0.38f }, 0.015f, 4, antler_col, light, hurt_mix);
-            rlPopMatrix();
-        } else if (m.type == MobType::SHEEP) {
-            // "Oveja": vellon esponjoso de multiples elipsoides crema + cara oscura con orejas suaves
-            const Color wool_col   = { 240, 236, 226, 255 };
-            const Color wool_warm  = { 226, 220, 208, 255 };
-            const Color face_col   = { 76, 64, 58, 255 };
-            const Color leg_col    = { 64, 54, 50, 255 };
-            const Color eye_col    = { 24, 22, 22, 255 };
-
-            float graze = m.is_dying ? 0.0f : (m.wander_paused ? (std::sin(m.head_bob_phase) * 0.08f - 0.14f) : (std::sin(m.walk_phase) * 0.02f));
-            rlPushMatrix();
-                rlTranslatef(rpos.x, rpos.y, rpos.z);
-                rlRotatef(ryaw, 0.0f, 1.0f, 0.0f);
-                if (death_roll != 0.0f) rlRotatef(death_roll, 0.0f, 0.0f, 1.0f);
-
-                // 4 patas cortas oscuras encajadas en el vellon
-                draw_quadruped_leg({ -0.15f, 0.56f,  0.20f }, 0.56f, 0.075f, 0.055f, 0.05f,  quad_swing, leg_col, eye_col, light, hurt_mix);
-                draw_quadruped_leg({  0.15f, 0.56f,  0.20f }, 0.56f, 0.075f, 0.055f, 0.05f, -quad_swing, leg_col, eye_col, light, hurt_mix);
-                draw_quadruped_leg({ -0.15f, 0.56f, -0.20f }, 0.56f, 0.075f, 0.055f, 0.05f, -quad_swing, leg_col, eye_col, light, hurt_mix);
-                draw_quadruped_leg({  0.15f, 0.56f, -0.20f }, 0.56f, 0.075f, 0.055f, 0.05f,  quad_swing, leg_col, eye_col, light, hurt_mix);
-
-                // Cuerpo nube de lana
-                draw_faceted_ellipsoid({  0.0f,  0.68f,  0.0f  }, 0.34f, 0.28f, 0.42f, 4, 8, wool_col,  light, hurt_mix);
-                draw_faceted_ellipsoid({ -0.16f, 0.72f,  0.10f }, 0.24f, 0.23f, 0.26f, 3, 7, wool_warm, light, hurt_mix);
-                draw_faceted_ellipsoid({  0.16f, 0.72f, -0.08f }, 0.24f, 0.23f, 0.26f, 3, 7, wool_warm, light, hurt_mix);
-                draw_faceted_ellipsoid({  0.0f,  0.80f, -0.14f }, 0.26f, 0.22f, 0.26f, 3, 7, wool_col,  light, hurt_mix);
-                draw_faceted_ellipsoid({  0.0f,  0.68f, -0.43f }, 0.11f, 0.11f, 0.11f, 3, 6, wool_col,  light, hurt_mix); // colita
-
-                // Cabeza oscura + copete de lana + orejas caidas
-                draw_faceted_ellipsoid({ 0.0f, 0.84f + graze, 0.44f }, 0.15f, 0.14f, 0.18f, 3, 7, face_col, light, hurt_mix);
-                draw_faceted_ellipsoid({ 0.0f, 0.96f + graze, 0.41f }, 0.14f, 0.08f, 0.14f, 3, 6, wool_col, light, hurt_mix);
-                draw_faceted_taper({ -0.14f, 0.86f + graze, 0.42f }, { -0.23f, 0.74f + graze, 0.40f }, 0.045f, 0.055f, 0.030f, 0.035f, 5, face_col, light, hurt_mix);
-                draw_faceted_taper({  0.14f, 0.86f + graze, 0.42f }, {  0.23f, 0.74f + graze, 0.40f }, 0.045f, 0.055f, 0.030f, 0.035f, 5, face_col, light, hurt_mix);
-                draw_faceted_ellipsoid({ -0.11f, 0.87f + graze, 0.54f }, 0.028f, 0.028f, 0.025f, 2, 5, eye_col, 1.0f, hurt_mix);
-                draw_faceted_ellipsoid({  0.11f, 0.87f + graze, 0.54f }, 0.028f, 0.028f, 0.025f, 2, 5, eye_col, 1.0f, hurt_mix);
-            rlPopMatrix();
-        } else if (m.type == MobType::BOAR) {
-            // "Jabali": cuerpo robusto pardo, cresta de cerdas dorsal, hocico inclinado y colmillos curvados de marfil
-            const Color hide_col   = { 116, 72, 48, 255 };
-            const Color mane_col   = { 62, 38, 26, 255 };
-            const Color snout_col  = { 166, 108, 92, 255 };
-            const Color tusk_col   = { 242, 232, 200, 255 };
-            const Color hoof_col   = { 38, 28, 24, 255 };
-
-            float graze = m.is_dying ? 0.0f : (m.wander_paused ? (std::sin(m.head_bob_phase) * 0.06f - 0.10f) : 0.0f);
-            rlPushMatrix();
-                rlTranslatef(rpos.x, rpos.y, rpos.z);
-                rlRotatef(ryaw, 0.0f, 1.0f, 0.0f);
-                if (death_roll != 0.0f) rlRotatef(death_roll, 0.0f, 0.0f, 1.0f);
-
-                // 4 patas robustas encajadas en el cuerpo
-                draw_quadruped_leg({ -0.15f, 0.48f,  0.24f }, 0.48f, 0.085f, 0.060f, 0.06f,  quad_swing, hide_col, hoof_col, light, hurt_mix);
-                draw_quadruped_leg({  0.15f, 0.48f,  0.24f }, 0.48f, 0.085f, 0.060f, 0.06f, -quad_swing, hide_col, hoof_col, light, hurt_mix);
-                draw_quadruped_leg({ -0.15f, 0.48f, -0.24f }, 0.48f, 0.085f, 0.060f, 0.06f, -quad_swing, hide_col, hoof_col, light, hurt_mix);
-                draw_quadruped_leg({  0.15f, 0.48f, -0.24f }, 0.48f, 0.085f, 0.060f, 0.06f,  quad_swing, hide_col, hoof_col, light, hurt_mix);
-
-                // Barril del cuerpo y cresta dorsal de puas/cerdas
-                draw_faceted_ellipsoid({ 0.0f, 0.56f, 0.0f }, 0.28f, 0.24f, 0.42f, 4, 8, hide_col, light, hurt_mix);
-                draw_faceted_cone({ 0.0f, 0.74f,  0.18f }, { 0.0f, 0.89f,  0.10f }, 0.065f, 5, mane_col, light, hurt_mix);
-                draw_faceted_cone({ 0.0f, 0.76f,  0.00f }, { 0.0f, 0.90f, -0.07f }, 0.062f, 5, mane_col, light, hurt_mix);
-                draw_faceted_cone({ 0.0f, 0.74f, -0.17f }, { 0.0f, 0.86f, -0.24f }, 0.055f, 5, mane_col, light, hurt_mix);
-                // Colita corta
-                draw_faceted_cone({ 0.0f, 0.60f, -0.40f }, { 0.03f, 0.70f, -0.50f }, 0.035f, 5, mane_col, light, hurt_mix);
-
-                // Cabeza ancha, hocico y colmillos de marfil
-                draw_faceted_ellipsoid({ 0.0f, 0.62f + graze, 0.40f }, 0.19f, 0.17f, 0.18f, 3, 7, hide_col, light, hurt_mix);
-                draw_faceted_taper({ 0.0f, 0.58f + graze, 0.48f }, { 0.0f, 0.54f + graze, 0.68f }, 0.13f, 0.11f, 0.09f, 0.075f, 7, snout_col, light, hurt_mix);
-                draw_faceted_cone({ -0.09f, 0.52f + graze, 0.61f }, { -0.17f, 0.66f + graze, 0.67f }, 0.028f, 5, tusk_col, light, hurt_mix);
-                draw_faceted_cone({  0.09f, 0.52f + graze, 0.61f }, {  0.17f, 0.66f + graze, 0.67f }, 0.028f, 5, tusk_col, light, hurt_mix);
-                // Orejas y ojos
-                draw_faceted_cone({ -0.14f, 0.74f + graze, 0.34f }, { -0.24f, 0.84f + graze, 0.30f }, 0.055f, 5, mane_col, light, hurt_mix);
-                draw_faceted_cone({  0.14f, 0.74f + graze, 0.34f }, {  0.24f, 0.84f + graze, 0.30f }, 0.055f, 5, mane_col, light, hurt_mix);
-                draw_faceted_ellipsoid({ -0.14f, 0.66f + graze, 0.49f }, 0.028f, 0.026f, 0.024f, 2, 5, hoof_col, 1.0f, hurt_mix);
-                draw_faceted_ellipsoid({  0.14f, 0.66f + graze, 0.49f }, 0.028f, 0.026f, 0.024f, 2, 5, hoof_col, 1.0f, hurt_mix);
-            rlPopMatrix();
         }
-    }
+    };
 
-    // Pass 2: Capa gel translucida de los Slimes ("Gota Gelatinosa")
+    // Pass 1: Grupos opacos
+    draw_pass(false);
+
+    // Pass 2: Grupos translucidos (ej. capa externa del Slime)
     rlDisableDepthMask();
     rlEnableColorBlend();
-    for (const auto& m : mobs) {
-        if (m.type != MobType::SLIME) continue;
-        Vector3 rpos = Vector3Lerp(m.prev_pos, m.pos, partial_ticks);
-        if (Vector3DistanceSqr(rpos, camera.position) > 84.0f * 84.0f) continue;
-
-        float ryaw = lerp_angle_deg(m.prev_yaw, m.yaw, partial_ticks);
-        float light = sample_mob_light({ rpos.x, rpos.y + m.height * 0.55f, rpos.z });
-        float death_u = m.is_dying
-            ? std::clamp((m.prev_death_timer + (m.death_timer - m.prev_death_timer) * partial_ticks) / kDeathDuration, 0.0f, 1.0f)
-            : 0.0f;
-        float death_roll = m.is_dying ? ((1.0f - (1.0f - death_u) * (1.0f - death_u)) * 90.0f * m.death_fall_dir) : 0.0f;
-        float hurt_mix = m.is_dying ? 0.55f : ((m.hurt_timer > 0.20f) ? 0.55f : 0.0f);
-        float rsq = m.prev_squash_y + (m.squash_y - m.prev_squash_y) * partial_ticks;
-        float inv_xz = 1.0f / std::sqrt(std::max(0.35f, rsq));
-        float r = m.half_width;
-
-        rlPushMatrix();
-            rlTranslatef(rpos.x, rpos.y, rpos.z);
-            rlRotatef(ryaw, 0.0f, 1.0f, 0.0f);
-            if (death_roll != 0.0f) rlRotatef(death_roll, 0.0f, 0.0f, 1.0f);
-            rlScalef(inv_xz, rsq, inv_xz);
-            draw_faceted_dome({ 0.0f, 0.0f, 0.0f }, r, r * 1.82f, r, 4, 8, Color{ 92, 214, 114, 155 }, light, hurt_mix, 155);
-        rlPopMatrix();
-    }
+    draw_pass(true);
 
     rlEnableDepthMask();
     rlEnableBackfaceCulling();
