@@ -9,21 +9,10 @@
 class World;
 class ItemDropManager;
 
-enum class MobType : uint8_t {
-    ZOMBIE = 0,
-    SLIME = 1,
-    DEER = 2,
-    SHEEP = 3,
-    BOAR = 4
-};
-
-inline bool is_hostile_mob(MobType t) {
-    return t == MobType::ZOMBIE || t == MobType::SLIME;
-}
-
 struct MobEntity {
     int id = 0;
-    MobType type = MobType::ZOMBIE;
+    int def_idx = -1;
+    std::string type_id = "zombie";
 
     Vector3 pos = { 0.0f, 0.0f, 0.0f };      // Pies (centro inferior)
     Vector3 prev_pos = { 0.0f, 0.0f, 0.0f };
@@ -34,7 +23,7 @@ struct MobEntity {
 
     int health = 20;
     int max_health = 20;
-    int slime_size = 3;    // 3 = Grande, 2 = Mediano, 1 = Chico
+    int slime_size = 3;    // Variante de tamano (ej. Slime 3/2/1)
 
     float half_width = 0.34f;
     float height = 1.90f;
@@ -86,7 +75,9 @@ public:
     int clear_all();
     int active_count() const;
 
-    void spawn_mob(MobType type, Vector3 feet_pos, int slime_size = 3);
+    bool spawn_mob(const std::string& id_or_alias, Vector3 feet_pos, int size_override = 0);
+    void spawn_mob_idx(int def_idx, Vector3 feet_pos, int size_override = 0);
+    void on_definitions_reloaded();
 
     MobHitResult raycast(Vector3 origin, Vector3 dir, float max_dist) const;
 
@@ -97,7 +88,7 @@ public:
                     bool is_crit,
                     ItemDropManager& drops,
                     Vector3& out_hit_pos,
-                    MobType& out_type);
+                    Color& out_hit_color);
 
     void update(float dt,
                 World& world,

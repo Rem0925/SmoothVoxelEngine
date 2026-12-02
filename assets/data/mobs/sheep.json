@@ -1,0 +1,93 @@
+{
+  "id": "sheep",
+  "name": "Oveja",
+  "aliases": ["oveja"],
+  "hostile": false,
+  "behavior": "walker",
+  "health": 8,
+  "half_width": 0.42,
+  "height": 1.10,
+  "movement": {
+    "idle_speed": 1.35,
+    "active_speed": 4.00,
+    "can_graze_pause": true
+  },
+  "combat": {
+    "hit_particle_color": [225, 110, 95, 255]
+  },
+  "spawn": {
+    "enabled": true,
+    "weight": 0.36,
+    "pack_sizes": [
+      { "count": 2, "weight": 0.45 },
+      { "count": 3, "weight": 0.55 }
+    ]
+  },
+  "audio": {
+    "hurt": "animal_hurt",
+    "death": "animal_death",
+    "base_pitch": 1.0
+  },
+  "drops": [
+    { "type": "item", "item": "wool", "min": 1, "max": 2, "chance": 1.0 },
+    { "type": "item", "item": "raw_meat", "min": 1, "max": 1, "chance": 0.70 }
+  ],
+  "model": {
+    "texture": "",
+    "palette": {
+      "wool": [240, 236, 226, 255],
+      "wool_warm": [226, 220, 208, 255],
+      "face": [76, 64, 58, 255],
+      "leg": [64, 54, 50, 255],
+      "eye": [24, 22, 22, 255]
+    },
+    "groups": [
+      {
+        "name": "legs_pos",
+        "anim": "quad_leg",
+        "phase_sign": 1.0,
+        "amp": 24.0,
+        "parts": [
+          { "type": "quad_leg", "hip": [-0.15, 0.56, 0.20], "length": 0.56, "r_top": 0.075, "r_bot": 0.055, "hoof_h": 0.05, "color": "leg", "hoof_color": "eye" },
+          { "type": "quad_leg", "hip": [0.15, 0.56, -0.20], "length": 0.56, "r_top": 0.075, "r_bot": 0.055, "hoof_h": 0.05, "color": "leg", "hoof_color": "eye" }
+        ]
+      },
+      {
+        "name": "legs_neg",
+        "anim": "quad_leg",
+        "phase_sign": -1.0,
+        "amp": 24.0,
+        "parts": [
+          { "type": "quad_leg", "hip": [0.15, 0.56, 0.20], "length": 0.56, "r_top": 0.075, "r_bot": 0.055, "hoof_h": 0.05, "color": "leg", "hoof_color": "eye" },
+          { "type": "quad_leg", "hip": [-0.15, 0.56, -0.20], "length": 0.56, "r_top": 0.075, "r_bot": 0.055, "hoof_h": 0.05, "color": "leg", "hoof_color": "eye" }
+        ]
+      },
+      {
+        "name": "wool_body",
+        "anim": "none",
+        "parts": [
+          { "type": "ellipsoid", "center": [0.0, 0.68, 0.0], "radii": [0.34, 0.28, 0.42], "rings": 4, "segs": 8, "color": "wool" },
+          { "type": "ellipsoid", "center": [-0.16, 0.72, 0.10], "radii": [0.24, 0.23, 0.26], "rings": 3, "segs": 7, "color": "wool_warm" },
+          { "type": "ellipsoid", "center": [0.16, 0.72, -0.08], "radii": [0.24, 0.23, 0.26], "rings": 3, "segs": 7, "color": "wool_warm" },
+          { "type": "ellipsoid", "center": [0.0, 0.80, -0.14], "radii": [0.26, 0.22, 0.26], "rings": 3, "segs": 7, "color": "wool" },
+          { "type": "ellipsoid", "center": [0.0, 0.68, -0.43], "radii": [0.11, 0.11, 0.11], "rings": 3, "segs": 6, "color": "wool" }
+        ]
+      },
+      {
+        "name": "head",
+        "anim": "graze_head",
+        "pause_amp": 0.08,
+        "pause_bias": -0.14,
+        "walk_amp": 0.02,
+        "parts": [
+          { "type": "ellipsoid", "center": [0.0, 0.84, 0.44], "radii": [0.15, 0.14, 0.18], "rings": 3, "segs": 7, "color": "face" },
+          { "type": "ellipsoid", "center": [0.0, 0.96, 0.41], "radii": [0.14, 0.08, 0.14], "rings": 3, "segs": 6, "color": "wool" },
+          { "type": "taper", "base": [-0.14, 0.86, 0.42], "top": [-0.23, 0.74, 0.40], "r_bot": [0.045, 0.055], "r_top": [0.030, 0.035], "segs": 5, "color": "face" },
+          { "type": "taper", "base": [0.14, 0.86, 0.42], "top": [0.23, 0.74, 0.40], "r_bot": [0.045, 0.055], "r_top": [0.030, 0.035], "segs": 5, "color": "face" },
+          { "type": "ellipsoid", "center": [-0.11, 0.87, 0.54], "radii": [0.028, 0.028, 0.025], "rings": 2, "segs": 5, "color": "eye", "emissive": true },
+          { "type": "ellipsoid", "center": [0.11, 0.87, 0.54], "radii": [0.028, 0.028, 0.025], "rings": 2, "segs": 5, "color": "eye", "emissive": true }
+        ]
+      }
+    ]
+  }
+}

@@ -17,12 +17,13 @@ SmoothVoxelEngine/
 │   │   ├── json.hpp                 # nlohmann::json single-header
 │   │   └── sqlite3.h                # Cabecera SQLite embebida
 │   ├── data/
-│   │   ├── BlockRegistry.hpp        # Carga data-driven desde assets/data/{blocks,items,tools,recipes}
+│   │   ├── BlockRegistry.hpp        # Carga data-driven desde assets/data/{blocks,items,tools,recipes,mobs}
 │   │   ├── ChunkCodec.hpp           # Compresion binaria sin perdida SVE1 (SoA + RLE) y --verify-codec
 │   │   ├── DatabaseIO.hpp           # Lectura/escritura asincrona SQLite WAL + indice de chunks y contenedores
+│   │   ├── MobRegistry.hpp          # Registro data-driven por mob (assets/data/mobs/*.json) + --verify-mobs
 │   │   └── ResourcePackManager.hpp  # Atlas dinamico de bloques/items y soporte de resource packs MC
 │   ├── gameplay/
-│   │   ├── CommandHandler.hpp       # Interprete de comandos (/tp, /time, /give, /summon, /killmobs, /rd, /chunks)
+│   │   ├── CommandHandler.hpp       # Interprete de comandos (/tp, /time, /give, /summon, /reloadmobs, /killmobs, /rd, /chunks)
 │   │   ├── ItemDrop.hpp             # Entidades 3D caidas con fisica, flotacion, stacking y magnetismo
 │   │   ├── ItemModel3D.hpp          # Modelos 3D para drops e iconos compuestos
 │   │   ├── MobSystem.hpp            # Mobs 3D estilizados (Zombie, Slime), IA, fisicas, combate y drops
@@ -89,6 +90,7 @@ if ($LASTEXITCODE -eq 0) { cmake --build build }
 # Verificar paridad 1:1 CPU vs GPU Compute Marching Cubes y codec de chunks
 Push-Location build
 .\SmoothVoxelEngine_CPP.exe --verify-codec
+.\SmoothVoxelEngine_CPP.exe --verify-mobs
 .\SmoothVoxelEngine_CPP.exe --verify-gpu-mc --backend=dx12
 .\SmoothVoxelEngine_CPP.exe --verify-gpu-mc --backend=vulkan
 .\SmoothVoxelEngine_CPP.exe --verify-gpu-mc --backend=gl
@@ -140,7 +142,7 @@ Nota de shaders/assets: el ejecutable lee desde su directorio de trabajo (`build
 ### 5. Compresion de Chunks (`ChunkCodec`), Persistencia de Hornos y Mobs (`MobSystem`)
 *   **Compresion sin perdida `SVE1` (`ChunkCodec`):** `Chunk::generate_thread` y `Chunk::save_to_disk` comprimen el arreglo de voxels mediante cabecera `"SVE1"` (8B) + 4 streams *Structure-of-Arrays* con RLE (`block`, `water`, `rotation` en byte-RLE y `density` en word-RLE de 32 bits exacto en bits). `DatabaseIO::load_chunk_voxels` decodifica `"SVE1"` manteniendo retrocompatibilidad completa con blobs sin comprimir (8B/voxel y legado 5B/voxel).
 *   **Persistencia de Cofres y Hornos (`main.cpp`, `UICrafting.cpp`):** `save_containers_to_db` / `enqueue_containers_autosave` / `load_containers_from_db` persisten tanto `world_chests` como `world_furnaces` (`input`, `fuel`, `output`, `burn_ticks`, `max_burn_ticks`, `cook_ticks`) en SQLite (tanto en el auto-guardado asincrono de 5s como al cerrar mundo). Al romper un cofre o horno, su contenido cae como `ItemDrop` y se elimina su registro en SQLite. `Cubo de Lava` funciona como combustible de `20000` ticks dejando `Cubo Vacio`.
-*   **Mobs 3D Low-Poly y Combate (`MobSystem`):**
-    *   **Estetica organica low-poly:** Geometria procedimental `RL_TRIANGLES` con normales geometricas (elipsoides, domos, extremidades ahusadas, astas/colmillos en conos), iluminada por `VoxelLighting` y destello rojo al impacto. Incluye hostiles (`Zombie` "Caminante Musgoso" y `Slime` "Gota Gelatinosa" con nucleo cristalino y domo translucido elastico) y fauna pasiva diurna (`Deer` / Ciervo, `Sheep` / Oveja y `Boar` / Jabali).
-    *   **IA, Fisicas suaves y Anti-apilado:** Muestreo continuo de superficie compartido con `PlayerPhysics` (`step_h = 0.55`, biseccion sobre `sample_density_trilinear`, salto solo ante bloques reales de 1 bloque con `jump_cooldown = 0.85s`), rango de aggro con histeresis para hostiles (`13m/20m` Zombie, `10m/16m` Slime), spawning natural estilo Minecraft en manadas/grupos y cuevas oscuras dentro de los chunks simulados (`Config::get_simulation_distance()`, tope `18/18`, espaciado >= 18m por grupo), animacion de muerte con tinte rojo, caida lateral a 90° (`0.85s`) y humo final, cooldown de combate Minecraft 1.9+ con indicador bajo la mira y descenso del arma, flanqueo al perseguir, resolucion de colisiones mob-vs-mob y mob-vs-jugador, audio dedicado solo para dano/muerte (`assets/audio/mob_*_{hurt,death}.wav`, sin sonidos ambientales), drops propios (`ITEM_RAW_MEAT` cocinable a `ITEM_COOKED_MEAT` en horno, `ITEM_WOOL`, `ITEM_LEATHER`, `ITEM_SLIMEBALL`) y comandos `/summon <zombie|slime [1-3]|deer|sheep|boar>` y `/killmobs`.
+*   **Mobs 3D Low-Poly Data-Driven y Combate (`MobRegistry`, `MobSystem`):**
+    *   **Definicion por archivo (`assets/data/mobs/*.json`):** Cada mob (`zombie.json`, `slime.json`, `deer.json`, `sheep.json`, `boar.json`) vive en su propio JSON escalable con stats, variantes de tamano, audio, drops, spawning ponderado, textura `.png` opcional, paleta de colores y arbol de grupos animados (`biped_leg`, `biped_arm`, `quad_leg`, `graze_head`, `burn_only`, pases `opaque`/`translucent`) compuestos por primitivas `RL_TRIANGLES` (`ellipsoid`, `dome`, `taper`, `cone`, `quad_leg`) con normales geometricas y UVs. Permite agregar/editar mobs en caliente con `/reloadmobs`.
+    *   **IA, Fisicas suaves y Anti-apilado:** Muestreo continuo de superficie compartido con `PlayerPhysics` (`step_h = 0.55`, biseccion sobre `sample_density_trilinear`, salto solo ante bloques reales de 1 bloque con `jump_cooldown = 0.85s`), rango de aggro con histeresis para hostiles (`13m/20m` Zombie, `10m/16m` Slime), spawning natural estilo Minecraft en manadas/grupos y cuevas oscuras dentro de los chunks simulados (`Config::get_simulation_distance()`, tope `18/18`, espaciado >= 18m por grupo), animacion de muerte con tinte rojo, caida lateral a 90° (`0.85s`) y humo final, cooldown de combate Minecraft 1.9+ con indicador bajo la mira y descenso del arma, flanqueo al perseguir, resolucion de colisiones mob-vs-mob y mob-vs-jugador, audio dedicado solo para dano/muerte (`assets/audio/mob_*_{hurt,death}.wav`, sin sonidos ambientales), drops propios (`ITEM_RAW_MEAT` cocinable a `ITEM_COOKED_MEAT` en horno, `ITEM_WOOL`, `ITEM_LEATHER`, `ITEM_SLIMEBALL`) y comandos `/summon <mob> [tam]`, `/reloadmobs` y `/killmobs`.
 *   **Desaparicion natural de hojas (`World::tick_leaf_decay`):** Al talar troncos (`WOOD` / `BIRCH_WOOD`), `World::set_block` agenda hojas cercanas (`LEAVES` sin bit de persistencia `0x10` en `rotation`, preservado al colocarlas el jugador) para verificar soporte conectado mediante BFS Manhattan-7 hacia troncos; las hojas huerfanas desaparecen gradualmente (hasta `3` por tick), propagan a vecinas, sueltan particulas de follaje y pueden dropear `Manzana` (5%) o `Palo` (4%).

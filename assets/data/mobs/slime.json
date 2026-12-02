@@ -1,0 +1,86 @@
+{
+  "id": "slime",
+  "name": "Slime",
+  "aliases": [],
+  "hostile": true,
+  "behavior": "slime",
+  "health": 16,
+  "half_width": 0.56,
+  "height": 1.04,
+  "size_variants": [
+    { "size": 3, "health": 16, "half_width": 0.56, "height": 1.04, "attack_damage": 3, "split_count": 2 },
+    { "size": 2, "health": 8,  "half_width": 0.38, "height": 0.72, "attack_damage": 2, "split_count": 2 },
+    { "size": 1, "health": 4,  "half_width": 0.24, "height": 0.46, "attack_damage": 1, "split_count": 0 }
+  ],
+  "movement": {
+    "idle_speed": 1.50,
+    "active_speed": 2.35,
+    "active_speed_per_size": 0.35,
+    "can_graze_pause": false,
+    "hop_vel_base": 5.4,
+    "hop_vel_per_size": 0.45
+  },
+  "combat": {
+    "attack_damage": 3,
+    "attack_cooldown": 0.85,
+    "attack_reach": 0.88,
+    "aggro_start": 10.0,
+    "aggro_lose": 16.0,
+    "burns_in_daylight": false,
+    "death_message": "Aplastado por un Slime",
+    "hit_particle_color": [90, 220, 110, 255]
+  },
+  "spawn": {
+    "enabled": true,
+    "weight": 0.28,
+    "sizes": [3, 2],
+    "pack_sizes": [
+      { "count": 1, "weight": 0.60 },
+      { "count": 2, "weight": 0.40 }
+    ]
+  },
+  "audio": {
+    "hurt": "slime_hurt",
+    "death": "slime_death",
+    "base_pitch": 0.85,
+    "pitch_per_size_down": 0.22
+  },
+  "drops": [
+    { "type": "item", "item": "slimeball", "min": 1, "max": 1, "chance": 1.0, "max_size": 1 },
+    { "type": "item", "item": "apple", "min": 1, "max": 1, "chance": 0.20, "max_size": 1 }
+  ],
+  "model": {
+    "texture": "",
+    "scale_by_half_width": true,
+    "squash_stretch": true,
+    "palette": {
+      "core": [46, 128, 62, 255],
+      "bubble": [132, 224, 138, 255],
+      "eye": [14, 28, 18, 255],
+      "gel": [92, 214, 114, 155]
+    },
+    "groups": [
+      {
+        "name": "inner_core",
+        "anim": "none",
+        "pass": "opaque",
+        "parts": [
+          { "type": "ellipsoid", "center": [0.0, 0.72, -0.04], "radii": [0.44, 0.42, 0.42], "rings": 3, "segs": 7, "color": "core" },
+          { "type": "ellipsoid", "center": [-0.34, 0.46, 0.18], "radii": [0.12, 0.12, 0.12], "rings": 2, "segs": 5, "color": "bubble" },
+          { "type": "ellipsoid", "center": [0.32, 0.98, -0.15], "radii": [0.10, 0.10, 0.10], "rings": 2, "segs": 5, "color": "bubble" },
+          { "type": "ellipsoid", "center": [-0.26, 0.86, 0.56], "radii": [0.10, 0.12, 0.06], "rings": 2, "segs": 6, "color": "eye", "emissive": true },
+          { "type": "ellipsoid", "center": [0.26, 0.86, 0.56], "radii": [0.10, 0.12, 0.06], "rings": 2, "segs": 6, "color": "eye", "emissive": true },
+          { "type": "ellipsoid", "center": [0.0, 0.52, 0.62], "radii": [0.16, 0.07, 0.05], "rings": 2, "segs": 6, "color": "eye", "emissive": true }
+        ]
+      },
+      {
+        "name": "outer_dome",
+        "anim": "none",
+        "pass": "translucent",
+        "parts": [
+          { "type": "dome", "base": [0.0, 0.0, 0.0], "radii": [1.0, 1.82, 1.0], "rings": 4, "segs": 8, "color": "gel", "alpha": 155 }
+        ]
+      }
+    ]
+  }
+}

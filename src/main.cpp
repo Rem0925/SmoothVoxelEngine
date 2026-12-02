@@ -8,6 +8,7 @@
 #include <chrono>
 #include "core/Config.hpp"
 #include "data/BlockRegistry.hpp"
+#include "data/MobRegistry.hpp"
 #include "world/MarchingCubes.hpp"
 #include "generation/Biome.hpp"
 #include "generation/Noise.hpp"
@@ -80,6 +81,7 @@ int main(int argc, char** argv) {
     bool cli_cpu_meshing = false;
     bool cli_verify_gpu_mc = false;
     bool cli_verify_codec = false;
+    bool cli_verify_mobs = false;
     bool cli_capture_panorama = false;
     std::string cli_panorama_dir = "assets/panorama";
     bool cli_panorama_custom_dir = false;
@@ -95,6 +97,8 @@ int main(int argc, char** argv) {
             cli_verify_gpu_mc = true;
         } else if (arg == "--verify-codec") {
             cli_verify_codec = true;
+        } else if (arg == "--verify-mobs") {
+            cli_verify_mobs = true;
         } else if (arg == "--capture-panorama") {
             cli_capture_panorama = true;
         } else if (arg.rfind("--capture-panorama=", 0) == 0) {
@@ -108,6 +112,9 @@ int main(int argc, char** argv) {
 
     if (cli_verify_codec) {
         return ChunkCodec::run_self_test() ? 0 : 1;
+    }
+    if (cli_verify_mobs) {
+        return MobRegistry::run_self_test() ? 0 : 1;
     }
 
     GpuContext gpu_ctx;
@@ -144,6 +151,7 @@ int main(int argc, char** argv) {
             return 1;
         }
         BlockRegistry::load_all("assets/data");
+    MobRegistry::load_textures();
     MenuOptions::load_settings();
         GpuMarchingCubes gpu_mc_test;
         if (!gpu_mc_test.init(gpu_ctx, "assets/shaders/compute_marching_cubes.wgsl")) {
@@ -377,6 +385,7 @@ int main(int argc, char** argv) {
     AudioManager::get().init();
 
     BlockRegistry::load_all("assets/data");
+    MobRegistry::load_textures();
     MenuOptions::load_settings();
     
     ResourcePackManager res_pack;
@@ -1370,16 +1379,13 @@ int main(int argc, char** argv) {
                     float kb_strength = (charge >= 0.9f) ? (is_crit ? 9.5f : 7.0f) : (2.2f + 4.0f * charge);
 
                     Vector3 hit_pos = mob_aim.hit_point;
-                    MobType hit_type = MobType::ZOMBIE;
-                    if (mob_system.damage_mob(mob_aim.mob_id, final_dmg, forward, kb_strength, is_crit, item_drops, hit_pos, hit_type)) {
+                    Color hit_color = Color{ 205, 55, 55, 255 };
+                    if (mob_system.damage_mob(mob_aim.mob_id, final_dmg, forward, kb_strength, is_crit, item_drops, hit_pos, hit_color)) {
                         if (held_tool) {
                             held_tool->durability_current--;
                             if (held_tool->durability_current <= 0) ui.remove_active_tool();
                         }
-                        Color pcol = is_crit ? Color{ 255, 215, 70, 255 }
-                                             : ((hit_type == MobType::SLIME) ? Color{ 90, 220, 110, 255 }
-                                             : ((hit_type == MobType::ZOMBIE) ? Color{ 165, 45, 55, 255 }
-                                             : Color{ 225, 110, 95, 255 }));
+                        Color pcol = is_crit ? Color{ 255, 215, 70, 255 } : hit_color;
                         int cnt = is_crit ? 12 : 7;
                         for (int ci = 0; ci < cnt; ++ci) {
                             MiningChip chip;
@@ -2393,6 +2399,7 @@ int main(int argc, char** argv) {
     gpu_mc.shutdown();
 
     ItemModel3D::get().cleanup();
+    MobRegistry::unload_textures();
     UnloadTexture(spritesheet);
     UnloadTexture(spritesheet_items);
     UnloadTexture(tex_sun);
