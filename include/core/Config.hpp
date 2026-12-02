@@ -31,7 +31,8 @@ namespace Config {
     constexpr int NUM_SUBCHUNKS = GRID_Y / SUBCHUNK_SIZE; // 8 secciones verticales de 16x16x16
     constexpr float ISO_SURFACE = 0.0f;
 
-    constexpr int WORLD_SEED = 414432;
+    constexpr int DEFAULT_WORLD_SEED = 414432;
+    inline int WORLD_SEED = DEFAULT_WORLD_SEED;
     
     constexpr int MAX_FPS = 0; // 0 = sin limite de FPS; simulacion en ticks fijos a 20 TPS
     constexpr int MIN_RENDER_DISTANCE = 2;
@@ -89,6 +90,12 @@ namespace Config {
         ITEM_APPLE = 8,
         ITEM_BUCKET_EMPTY = 9,
         ITEM_BUCKET_WATER = 10,
+        ITEM_BUCKET_LAVA = 11,
+        ITEM_RAW_MEAT = 12,
+        ITEM_COOKED_MEAT = 13,
+        ITEM_WOOL = 14,
+        ITEM_LEATHER = 15,
+        ITEM_SLIMEBALL = 16,
         ITEM_COUNT
     };
 
@@ -142,8 +149,13 @@ namespace Config {
         FURNACE = 29,
         CRAFTING_TABLE = 30,
         GLASS = 31,
+        LAVA = 32,
         AIR = 255
     };
+
+    inline bool is_fluid_block(uint8_t b) {
+        return b == WATER || b == LAVA;
+    }
 
     // ===================== HERRAMIENTAS (enums antes de BLOCKS) =====================
 

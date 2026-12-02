@@ -21,5 +21,6 @@ void DrawFirstPersonViewmodel(
     bool is_mining,
     float mining_progress,
     bool is_grounded,
-    float dt
+    float dt,
+    float attack_charge = 1.0f
 );

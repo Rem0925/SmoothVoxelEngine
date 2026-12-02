@@ -94,6 +94,7 @@ public:
     void open_chest(Vector3 pos);
     void open_furnace(Vector3 pos);
     void close_ui();
+    void reset_for_world();
     void select_slot(int index);
 
     // Herramientas

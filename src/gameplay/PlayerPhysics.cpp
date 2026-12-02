@@ -22,7 +22,7 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
                 int by = (int)std::floor(y + 0.5f);
                 int bz = (int)std::floor(z + 0.5f);
                 uint8_t b = world.get_block(bx, by, bz);
-                if (b != Config::AIR && b != Config::WATER && Config::BLOCKS.count(b)) {
+                if (b != Config::AIR && !Config::is_fluid_block(b) && Config::BLOCKS.count(b)) {
                     const auto& bt = Config::BLOCKS.at(b);
                     if (bt.shape != Config::SHAPE_TERRAIN) {
                         if (bt.shape == Config::SHAPE_DOOR) {
@@ -87,7 +87,7 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
                 for (int dy = -1; dy <= 1; dy++) {
                     int by = (int)std::floor(ref_feet_y + 0.5f) + dy;
                     uint8_t b = world.get_block(bx, by, bz);
-                    if (b != Config::AIR && b != Config::WATER && Config::BLOCKS.count(b)) {
+                    if (b != Config::AIR && !Config::is_fluid_block(b) && Config::BLOCKS.count(b)) {
                         const auto& bt = Config::BLOCKS.at(b);
                         if (bt.shape != Config::SHAPE_TERRAIN && bt.shape != Config::SHAPE_TORCH && bt.shape != Config::SHAPE_FLUID) {
                             if (b == Config::DOOR_WOOD && (world.get_rotation(bx, by, bz) & 4)) continue;
@@ -145,21 +145,29 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
             // Comprobar estado de inmersión 3D exacto (pies en charcos, cuerpo en agua, cabeza sumergida)
             bool feet_in_water = false, body_in_water = false, head_underwater = false;
             world.query_water_state(camera.position, feet_bottom, feet_in_water, body_in_water, head_underwater);
+            bool in_lava = false, head_in_lava = false;
+            world.query_lava_state(camera.position, feet_bottom, in_lava, head_in_lava);
             state.feet_in_water = feet_in_water;
             state.body_in_water = body_in_water;
             state.head_in_water = head_underwater;
+            state.in_lava = in_lava;
+            state.head_in_lava = head_in_lava;
             bool in_water = (feet_in_water || body_in_water);
+            bool in_fluid = (in_water || in_lava);
             if (in_water) {
                 state.fall_distance = 0.0f;
                 if (state.player_vel_y < -4.5f) state.player_vel_y = -4.5f;
+            } else if (in_lava) {
+                state.fall_distance *= 0.5f;
+                if (state.player_vel_y < -2.2f) state.player_vel_y = -2.2f;
             }
 
             float prev_cam_y = camera.position.y;
-            state.player_vel_y -= 30.0f * dt;
+            state.player_vel_y -= (in_lava ? 10.0f : 30.0f) * dt;
             camera.position.y += state.player_vel_y * dt;
 
-            // Acumular distancia de caída hacia abajo si no está en agua
-            if (!in_water && camera.position.y < prev_cam_y) {
+            // Acumular distancia de caida hacia abajo si no esta en fluido
+            if (!in_fluid && camera.position.y < prev_cam_y) {
                 state.fall_distance += (prev_cam_y - camera.position.y);
             } else if (state.player_vel_y > 0.0f) {
                 state.fall_distance = 0.0f;
@@ -193,10 +201,12 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
                 }
             }
 
-            if (state.is_grounded && !body_in_water && jump_pressed) {
+            if (state.is_grounded && !body_in_water && !in_lava && jump_pressed) {
                 state.player_vel_y = 10.5f;
             } else if (body_in_water && jump_held) {
                 state.player_vel_y = (!head_underwater) ? 5.6f : 4.2f;
+            } else if (in_lava && jump_held) {
+                state.player_vel_y = (!head_in_lava) ? 3.2f : 2.2f;
             }
 
             if (camera.position.y < -20.0f) {

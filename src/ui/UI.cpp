@@ -66,6 +66,24 @@ void UI::close_ui() {
     DisableCursor();
 }
 
+void UI::reset_for_world() {
+    cancel_drag();
+    mode = UI_MODE_CLOSED;
+    is_open = false;
+    hammer_mode = 0;
+    selected_slot = 0;
+    selected_tool_idx = -1;
+    slots.assign(10, InventorySlot{ AIR, "", 0 });
+    slots[0] = { AIR, "Mano", -1 };
+    storage.assign(27, InventorySlot{ AIR, "", 0 });
+    tool_inventory.clear();
+    world_chests.clear();
+    world_furnaces.clear();
+    craft_category = 0;
+    craft_scroll_offset = 0;
+    tooltip_text.clear();
+}
+
 void UI::select_slot(int index) {
     selected_slot = index % 10;
 }

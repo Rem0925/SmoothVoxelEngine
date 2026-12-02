@@ -57,6 +57,13 @@ void AudioManager::init() {
     load_sound(SoundType::PLAYER_HURT, "assets/audio/hurt.wav");
     load_sound(SoundType::PLAYER_EAT,  "assets/audio/eat.wav");
 
+    load_sound(SoundType::MOB_ZOMBIE_HURT,  "assets/audio/mob_zombie_hurt.wav");
+    load_sound(SoundType::MOB_ZOMBIE_DEATH, "assets/audio/mob_zombie_death.wav");
+    load_sound(SoundType::MOB_SLIME_HURT,   "assets/audio/mob_slime_hurt.wav");
+    load_sound(SoundType::MOB_SLIME_DEATH,  "assets/audio/mob_slime_death.wav");
+    load_sound(SoundType::MOB_ANIMAL_HURT,  "assets/audio/mob_animal_hurt.wav");
+    load_sound(SoundType::MOB_ANIMAL_DEATH, "assets/audio/mob_animal_death.wav");
+
     std::cout << "[Audio] Sistema de audio inicializado con exito (" << sounds.size() << " sonidos cargados)." << std::endl;
 }
 
@@ -82,13 +89,13 @@ void AudioManager::set_master_volume(float vol) {
     }
 }
 
-void AudioManager::play(SoundType type, float volume, float pitch_var) {
+void AudioManager::play(SoundType type, float volume, float pitch_var, float base_pitch) {
     if (!initialized) return;
     auto it = sounds.find(type);
     if (it == sounds.end() || it->second.frameCount == 0) return;
 
     Sound& snd = it->second;
-    float pitch = 1.0f + Config::rand_float(-pitch_var, pitch_var);
+    float pitch = std::clamp(base_pitch + Config::rand_float(-pitch_var, pitch_var), 0.35f, 2.5f);
     SetSoundPitch(snd, pitch);
     SetSoundVolume(snd, std::clamp(volume, 0.0f, 1.0f));
     PlaySound(snd);

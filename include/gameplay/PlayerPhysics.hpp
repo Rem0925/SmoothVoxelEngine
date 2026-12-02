@@ -14,6 +14,8 @@ struct PlayerPhysicsState {
     bool feet_in_water = false;
     bool body_in_water = false;
     bool head_in_water = false;
+    bool in_lava = false;
+    bool head_in_lava = false;
 };
 
 // pre_move_pos = position before WASD (for collision fallback)

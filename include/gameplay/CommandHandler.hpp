@@ -4,6 +4,8 @@
 #include "ui/Chat.hpp"
 #include "ui/UI.hpp"
 
+class MobSystem;
+
 namespace CommandHandler {
-    void process(Chat& chat, float& day_time, Camera3D& camera, bool& spectator_mode, float& player_vel_y, UI& ui, bool& show_chunks);
+    void process(Chat& chat, float& day_time, Camera3D& camera, bool& spectator_mode, float& player_vel_y, UI& ui, bool& show_chunks, MobSystem* mobs = nullptr);
 }

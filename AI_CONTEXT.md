@@ -1,215 +1,146 @@
 # Smooth Voxel Engine - Contexto y Arquitectura para IA (AI Context)
 
 ## Proposito de este archivo
-Este documento explica la arquitectura y el funcionamiento interno del **Smooth Voxel Engine**. Sirve como un mapa mental detallado para que cualquier asistente de IA o desarrollador entienda como interactuan los sistemas principales del codigo, facilitando la adicion de nuevas características, la depuracion y el mantenimiento.
+Este documento describe la arquitectura real y actualizada de **SmoothVoxelEngine**, sirviendo como mapa tecnico para cualquier desarrollador o asistente de IA que necesite entender, extender o depurar sus sistemas.
 
 ---
 
-## Estructura de Archivos
+## Estructura del Proyecto
 
 ```
-SmoothVoxelEngine_CPP/
+SmoothVoxelEngine/
 ├── include/
-│   ├── Config.hpp              # Constantes, tipos de bloque/herramienta, RNG, defines globales
-│   ├── World.hpp               # Clase World: chunks, terreno, iluminacion, simulacion agua
-│   ├── Chunk.hpp               # Clase Chunk: voxels, mashing, mesh data, OpenGL
-│   ├── BlockRegistry.hpp       # Registro data-driven: carga JSON de blocks/items/tools/recipes
-│   ├── UI.hpp                  # Interfaz de usuario: hotbar, inventario, crafting, cofres, hornos
-│   ├── Chat.hpp                # Sistema de chat/consola
-│   ├── CommandHandler.hpp      # Procesamiento de comandos de consola
-│   ├── ItemDrop.hpp            # Entidades de items flotantes en el mundo
-│   ├── ItemModel3D.hpp         # Modelos 3D para items (rocas facetadas, modelos compuestos)
-│   ├── VoxelLighting.hpp       # Motor de iluminacion voxel dual (sol + bloques)
-│   ├── MarchingCubes.hpp       # Generacion de malla isosuperficie
-│   ├── Biome.hpp               # Sistema de biomas procedural
-│   ├── Caves.hpp               # Generador de cuevas 3D (gusanos Perlin)
-│   ├── Noise.hpp               # Ruido Perlin/Simplex multicapa
-│   ├── DatabaseIO.hpp          # SQLite WAL async, worker thread dedicado
-│   ├── ThreadPool.hpp          # Pool de hilos con cola de tareas
-│   ├── ResourcePackManager.hpp # Gestion de resource packs (atlas, texturas)
-│   ├── MenuManager.hpp         # Manager de menus (pausa, opciones, resource packs)
-│   ├── MenuPause.hpp           # Menu de pausa
-│   ├── MenuOptions.hpp         # Menu de opciones/video/audio
-│   ├── MenuResourcePacks.hpp   # Selector de resource packs
-│   ├── MenuTheme.hpp           # Colores y utilidades compartidas entre menus
-│   ├── rendering/
-│   │   ├── Raycast.hpp         # Raycast voxel suave (VoxelRaycastSmooth)
-│   │   ├── Skybox.hpp          # DrawSkybox: cubo de cielo 6 caras
-│   │   ├── Viewmodel.hpp       # DrawFirstPersonViewmodel: mano y objeto en primera persona
-│   │   ├── BlockHighlight.hpp  # DrawBlockHighlight: preview holografico de colocacion/minado
-│   │   ├── CelestialRenderer.hpp # DrawCelestialScene: sol, luna, nubes, cielo shader
-│   │   └── ChunkDebugDraw.hpp  # DrawChunkDebug: limites de chunks/sub-chunks (F3+G)
-│   ├── UI/
-│   │   └── DebugOverlay.hpp    # DrawDebugOverlay: pantalla F3 estilo Minecraft
-│   └── gameplay/
-│       ├── PlayerPhysics.hpp   # UpdatePlayerPhysics: colisiones, gravedad, escalado suave
-│       └── PlayerSaveData.hpp  # load/save_player_data: persistencia JSON del jugador
-├── src/
-│   ├── main.cpp                # Game loop principal (~730 lineas)
-│   ├── World.cpp               # Mundo, chunks, agua, iluminacion
-│   ├── Chunk.cpp               # Terrain meshing, meshing de construccion, DB I/O
-│   ├── UI.cpp                  # HUD, inventario, crafting, drag-and-drop
-│   ├── ItemDrop.cpp            # Fisica de drops, stacking, magnetismo
-│   ├── ItemModel3D.cpp         # Modelos 3D de items
-│   ├── VoxelLighting.cpp       # Iluminacion dual canal, BFS, muestreo trilineal
-│   ├── MarchingCubes.cpp       # Generacion de vertices/normales/UVs
-│   ├── Biome.cpp               # Evaluacion de biomas, tintes biomicos
-│   ├── Caves.cpp               # Gusanos de cueva 3D
-│   ├── Noise.cpp               # Perlin/Simplex, fractal
-│   ├── DatabaseIO.cpp          # SQLite, batch writes, WAL
-│   ├── BlockRegistry.cpp       # Parser JSON de blocks/items/tools/recipes
-│   ├── Chat.cpp                # Input/output de chat
-│   ├── CommandHandler.cpp      # Interpreter de comandos
-│   ├── ResourcePackManager.cpp # Carga de packs, atlas, override
-│   ├── MenuManager.cpp         # Navegacion entre menus
-│   ├── MenuPause.cpp           # Botones de pausa
-│   ├── MenuOptions.cpp         # Opciones de video/audio
-│   ├── MenuResourcePacks.cpp   # Selector de packs
-│   ├── rendering/
-│   │   ├── Raycast.cpp         # Raycast voxel con suavizado
-│   │   ├── Skybox.cpp          # Renderizado de cielo cubemap
-│   │   ├── Viewmodel.cpp       # Mano en primera persona con vista
-│   │   ├── BlockHighlight.cpp  # Preview holografico con Marching Cubes en vivo
-│   │   ├── CelestialRenderer.cpp # Sol, luna, nubes, shader de cielo
-│   │   └── ChunkDebugDraw.cpp  # Wireframe de chunks/sub-chunks
-│   ├── UI/
-│   │   └── DebugOverlay.cpp    # HUD de debug F3
+│   ├── core/
+│   │   ├── AudioManager.hpp         # Audio 3D/SFX por tipo de bloque y estado del jugador
+│   │   ├── Config.hpp               # Constantes, BlockID, ItemID, seed dinamico, distancia render/sim
+│   │   ├── ThreadPool.hpp           # Pool de hilos trabajador para generacion y remesh de chunks
+│   │   ├── json.hpp                 # nlohmann::json single-header
+│   │   └── sqlite3.h                # Cabecera SQLite embebida
+│   ├── data/
+│   │   ├── BlockRegistry.hpp        # Carga data-driven desde assets/data/{blocks,items,tools,recipes}
+│   │   ├── ChunkCodec.hpp           # Compresion binaria sin perdida SVE1 (SoA + RLE) y --verify-codec
+│   │   ├── DatabaseIO.hpp           # Lectura/escritura asincrona SQLite WAL + indice de chunks y contenedores
+│   │   └── ResourcePackManager.hpp  # Atlas dinamico de bloques/items y soporte de resource packs MC
 │   ├── gameplay/
-│   │   ├── PlayerPhysics.cpp   # Fisicas completas del jugador
-│   │   └── PlayerSaveData.cpp  # Carga/guardado JSON del jugador
-│   └── sqlite3.c               # SQLite amalgamation
+│   │   ├── CommandHandler.hpp       # Interprete de comandos (/tp, /time, /give, /summon, /killmobs, /rd, /chunks)
+│   │   ├── ItemDrop.hpp             # Entidades 3D caidas con fisica, flotacion, stacking y magnetismo
+│   │   ├── ItemModel3D.hpp          # Modelos 3D para drops e iconos compuestos
+│   │   ├── MobSystem.hpp            # Mobs 3D estilizados (Zombie, Slime), IA, fisicas, combate y drops
+│   │   ├── PlayerPhysics.hpp        # Colisiones hibridas (terreno trilineal + cubos), agua y lava
+│   │   └── PlayerSaveData.hpp       # Persistencia JSON del jugador (player.json)
+│   ├── generation/
+│   │   ├── Biome.hpp                # Evaluacion y mezclado continuo de biomas y tintes
+│   │   ├── Caves.hpp                # Generador de cuevas 3D interconectadas
+│   │   └── Noise.hpp                # PerlinNoise3D + reseed_global_noise(seed)
+│   ├── gpu/
+│   │   ├── GpuContext.hpp           # Inicializacion wgpu-native (DX12 / Vulkan / OpenGL) multi-GPU
+│   │   └── GpuMarchingCubes.hpp     # Pipeline compute WebGPU para Marching Cubes en GPU
+│   ├── rendering/
+│   │   ├── BlockHighlight.hpp       # Preview holografico de minado, colocacion y martillo
+│   │   ├── CelestialRenderer.hpp    # Sol, luna, nubes, skybox shader y uniformes solares
+│   │   ├── ChunkDebugDraw.hpp       # Wireframe de bordes de chunks y sub-chunks (F3+G / F9)
+│   │   ├── Raycast.hpp              # VoxelRaycastSmooth (terreno suave + cubos/construccion)
+│   │   ├── Skybox.hpp               # Cubemap de cielo
+│   │   └── Viewmodel.hpp            # Mano y objeto equipado en primera persona
+│   ├── ui/
+│   │   ├── Chat.hpp                 # Chat de juego y entrada de comandos
+│   │   ├── DebugOverlay.hpp         # Overlay F3 (FPS/TPS, GPU/backend, sub-chunks visibles/ocultos, luz)
+│   │   ├── MenuMain.hpp             # Pantalla de titulo principal (estilo Minecraft)
+│   │   ├── MenuManager.hpp          # Maquina de estados entre menus de titulo y pausa
+│   │   ├── MenuOptions.hpp          # Configuracion persistente (distancia de renderizado en settings.json)
+│   │   ├── MenuPause.hpp            # Menu de pausa in-game + Guardar y volver al menu principal
+│   │   ├── MenuResourcePacks.hpp    # Selector de paquetes de recursos
+│   │   ├── MenuTheme.hpp            # Paleta de colores y helpers UI compartidos
+│   │   ├── MenuWorlds.hpp           # Selector y creador de mundos con semilla configurable (worlds/*/world.json)
+│   │   └── UI.hpp                   # Hotbar, inventario, crafting, cofres, hornos y HUD de supervivencia
+│   └── world/
+│       ├── Chunk.hpp                # Voxels 8B, mallas empaquetadas 28B, grafo visibilidad sub-chunks, VAOs
+│       ├── FluidSimulation.hpp      # Automata celular asincrono de agua y lava + reacciones
+│       ├── MarchingCubes.hpp        # Evaluador CPU de Marching Cubes (paridad 1:1 con WGSL)
+│       ├── VoxelLighting.hpp        # Iluminacion dual (sol 4-bit + bloque 4-bit) y BFS
+│       └── World.hpp                # Ciclo de chunks, BFS de oclusion por sub-chunks y pases de render
+├── src/
+│   ├── main.cpp                     # Loop principal, ciclo de vida open_world/close_world, 20 TPS, supervivencia
+│   └── ...                          # Implementaciones espejo de include/ + UIInventory/UICrafting/UIDrawing
 ├── assets/
-│   ├── data/                   # JSON data-driven (blocks/, items/, tools/, recipes/)
-│   └── shaders/                # GLSL vertex/fragment shaders
-└── CMakeLists.txt              # Build system
+│   ├── data/                        # Configuracion data-driven (blocks/*.json, items/*.json, tools/*.json, recipes/*.json)
+│   ├── minecraft/textures/          # Atlas base de bloques y items (incl. water_still, lava_still, buckets)
+│   └── shaders/
+│       ├── compute_marching_cubes.wgsl # Shader compute WGSL paridad 1:1 con CPU Marching Cubes
+│       ├── terrain.vs               # Vertex shader de terreno y plantas (layout compacto 28B + wave foliage)
+│       ├── terrain_solid.fs         # Fragment shader de terreno opaco (derivatives relativas a camara, sin blend)
+│       ├── terrain.fs               # Fragment shader de plantas/hojas/cristal cutout
+│       ├── water_depth.vs/.fs       # Z-prepass ligero de fluidos
+│       ├── water.vs/.fs             # Shader cartoon estilizado de agua (SDF orilla, causticas) y lava emisiva
+│       └── skybox.vs/.fs            # Cielo dinamico dia/atardecer/noche
+└── CMakeLists.txt                   # Build Ninja + w64devkit + Raylib + OpenGL 3.3 + wgpu-native v29.0.1.1
 ```
 
 ---
 
-## Sistemas Principales y Flujo de Datos
+## Compilacion y Pruebas
 
-### 1. Sistema Data-Driven y Registros (`BlockRegistry.hpp/cpp`, `assets/data/`)
-El motor sigue un enfoque **Data-Driven (Orientado a Datos)** estilo Minecraft/Minetest:
-*   **Estructura de Carpetas:**
-    *   `assets/data/blocks/`: Archivos `.json` individuales por bloque con ID, nombre, forma geometrica (`shape`), resistencia (`hardness`), transparencia, flags de viento (`is_waving`), requerimientos de herramientas (`ideal_tool`, `required_tier`), drops, icono de inventario (`icon`) y texturas por cara (`top`, `bottom`, `front`, `latch`, `sides`, `default`).
-    *   `assets/data/items/`: Archivos `.json` para items basicos no colocables (palos, carbon, lingotes, tablas).
-    *   `assets/data/tools/`: Archivos `.json` para herramientas con tipo, tier, nombre, durabilidad, multiplicador de minado y coordenadas de atlas.
-    *   `assets/data/recipes/`: Archivos `.json` para todas las recetas de crafteo (bloques, items y herramientas).
-*   **Modelado 3D por Cuboides (`CuboidElement` / `elements`):** Cualquier bloque puede definir una lista de cajas 3D compuestas con coordenadas `from [x, y, z]`, `to [x, y, z]` y mapeo de texturas independiente por cara.
-*   **Carga en Arranque:** Al iniciar, `BlockRegistry::load_all("assets/data")` lee todos los JSONs usando `nlohmann/json` y llena los contenedores en RAM (`Config::BLOCKS`, `Config::ITEMS`, `Config::TOOLS`, `Config::RECIPES`).
+```powershell
+# Reconfigurar y compilar en Release (PowerShell + MinGW w64devkit + Ninja)
+$env:PATH = "C:\w64devkit\bin;" + $env:PATH
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+if ($LASTEXITCODE -eq 0) { cmake --build build }
 
----
+# Verificar paridad 1:1 CPU vs GPU Compute Marching Cubes y codec de chunks
+Push-Location build
+.\SmoothVoxelEngine_CPP.exe --verify-codec
+.\SmoothVoxelEngine_CPP.exe --verify-gpu-mc --backend=dx12
+.\SmoothVoxelEngine_CPP.exe --verify-gpu-mc --backend=vulkan
+.\SmoothVoxelEngine_CPP.exe --verify-gpu-mc --backend=gl
+Pop-Location
+```
 
-### 2. Sistema de Mundo y Chunks (`World.hpp/cpp`, `Chunk.hpp/cpp`)
-*   **Gestion Espacial y Voxeles:** El mundo infinito se almacena en `std::unordered_map<std::pair<int,int>, std::shared_ptr<Chunk>>`. Los datos de cada celda se condensan en `Config::VoxelData` `{float density; uint8_t block; uint8_t water; uint8_t rotation;}`.
-*   **Separacion de Mallas:** Cada chunk (`CHUNK_SIZE = 16`, altura `GRID_Y = 128`) genera mallas asincronas independientes en un `ThreadPool`:
-    *   `solid_mesh`: Terreno opaco y bloques de construccion con colision.
-    *   `water_mesh`: Malla volumetrica de fluidos.
-    *   `plants_mesh`: Vegetacion y follaje no solido con sombreado de viento.
-*   **Accesos Ultra-rapidos (Inlining):** `get_block`, `get_density` y `get_water_level` operan de forma `inline` en `Chunk.hpp`.
-*   **Frustum Culling y Culling AABB:** El renderizado descarta chunks fuera del campo de vision y el sistema de fisicas descarta bloques lejanos con comprobacion AABB por chunk.
-*   **Liberacion Segura OpenGL:** Al destruir chunks en hilos secundarios, los buffers (VBO/VAO) se encolan y destruyen en el hilo principal via `Chunk::flush_gl_delete_queue()`.
+Nota de shaders/assets: el ejecutable lee desde su directorio de trabajo (`build/assets/`). `CMakeLists.txt` copia `assets/` automaticamente en `POST_BUILD`.
 
 ---
 
-### 3. Fisicas y Colisiones Continuas (`gameplay/PlayerPhysics.hpp/cpp`)
-El sistema de colisiones del jugador resuelve el contacto directo con la isosuperficie suave del terreno:
-*   **Interpolacion Trilineal (`sample_density`):** Muestrea continuamente la densidad en coordenadas flotantes continuas `(x, y, z)` interpolando los 8 nodos enteros circundantes del campo escalar.
-*   **Deteccion Hibrida (`is_solid`):**
-    1.  Para bloques de construccion (`SHAPE_CUBE`, `SHAPE_STAIRS`, `SHAPE_DOOR`, `SHAPE_CHEST`, etc.): evalua colision ortogonal discreta basada en voxeles.
-    2.  Para terreno natural (`SHAPE_TERRAIN`): evalua `sample_density(x, y, z) >= Config::ISO_SURFACE`.
-*   **Resolucion de Superficie por Biseccion (`get_surface_height`):** Escanea verticalmente el terreno alrededor de los pies del jugador y localiza la transicion solido-aire con 8 a 10 iteraciones de biseccion.
-*   **Deslizamiento de Rampas y Desniveles (`smooth_step_offset`):** Wall sliding independiente en ejes X/Z, escalado suave con Lerp visual en la camara.
+## Sistemas Clave y Arquitectura
 
----
+### 1. Renderizado Dual: OpenGL 3.3 + WebGPU Compute (`GpuContext`, `GpuMarchingCubes`)
+*   **WebGPU Compute (`wgpu-native v29.0.1.1`):** Acelera el pase de Marching Cubes mediante `assets/shaders/compute_marching_cubes.wgsl`, soportando GPUs discretas e integradas sobre DX12, Vulkan y OpenGL, seleccionado via `--backend=` o `SVE_GPU_BACKEND`.
+*   **Paridad 1:1 CPU/GPU:** Tanto `src/world/MarchingCubes.cpp` como `compute_marching_cubes.wgsl` usan orden canonico de aristas (`low -> high`), ajuste `mu` en potencia de dos (`1/32768`) y clamp de UVs `[0.006, 0.994]` por triangulo para evitar grietas/pinholes en cuevas.
+*   **Vertices empaquetados de 28 bytes (`Chunk.hpp/cpp`):**
+    *   `PackedTerrainVertex` (28B): `px,py,pz` (12B) + `uv1` ushort2 (4B) + `ao,sun,blk,flags` ubyte4 (4B) + `rgba` ubyte4 (4B) + `uv2` ushort2 (4B).
+    *   `PackedWaterVertex` (28B): `px,py,pz` (12B) + `uv` ushort2 (4B) + `nx,ny,nz,npad` int8x4 (4B; `npad=127` indica **lava**, `0` indica **agua**) + `rgba` ubyte4 (4B) + `sun,blk,depth,openness` ubyte4 (4B).
+    *   Cada chunk deduplica vertices e indexa con `uint16_t` en **un unico VAO/VBO/EBO por pase** (`gpu_solid`, `gpu_plants`, `gpu_trans`, `gpu_water`).
 
-### 4. Sistema de Items Flotantes en el Mundo (`ItemDrop.hpp/cpp`)
-*   **Fisica de Drops y Apilado:**
-    *   Al minar o soltar con **Q**, los bloques, items y herramientas se generan como entidades 3D con impulso y gravedad.
-    *   **Fusion Dinamica (Stacking):** Drops cercanos (< 1.2m) del mismo tipo se combinan.
-    *   **Magnetismo:** Al acercarse a < 2.5m, los drops son atraidos y se recolectan automaticamente al contacto (< 0.6m).
+### 2. Oclusion Basica de Sub-Chunks (Solo Renderizado)
+*   Cada chunk de `16x128x16` se divide en 8 sub-chunks de `16x16x16` (`Config::NUM_SUBCHUNKS = 8`) sin dividir los VAOs: `GpuChunkBuf::sub_ranges[8]` almacena `{first, count}` por sub-chunk dentro del EBO/VBO unico del chunk.
+*   **Grafo de Visibilidad (`Chunk::compute_subchunk_visibility`):** Durante `build_mesh_data`, cada sub-chunk calcula un bitmask de 15 bits (`subchunk_vis_graph[s]`) mediante un BFS local `16x16x16` sobre celdas no opacas (solo es opaca una celda cubica opaca o una celda MC con sus 8 esquinas `>= ISO_SURFACE`), indicando que pares de las 6 caras (`±X, ±Y, ±Z`) pueden verse entre si. Por defecto vale `0xFFFF` (todo visible) para evitar falsos descartes mientras carga.
+*   **BFS 3D en `World::draw`:** Parte desde el sub-chunk de la camara avanzando de forma monotona horizontalmente (`horiz_dir_mask`) a traves de caras visibles dentro del frustum. Los rangos contiguos visibles del mismo chunk se fusionan en `emit_gpu_buf_masked()` con `glDrawElements`.
+*   **Aislamiento estricto:** Esta oclusion actua exclusivamente en `World::draw()`; `VoxelLighting`, `FluidSimulator`, `Raycast` y `PlayerPhysics` siguen procesando el volumen completo sin alterar iluminacion ni fluidos en cuevas cerradas. (En modo espectador noclip dentro de roca solida, la oclusion se desactiva automaticamente).
 
----
+### 3. Fluidos Continuos: Agua Cartoon y Lava (`FluidSimulation`, `Chunk`, `water.fs`)
+*   **Formato de voxel preservado (`8 bytes`):** `Config::VoxelData` mantiene `{float density; uint8_t block; uint8_t water; uint8_t rotation;}` para retrocompatibilidad total con `chunks.db`. Tanto `Config::WATER` (id 7) como `Config::LAVA` (id 32) usan el byte `water` (`1..8` nivel de fluido) diferenciados por `v.block`.
+*   **Simulacion asincrona (`FluidSimulator`):**
+    *   Simula continuamente dentro de `Config::get_simulation_distance()` (`clamp(RENDER_DISTANCE - 1, 1, 8)` chunks).
+    *   **Agua:** tick de `150ms`, alcance horizontal 7 (`decay = 1`), regeneracion de fuentes infinitas (`>=2` fuentes + suelo solido).
+    *   **Lava:** tick mas lento (`~450ms`), alcance horizontal 3 (`decay = 2`), sin fuentes infinitas, emision de luz `15` (`assets/data/blocks/lava.json` + `VoxelLighting`), generacion natural en pozos profundos de cuevas (`Y = 3..6`).
+    *   **Solidificacion Agua + Lava:** al entrar en contacto en `FluidSimulator`, la lava fuente se convierte en `STONE` y la lava/agua corriente en `COBBLESTONE`.
+*   **Renderizado e interaccion:**
+    *   **Agua:** malla continua con SDF exacto de orilla (`shoreDist`), profundidad continua, simetria de apertura (`6x6` para escalar espuma en charcos), causticas Voronoi estilo Wind Waker y oscurecimiento real en cuevas (`envLight`).
+    *   **Lava:** marcada por vertex con `npad = 127` (`fragIsLava`), superficie viscosa, shader emisivo de magma/corteza basaltica y grietas incandescentes independiente de la oscuridad ambiental.
+    *   **Fisica y supervivencia (`PlayerPhysics`, `main.cpp`):** `query_lava_state` aplica flotabilidad viscosa, neblina/tinte naranja sumergido, dano directo por inmersion (`4 HP / 0.45s`), quemadura residual (`3s`, apagable con agua) y recogida/vertido con `ITEM_BUCKET_LAVA` (id 11).
 
-### 5. Renderizado y Efectos Visuales (`rendering/`)
-El renderizado esta modularizado en archivos dedicados bajo `src/rendering/`:
-*   **`Raycast.hpp/cpp`:** Raycast voxel suave con `VoxelRaycastSmooth` que devuelve punto de impacto, bloque solido y bloque vacio adyacente.
-*   **`Skybox.hpp/cpp`:** Renderizado de cielo cubemap de 6 caras.
-*   **`CelestialRenderer.hpp/cpp`:** Escena celeste completa (sol, luna, nubes, shader de cielo, uniformes de iluminacion para terrain/water).
-*   **`Viewmodel.hpp/cpp`:** Mano en primera persona con `DrawFirstPersonViewmodel` (bloques, herramientas, rocas facetadas). Usa `ViewmodelState` struct para estado persistente.
-*   **`BlockHighlight.hpp/cpp`:** Preview holografico 3D con Marching Cubes en vivo para colocacion, minado y martillo. Soporta todos los tipos de bloque (puertas, escaleras, cofres, etc.).
-*   **`ChunkDebugDraw.hpp/cpp`:** Wireframe de limites de chunks/sub-chunks (F3+G), con colores por tipo de linea.
+### 4. Loop 20 TPS, Menús y Selector de Mundos con Semilla (`MenuMain`, `MenuWorlds`, `main.cpp`)
+*   **Fixed Timestep + Render Libre:** Simulacion de fisicas, hornos, minado, drops y ciclo dia/noche a **20 TPS** con sub-pasos fisicos deterministas de `25ms` e interpolacion por frame (`partial_ticks`).
+*   **Distancia de Renderizado Dinamica (`2..24` chunks):** Configurable desde Opciones (persistido en `settings.json`) o chat (`/rd <N>`), con culling por frustum, pre-pase Z de fluidos y ordenamiento front-to-back.
+*   **Menu Principal y Selector de Mundos (`MenuMain`, `MenuWorlds`, `MenuManager`):**
+    *   Al iniciar, la aplicacion abre en `MENU_MAIN` con un panorama 3D rotatorio real de 360° (`assets/panorama/panorama_0..5.png`, regenerable con `--capture-panorama`), titulo flotante estilo Minecraft y botones *Un Jugador*, *Opciones...* (que contiene *Paquetes de Recursos*) y *Salir del Juego*.
+    *   `worlds/<carpeta>/world.json` almacena `name`, `seed` y `last_played`; los mundos antiguos sin `world.json` (ej. `worlds/world1`) conservan `DEFAULT_WORLD_SEED = 414432`.
+    *   La pantalla *Crear Nuevo Mundo* acepta semilla numerica, textual (hash FNV-1a estilo Minecraft) o aleatoria.
+    *   `Config::WORLD_SEED` es mutable en tiempo de ejecucion y `reseed_global_noise(seed)` reinicializa `PerlinNoise3D g_perlin_gen` al abrir cada mundo.
+    *   `open_world()` / `close_world()` en `main.cpp` guardan chunks/cofres/hornos/jugador, detienen `FluidSimulator` y `ThreadPool`, esperan a `DatabaseIO::wait_idle()`, cierran SQLite y liberan la VRAM (`flush_gl_delete_queue`) limpiamente sin fugas al volver al menu principal o cambiar de mundo.
 
----
-
-### 6. Base de Datos Asincrona y Guardado (`DatabaseIO.hpp/cpp`)
-*   **SQLite WAL:** Emplea SQLite nativo optimizado con `PRAGMA journal_mode=WAL` y `synchronous=NORMAL`.
-*   **Worker Thread Dedicado:** La clase estatica `DatabaseIO` procesa en segundo plano las peticiones de guardado (`enqueue_with_future`) agrupadas en lotes.
-
----
-
-### 7. Simulación de Fluidos (`world/FluidSimulation.hpp/cpp`)
-*   **Subsistema Modular `FluidSimulator`:** Totalmente desacoplado de `World.cpp`, preparado para múltiples tipos de fluidos (`FluidType::WATER`, `FluidType::LAVA`).
-*   **Autómata Celular:** Simulación concurrente en segundo plano con coordenadas empaquetadas en `uint64_t cell_key`.
-*   **Búsqueda Logarítmica:** Emplea instantáneas ordenadas y búsqueda binaria (`std::lower_bound`, O(log N)) para localizar chunks.
-*   **Comportamiento Dinámico:** Presión lateral, cascadas verticales aceleradas y regeneración de fuentes infinitas.
-*   **Parámetros de Fluidos (`FluidProperties`):** Soporta configuración de `tick_rate_ms`, `max_level` (8), `flow_distance` y reglas de fuentes infinitas por cada tipo de fluido.
-
----
-
-### 8. Generador de Terreno y Cuevas (`Caves.hpp/cpp`, `Biome.hpp/cpp`, `Noise.hpp/cpp`)
-*   **Ruido Perlin 2D Multicapa:** Continentalidad, temperatura y humedad generan biomas continuos.
-*   **Cache de Tinte Bilineal:** `compute_chunk_tint_cache()` suaviza los colores biomicos en grillas 25x25.
-*   **Gusanos de Cueva 3D (`CaveMap`):** Sistema de gusanos Perlin 3D conectados mediante hash grid espacial.
-
----
-
-### 9. Shaders, Oclusion Ambiental e Iluminacion (`VoxelLighting.hpp/cpp`, `MarchingCubes.cpp`, `Chunk.cpp`, `assets/shaders/`)
-*   **Motor Modular de Iluminacion Voxel (`VoxelLighting.hpp/cpp`):**
-    *   **Canal Dual de Luz (Luz Solar y Luz de Bloques):** Empaquetado compacto en 1 byte por voxel (4 bits sol, 4 bits bloque, rango 0-15).
-    *   **Transparencia y Filtrado de Luz por JSON (`light_filter`):** Configurable en cada bloque.
-    *   **Emision de Luz por JSON (`light_emission`):** Potencia luminica configurable (0-15).
-    *   **Barrido Vertical y Propagacion BFS:** Luz solar vertical + Flood-fill BFS 3D en cuevas.
-    *   **Muestreo Trilineal Continuo con Offset Normal (`sample_smooth_light`):** Elimina bandas oscuras.
-*   **Pipeline de Atributos de Vertice en Shaders:**
-    *   `vertexColor`: Tinte biomico y blend weight uniforme por triangulo.
-    *   `vertexNormal.x`: Factor de Oclusion Ambiental continua (fragAO, 0.75-1.0).
-    *   `vertexNormal.y`: Luz Solar continua (fragSunLight, 0.0-1.0).
-    *   `vertexNormal.z`: Luz de Bloque / Antorchas (fragBlockLight, 0.0-1.0).
-*   **Shaders (`terrain_solid.fs` / `terrain.fs`):** Respuesta luminica perceptual, flat-shading, proyeccion triplanar, niebla.
-*   **`water.fs`:** Animacion con ruido Perlin y espuma costera.
-*   **`skybox.vs/fs`:** Ciclo dia/noche con sol/luna que sincronizan iluminacion global.
-
----
-
-### 10. Interfaz de Usuario y HUD (`UI/`)
-El sistema de UI está modularizado en archivos especializados bajo `src/ui/`:
-*   **`UI.hpp` / `UI.cpp` (~95 líneas):** Ciclo de vida principal, inicialización de slots, `update()` de teclas y listeners de apertura/cierre.
-*   **`UIInventory.cpp` (~275 líneas):** Lógica de slots, manejo de herramientas, adición/remoción de bloques e ítems con apilado automático (hasta 64) y cancelación de arrastre (`cancel_drag`).
-*   **`UICrafting.cpp` (~115 líneas):** Validación de recetas (`can_craft`), consumo y fabricación (`craft`), y simulación a 20 TPS de fundición en hornos (`tick_furnaces`).
-*   **`UIDrawing.cpp` (~1225 líneas):** Renderizado 2D completo de hotbar, HUD de herramientas, inventario del jugador con arrastre de ítems, paneles de cofres, hornos, mesa de crafteo y tooltips flotantes.
-*   **`DebugOverlay.hpp/cpp`:** Pantalla de depuración F3 con coordenadas, bioma, bloque objetivo, desglose de luz (Sol vs Bloque) y hora.
-
----
-
-### 11. Persistencia del Jugador (`gameplay/PlayerSaveData.hpp/cpp`)
-*   **Carga/Guardado JSON:** Posición, orientación, hotbar, herramientas, almacenamiento, hora del día.
-*   **Autoguardado:** Cada 5 segundos vía `save_player_data()`.
-
----
-
-### 12. Menús (`MenuManager.hpp/cpp`, `MenuPause.hpp/cpp`, `MenuOptions.hpp/cpp`, `MenuResourcePacks.hpp/cpp`)
-*   **Tema Compartido (`MenuTheme.hpp`):** Colores, utilidades de dibujo de botones/paneles usados por todos los menús.
-*   **Menú de Pausa:** Continuar, Opciones, Resource Packs, Guardar y Salir.
-*   **Menú de Opciones:** Brillo, Volumen, sensibilidad, fullscreen.
-*   **Selector de Resource Packs:** Aplica un pack a la vez (override del atlas por defecto).
-
----
-
-### 13. Game Loop Principal (`main.cpp`, ~730 líneas)
-El `main.cpp` actúa como orquestador del game loop:
-*   **`GameState` Struct:** Encapsula todo el estado mutable de la partida (`player_vel_y`, `is_grounded`, `day_time`, `spectator_mode`, `show_chunks`, `show_debug_info`, `smooth_step_offset`, `mining_progress`, `autosave_timer`, `tick_accumulator`, etc.).
-*   Inicialización de ventana, shaders, materiales, world, UI, chat.
-*   Bucle principal: input -> físicas -> minado -> tick (20 TPS) -> render -> UI -> draw.
-*   Coordina todos los sistemas modulares vía llamadas a funciones dedicadas.
-*   Maneja el ciclo día/noche, shader uniforms, y la transición de resource packs.
+### 5. Compresion de Chunks (`ChunkCodec`), Persistencia de Hornos y Mobs (`MobSystem`)
+*   **Compresion sin perdida `SVE1` (`ChunkCodec`):** `Chunk::generate_thread` y `Chunk::save_to_disk` comprimen el arreglo de voxels mediante cabecera `"SVE1"` (8B) + 4 streams *Structure-of-Arrays* con RLE (`block`, `water`, `rotation` en byte-RLE y `density` en word-RLE de 32 bits exacto en bits). `DatabaseIO::load_chunk_voxels` decodifica `"SVE1"` manteniendo retrocompatibilidad completa con blobs sin comprimir (8B/voxel y legado 5B/voxel).
+*   **Persistencia de Cofres y Hornos (`main.cpp`, `UICrafting.cpp`):** `save_containers_to_db` / `enqueue_containers_autosave` / `load_containers_from_db` persisten tanto `world_chests` como `world_furnaces` (`input`, `fuel`, `output`, `burn_ticks`, `max_burn_ticks`, `cook_ticks`) en SQLite (tanto en el auto-guardado asincrono de 5s como al cerrar mundo). Al romper un cofre o horno, su contenido cae como `ItemDrop` y se elimina su registro en SQLite. `Cubo de Lava` funciona como combustible de `20000` ticks dejando `Cubo Vacio`.
+*   **Mobs 3D Low-Poly y Combate (`MobSystem`):**
+    *   **Estetica organica low-poly:** Geometria procedimental `RL_TRIANGLES` con normales geometricas (elipsoides, domos, extremidades ahusadas, astas/colmillos en conos), iluminada por `VoxelLighting` y destello rojo al impacto. Incluye hostiles (`Zombie` "Caminante Musgoso" y `Slime` "Gota Gelatinosa" con nucleo cristalino y domo translucido elastico) y fauna pasiva diurna (`Deer` / Ciervo, `Sheep` / Oveja y `Boar` / Jabali).
+    *   **IA, Fisicas suaves y Anti-apilado:** Muestreo continuo de superficie compartido con `PlayerPhysics` (`step_h = 0.55`, biseccion sobre `sample_density_trilinear`, salto solo ante bloques reales de 1 bloque con `jump_cooldown = 0.85s`), rango de aggro con histeresis para hostiles (`13m/20m` Zombie, `10m/16m` Slime), spawning natural estilo Minecraft en manadas/grupos y cuevas oscuras dentro de los chunks simulados (`Config::get_simulation_distance()`, tope `18/18`, espaciado >= 18m por grupo), animacion de muerte con tinte rojo, caida lateral a 90° (`0.85s`) y humo final, cooldown de combate Minecraft 1.9+ con indicador bajo la mira y descenso del arma, flanqueo al perseguir, resolucion de colisiones mob-vs-mob y mob-vs-jugador, audio dedicado solo para dano/muerte (`assets/audio/mob_*_{hurt,death}.wav`, sin sonidos ambientales), drops propios (`ITEM_RAW_MEAT` cocinable a `ITEM_COOKED_MEAT` en horno, `ITEM_WOOL`, `ITEM_LEATHER`, `ITEM_SLIMEBALL`) y comandos `/summon <zombie|slime [1-3]|deer|sheep|boar>` y `/killmobs`.
+*   **Desaparicion natural de hojas (`World::tick_leaf_decay`):** Al talar troncos (`WOOD` / `BIRCH_WOOD`), `World::set_block` agenda hojas cercanas (`LEAVES` sin bit de persistencia `0x10` en `rotation`, preservado al colocarlas el jugador) para verificar soporte conectado mediante BFS Manhattan-7 hacia troncos; las hojas huerfanas desaparecen gradualmente (hasta `3` por tick), propagan a vecinas, sueltan particulas de follaje y pueden dropear `Manzana` (5%) o `Palo` (4%).

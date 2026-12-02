@@ -370,7 +370,7 @@ void generate(const Config::VoxelData* voxels, const float* custom_density, int 
         if (bt.is_foliage || bt.is_grass) {
             lut[id].is_foliage_or_grass = true;
         }
-        if (id != Config::WATER && bt.shape == Config::SHAPE_TERRAIN) {
+        if (!Config::is_fluid_block(id) && bt.shape == Config::SHAPE_TERRAIN) {
             lut[id].is_terrain = true;
             if (bt.transparent || bt.is_foliage) {
                 lut[id].is_trans = true;
@@ -379,6 +379,8 @@ void generate(const Config::VoxelData* voxels, const float* custom_density, int 
     }
     lut[Config::WATER].is_terrain = false;
     lut[Config::WATER].is_trans = false;
+    lut[Config::LAVA].is_terrain = false;
+    lut[Config::LAVA].is_trans = false;
 
     auto is_trans_terrain_block = [&](uint8_t blk) -> bool {
         return lut[blk].is_trans;
@@ -640,9 +642,9 @@ void generate(const Config::VoxelData* voxels, const float* custom_density, int 
                         if (b2 != b1) b_secondary = b2;
                         else if (b3 != b1) b_secondary = b3;
 
-                        if (default_block == Config::WATER) {
-                            b_primary = Config::WATER;
-                            b_secondary = Config::WATER;
+                        if (default_block == Config::WATER || default_block == Config::LAVA) {
+                            b_primary = default_block;
+                            b_secondary = default_block;
                         } else {
                             auto is_trunk_block = [](uint8_t b) {
                                 return b == Config::WOOD || b == Config::BIRCH_WOOD || b == Config::CACTUS;
@@ -654,7 +656,7 @@ void generate(const Config::VoxelData* voxels, const float* custom_density, int 
                                 b_secondary = tb;
                             } else {
                                 auto is_terrain = [](uint8_t b) {
-                                    return b != Config::TORCH && b != Config::WATER && b != Config::AIR;
+                                    return b != Config::TORCH && !Config::is_fluid_block(b) && b != Config::AIR;
                                 };
                                 
                                 if (!is_terrain(b_primary) || !is_terrain(b_secondary)) {
@@ -733,7 +735,7 @@ void generate(const Config::VoxelData* voxels, const float* custom_density, int 
                                 for (int dy = 0; dy <= 1; dy++) {
                                     for (int dz = 0; dz <= 1; dz++) {
                                         uint8_t b = get_raw_block(base_x + dx, base_y + dy, base_z + dz);
-                                        if (b == 255 || b == 7 || b == Config::TALL_GRASS || b == Config::AIR) continue;
+                                        if (b == 255 || Config::is_fluid_block(b) || b == Config::TALL_GRASS || b == Config::AIR) continue;
                                         if (lut[b].exists) {
                                             if (!lut[b].is_waving) return false;
                                             has_waving = true;

@@ -24,7 +24,13 @@ enum class SoundType {
     CHEST_OPEN,
     CHEST_CLOSE,
     PLAYER_HURT,
-    PLAYER_EAT
+    PLAYER_EAT,
+    MOB_ZOMBIE_HURT,
+    MOB_ZOMBIE_DEATH,
+    MOB_SLIME_HURT,
+    MOB_SLIME_DEATH,
+    MOB_ANIMAL_HURT,
+    MOB_ANIMAL_DEATH
 };
 
 enum class MaterialCategory {
@@ -43,7 +49,7 @@ public:
     void init();
     void cleanup();
 
-    void play(SoundType type, float volume = 1.0f, float pitch_var = 0.12f);
+    void play(SoundType type, float volume = 1.0f, float pitch_var = 0.12f, float base_pitch = 1.0f);
 
     // Helpers contextuales
     void play_step(uint8_t block_id, bool in_water);

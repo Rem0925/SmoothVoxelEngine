@@ -12,10 +12,18 @@ void UI::tick_furnaces() {
         if (in_id == Config::SAND || name == "Arena") return { Config::GLASS, false };
         if (in_id == Config::COBBLESTONE || name == "Adoquin" || name == "Cobblestone") return { Config::STONE, false };
         if (in_id == Config::WOOD || in_id == Config::BIRCH_WOOD || name == "Madera Roble" || name == "Madera Abedul") return { Config::ITEM_COAL, true };
+        if ((in_id == 254 && name == "Carne Cruda") || in_id == Config::ITEM_RAW_MEAT) return { Config::ITEM_COOKED_MEAT, true };
         return { 0, false };
     };
 
-    auto get_fuel_time = [](uint8_t f_id, const std::string& name) -> int {
+    auto is_lava_bucket = [](uint8_t f_id, const std::string& name) -> bool {
+        if (f_id != 254) return false;
+        if (Config::ITEMS.count(Config::ITEM_BUCKET_LAVA) && name == Config::ITEMS.at(Config::ITEM_BUCKET_LAVA).name) return true;
+        return name == "Cubo de Lava" || name == "Cubo con Lava";
+    };
+
+    auto get_fuel_time = [&](uint8_t f_id, const std::string& name) -> int {
+        if (is_lava_bucket(f_id, name)) return 20000;
         if (f_id == 254 && (name == "Carbon" || name == "Carbón")) return 1600;
         if (f_id == Config::ITEM_COAL) return 1600;
         if (f_id == Config::COAL_ORE || name == "Mineral de Carbon" || name == "Mineral de Carbón") return 1600;
@@ -44,10 +52,20 @@ void UI::tick_furnaces() {
             if (f.burn_ticks == 0 && f.fuel.count > 0) {
                 int ft = get_fuel_time(f.fuel.id, f.fuel.name);
                 if (ft > 0) {
+                    bool was_lava = is_lava_bucket(f.fuel.id, f.fuel.name);
                     f.burn_ticks = ft;
                     f.max_burn_ticks = ft;
                     f.fuel.count--;
-                    if (f.fuel.count <= 0) f.fuel = { AIR, "", 0 };
+                    if (f.fuel.count <= 0) {
+                        if (was_lava) {
+                            std::string empty_name = Config::ITEMS.count(Config::ITEM_BUCKET_EMPTY)
+                                ? Config::ITEMS.at(Config::ITEM_BUCKET_EMPTY).name
+                                : "Cubo Vacio";
+                            f.fuel = { 254, empty_name, 1 };
+                        } else {
+                            f.fuel = { AIR, "", 0 };
+                        }
+                    }
                 }
             }
 

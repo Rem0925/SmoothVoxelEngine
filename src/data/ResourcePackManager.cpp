@@ -47,6 +47,12 @@ std::pair<int, int> ResourcePackManager::get_tile_coord(const std::string& mc_na
             if (it != tile_map.end()) return it->second;
         }
     }
+    if (norm == "block/lava" || norm == "block/lava_still" || norm == "block/lava_flow") {
+        for (const auto& l_name : {"block/lava_still", "block/lava_flow", "block/lava"}) {
+            it = tile_map.find(l_name);
+            if (it != tile_map.end()) return it->second;
+        }
+    }
     if (norm == "block/short_grass" || norm == "block/grass") {
         for (const auto& g_name : {"block/short_grass", "block/grass"}) {
             it = tile_map.find(g_name);

@@ -1,4 +1,5 @@
 #include "data/DatabaseIO.hpp"
+#include "data/ChunkCodec.hpp"
 #include <cstring>
 
 DatabaseIO::DatabaseIO() {
@@ -82,7 +83,9 @@ bool DatabaseIO::load_chunk_voxels(int cx, int cz, Config::VoxelData* out_voxels
         if (sqlite3_step(stmt) == SQLITE_ROW) {
             const void* blob = sqlite3_column_blob(stmt, 0);
             int bytes = sqlite3_column_bytes(stmt, 0);
-            if (bytes == total_blocks * static_cast<int>(sizeof(Config::VoxelData))) {
+            if (ChunkCodec::is_compressed(blob, static_cast<size_t>(bytes))) {
+                loaded = ChunkCodec::decompress(blob, static_cast<size_t>(bytes), out_voxels, static_cast<size_t>(total_blocks));
+            } else if (bytes == total_blocks * static_cast<int>(sizeof(Config::VoxelData))) {
                 std::memcpy(out_voxels, blob, static_cast<size_t>(bytes));
                 loaded = true;
             } else if (bytes == total_blocks * static_cast<int>(sizeof(float) + sizeof(uint8_t))) {

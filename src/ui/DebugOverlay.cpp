@@ -61,7 +61,8 @@ void DrawDebugOverlay(const DebugOverlayParams& p) {
     int in_sub_y = ((feet_y % Config::SUBCHUNK_SIZE) + Config::SUBCHUNK_SIZE) % Config::SUBCHUNK_SIZE;
     lines.push_back({ TextFormat("Chunk: %d, %d (Sub-chunk %d/%d)  [En sub-chunk: %d, %d, %d]", p_cx, p_cz, sub_y_idx, Config::NUM_SUBCHUNKS - 1, in_cx, in_sub_y, in_cz), Color{220, 225, 235, 255} });
     double vram_mb = static_cast<double>(Chunk::total_gpu_mesh_bytes.load(std::memory_order_relaxed)) / (1024.0 * 1024.0);
-    lines.push_back({ TextFormat("Renderizado: %d chunks (%d m) | En memoria: %d | Visibles: %d (%d draws) | VRAM: %.1f MB", Config::RENDER_DISTANCE, Config::RENDER_DISTANCE * Config::CHUNK_SIZE, (int)p.world.chunk_count(), p.world.last_visible_chunks, p.world.last_draw_calls, vram_mb), Color{180, 225, 255, 255} });
+    lines.push_back({ TextFormat("Renderizado: %d chunks (%d m) | En memoria: %d | Visibles: %d (Sub: %d vis / %d ocultos, %d draws) | VRAM: %.1f MB", Config::RENDER_DISTANCE, Config::RENDER_DISTANCE * Config::CHUNK_SIZE, (int)p.world.chunk_count(), p.world.last_visible_chunks, p.world.last_visible_subchunks, p.world.last_culled_subchunks, p.world.last_draw_calls, vram_mb), Color{180, 225, 255, 255} });
+    lines.push_back({ TextFormat("Entidades: %d mobs activos", p.active_mobs), Color{255, 190, 145, 255} });
     lines.push_back({ TextFormat("Orientacion: %s", facing), Color{200, 215, 235, 255} });
     lines.push_back({ TextFormat("Bioma: %s", biome_name), Color{140, 230, 160, 255} });
 

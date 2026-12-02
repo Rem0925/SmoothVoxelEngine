@@ -55,9 +55,11 @@ set(SOURCES
     src/data/BlockRegistry.cpp
     src/data/ResourcePackManager.cpp
     src/data/DatabaseIO.cpp
+    src/data/ChunkCodec.cpp
     src/gameplay/ItemDrop.cpp
     src/gameplay/ItemModel3D.cpp
     src/gameplay/CommandHandler.cpp
+    src/gameplay/MobSystem.cpp
     src/gameplay/PlayerPhysics.cpp
     src/gameplay/PlayerSaveData.cpp
     src/ui/UI.cpp
@@ -66,6 +68,8 @@ set(SOURCES
     src/ui/UIDrawing.cpp
     src/ui/Chat.cpp
     src/ui/MenuManager.cpp
+    src/ui/MenuMain.cpp
+    src/ui/MenuWorlds.cpp
     src/ui/MenuPause.cpp
     src/ui/MenuOptions.cpp
     src/ui/MenuResourcePacks.cpp

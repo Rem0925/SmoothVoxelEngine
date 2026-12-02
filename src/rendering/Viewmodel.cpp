@@ -28,7 +28,8 @@ void DrawFirstPersonViewmodel(
     bool is_mining,
     float mining_progress,
     bool is_grounded,
-    float dt
+    float dt,
+    float attack_charge
 ) {
     bool is_moving = is_grounded && (IsKeyDown(KEY_W) || IsKeyDown(KEY_A) || IsKeyDown(KEY_S) || IsKeyDown(KEY_D));
     if (is_moving) {
@@ -52,6 +53,7 @@ void DrawFirstPersonViewmodel(
         state.equip_anim = std::min(1.0f, state.equip_anim + dt * 6.0f);
     }
     float equip_y = (1.0f - state.equip_anim) * -0.32f;
+    float cooldown_dip = (!is_mining && attack_charge < 1.0f) ? (1.0f - attack_charge) * -0.22f : 0.0f;
 
     if (is_mining) {
         state.swing_timer += dt * 4.0f;
@@ -88,7 +90,7 @@ void DrawFirstPersonViewmodel(
     float light = std::clamp(light_intensity, 0.25f, 1.0f);
 
     rlPushMatrix();
-        rlTranslatef(-0.28f - bob_x, -0.20f + bob_y + equip_y, 0.50f);
+        rlTranslatef(-0.28f - bob_x, -0.20f + bob_y + equip_y + cooldown_dip, 0.50f);
 
         if (swing_sin > 0.0f) {
             rlTranslatef(swing_sin * 0.08f, swing_sin * 0.04f, -swing_sin * 0.06f);

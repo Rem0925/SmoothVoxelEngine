@@ -79,7 +79,7 @@ void ItemDropManager::update(float dt, World& world, Vector3 player_pos, UI& ui)
         for (int dy = -1; dy <= 1; dy++) {
             int by = (int)std::floor(ref_y + 0.5f) + dy;
             uint8_t b = world.get_block(bx, by, bz);
-            if (b != Config::AIR && b != Config::WATER && Config::BLOCKS.count(b) && Config::BLOCKS.at(b).shape != Config::SHAPE_TERRAIN) {
+            if (b != Config::AIR && !Config::is_fluid_block(b) && Config::BLOCKS.count(b) && Config::BLOCKS.at(b).shape != Config::SHAPE_TERRAIN) {
                 float block_top = (float)by + 0.5f;
                 if (block_top > ground_y && block_top <= ref_y + 0.8f) {
                     ground_y = block_top;

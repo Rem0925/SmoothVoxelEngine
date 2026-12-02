@@ -17,6 +17,7 @@ out vec3 fragNormal;
 out vec4 fragColor;
 out vec3 fragPosition;
 out float viewDist;
+out float fragIsLava;
 
 float waveHash(vec2 p) {
     vec2 p2 = fract(p * vec2(0.3183099, 0.3678794));
@@ -44,17 +45,23 @@ void main()
 
     vec3 animatedPos = vertexPosition;
 
+    float isLava = step(0.5, vertexNormal.w);
+    float waveSpeed = mix(1.0, 0.32, isLava);
+    float waveAmp = mix(0.020, 0.012, isLava);
+    float t = time * waveSpeed;
+
     vec2 wp = animatedPos.xz;
     const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-    float n1 = waveNoise(wp * 0.16 + vec2(time * 0.18, -time * 0.14));
-    float n2 = waveNoise((rot * wp) * 0.31 + vec2(-time * 0.24, time * 0.17) + vec2(11.3, 7.7));
+    float n1 = waveNoise(wp * 0.16 + vec2(t * 0.18, -t * 0.14));
+    float n2 = waveNoise((rot * wp) * 0.31 + vec2(-t * 0.24, t * 0.17) + vec2(11.3, 7.7));
     float wave = ((n1 + n2) - 1.0);
 
     // a=0.25 -> shoreDist=0.0m, a=0.48 -> ~0.41m: mantener la orilla 100% pegada a la tierra
     float shoreMask = smoothstep(0.25, 0.48, vertexColor.a);
     float upMask = clamp(abs(vertexNormal.y), 0.0, 1.0);
-    animatedPos.y += wave * 0.020 * shoreMask * upMask;
+    animatedPos.y += wave * waveAmp * shoreMask * upMask;
 
+    fragIsLava = isLava;
     fragPosition = animatedPos;
     viewDist = length(fragPosition - cameraPos);
     gl_Position = mvp * vec4(animatedPos, 1.0);

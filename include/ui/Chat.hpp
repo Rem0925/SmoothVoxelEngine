@@ -21,6 +21,7 @@ public:
     void draw();
     void toggle();
     void add_message(const std::string& msg);
+    void clear();
     
     std::string get_pending_command(); 
 private:
