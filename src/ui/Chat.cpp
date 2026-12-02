@@ -99,6 +99,15 @@ void Chat::add_message(const std::string& msg) {
     history.push_back({msg, 5.0f}); // visible for 5 seconds
 }
 
+void Chat::clear() {
+    is_open = false;
+    current_input.clear();
+    history.clear();
+    input_history.clear();
+    history_index = -1;
+    pending_command.clear();
+}
+
 std::string Chat::get_pending_command() {
     std::string cmd = pending_command;
     pending_command = "";

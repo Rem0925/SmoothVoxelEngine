@@ -16,5 +16,7 @@ public:
 // Global noise generator
 extern PerlinNoise3D g_perlin_gen;
 
+void reseed_global_noise(int seed);
+
 // Helper function for fractal noise (FBM)
 double pnoise3(double x, double y, double z, int octaves = 3, double persistence = 0.5);

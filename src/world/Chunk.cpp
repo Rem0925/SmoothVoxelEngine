@@ -14,6 +14,7 @@
 #include "core/sqlite3.h"
 #include "world/World.hpp"
 #include "data/DatabaseIO.hpp"
+#include "data/ChunkCodec.hpp"
 
 using namespace Config;
 
@@ -137,11 +138,11 @@ void append_packed_terrain_tris(
     }
 }
 
-PackedWaterVertex make_water_vert(Vector3 p, Vector3 n, Vector2 uv, Vector4 light_depth, Color c) {
+PackedWaterVertex make_water_vert(Vector3 p, Vector3 n, Vector2 uv, Vector4 light_depth, Color c, uint8_t is_lava = 0) {
     return PackedWaterVertex{
         p.x, p.y, p.z,
         quantize_u16(uv.x), quantize_u16(uv.y),
-        quantize_i8(n.x), quantize_i8(n.y), quantize_i8(n.z), 0,
+        quantize_i8(n.x), quantize_i8(n.y), quantize_i8(n.z), is_lava ? static_cast<int8_t>(127) : static_cast<int8_t>(0),
         c.r, c.g, c.b, c.a,
         quantize_u8(light_depth.x), quantize_u8(light_depth.y), quantize_u8(light_depth.z), quantize_u8(light_depth.w)
     };
@@ -281,6 +282,9 @@ void pack_raycast_mesh(const std::vector<Vector3>& src, Mesh& dst) {
 Chunk::Chunk(int x, int z) : cx(x), cz(z) {
     int total_blocks = (CHUNK_SIZE + 1) * GRID_Y * (CHUNK_SIZE + 1);
     voxels.resize(total_blocks);
+    for (auto& g : subchunk_vis_graph) {
+        g.store(0xFFFFu, std::memory_order_relaxed);
+    }
 }
 
 Chunk::~Chunk() {
@@ -979,6 +983,20 @@ void Chunk::generate_thread() {
                     break;
                 }
             }
+
+            // Pozos profundos de lava en el fondo de las cuevas profundas (Y = 3..6)
+            for (int lx = 0; lx <= CHUNK_SIZE; ++lx) {
+                for (int lz = 0; lz <= CHUNK_SIZE; ++lz) {
+                    int top = top_solid_y[lz * (CHUNK_SIZE + 1) + lx];
+                    if (top <= 14) continue;
+                    for (int y = 3; y <= 6; ++y) {
+                        int idx = get_idx(lx, y, lz);
+                        if (cave_air[idx] && voxels[idx].block == Config::AIR && voxels[idx].density < ISO_SURFACE) {
+                            voxels[idx].block = Config::LAVA;
+                        }
+                    }
+                }
+            }
         }
 
         // Save to DB
@@ -987,8 +1005,7 @@ void Chunk::generate_thread() {
             return;
         }
         {
-            std::vector<char> buffer(total_blocks * sizeof(Config::VoxelData));
-            memcpy(buffer.data(), voxels.data(), buffer.size());
+            std::vector<uint8_t> buffer = ChunkCodec::compress(voxels.data(), static_cast<size_t>(total_blocks));
             
             int cap_cx = cx;
             int cap_cz = cz;
@@ -1001,7 +1018,7 @@ void Chunk::generate_thread() {
                     if (sqlite3_prepare_v2(db, sql, -1, &stmt, 0) == SQLITE_OK) {
                         sqlite3_bind_int(stmt, 1, cap_cx);
                         sqlite3_bind_int(stmt, 2, cap_cz);
-                        sqlite3_bind_blob(stmt, 3, buffer.data(), buffer.size(), SQLITE_TRANSIENT);
+                        sqlite3_bind_blob(stmt, 3, buffer.data(), static_cast<int>(buffer.size()), SQLITE_TRANSIENT);
                         sqlite3_step(stmt);
                         sqlite3_finalize(stmt);
                     }
@@ -1012,13 +1029,13 @@ void Chunk::generate_thread() {
 
     if (!loaded) {
         for (int i = 0; i < total_blocks; ++i) {
-            voxels[i].water = (voxels[i].block == Config::WATER) ? 8 : 0;
+            voxels[i].water = Config::is_fluid_block(voxels[i].block) ? 8 : 0;
         }
     } else {
         for (int i = 0; i < total_blocks; ++i) {
-            if (voxels[i].block == Config::WATER && voxels[i].water == 0) {
+            if (Config::is_fluid_block(voxels[i].block) && voxels[i].water == 0) {
                 voxels[i].water = 8;
-            } else if (voxels[i].block != Config::WATER) {
+            } else if (!Config::is_fluid_block(voxels[i].block)) {
                 voxels[i].water = 0;
             }
         }
@@ -1031,12 +1048,12 @@ void Chunk::generate_thread() {
                 int i = get_idx(e.x, e.y, e.z);
                 voxels[i].block = e.type;
                 voxels[i].rotation = e.rotation;
-                if (e.type == Config::AIR || e.type == Config::WATER) {
+                if (e.type == Config::AIR || Config::is_fluid_block(e.type)) {
                     if (voxels[i].density >= Config::ISO_SURFACE) voxels[i].density = -1.0f;
                 } else {
                     voxels[i].density = 1.0f;
                 }
-                voxels[i].water = (e.type == Config::WATER) ? 8 : 0;
+                voxels[i].water = Config::is_fluid_block(e.type) ? 8 : 0;
             }
             pending_edits.clear();
             needs_save = true;
@@ -1439,9 +1456,142 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
     if (neighbors[2][1]) n_data[3] = neighbors[2][1]->voxels.data();
     build_construction_mesh(voxels_ptr, local_light_grid.data(), sub_mask, n_data[0], n_data[1], n_data[2], n_data[3]);
     build_water_mesh(voxels_ptr, lod, sub_mask, local_light_grid.data());
+    compute_subchunk_visibility(voxels_ptr, sub_mask);
     {
         std::lock_guard<std::mutex> lock(mesh_mutex);
         light_grid = std::move(local_light_grid);
+    }
+}
+
+void Chunk::compute_subchunk_visibility(const Config::VoxelData* voxels_ptr, uint8_t sub_mask) {
+    if (!voxels_ptr) return;
+
+    // Lookup rápido de bits (0..14) para pares de caras (f1, f2) con f1,f2 en 0..5:
+    // 0=-X, 1=+X, 2=-Y, 3=+Y, 4=-Z, 5=+Z
+    static constexpr uint8_t PAIR_BIT[6][6] = {
+        { 255,   0,   1,   2,   3,   4 },
+        {   0, 255,   5,   6,   7,   8 },
+        {   1,   5, 255,   9,  10,  11 },
+        {   2,   6,   9, 255,  12,  13 },
+        {   3,   7,  10,  12, 255,  14 },
+        {   4,   8,  11,  13,  14, 255 }
+    };
+
+    bool opaque_cube_lut[256] = {};
+    bool terrain_solid_lut[256] = {};
+    for (const auto& [id, bt] : Config::BLOCKS) {
+        if (bt.shape == Config::SHAPE_CUBE && !bt.transparent) {
+            opaque_cube_lut[id] = true;
+        }
+        if (bt.shape == Config::SHAPE_TERRAIN) {
+            terrain_solid_lut[id] = true;
+        }
+    }
+
+    constexpr int S = Config::SUBCHUNK_SIZE; // 16
+    constexpr int CELL_COUNT = S * S * S;    // 4096
+
+    for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
+        if ((sub_mask & (1 << s)) == 0) continue;
+
+        int y0 = s * S;
+        uint8_t opaque[CELL_COUNT] = {};
+        int opaque_count = 0;
+
+        for (int ly = 0; ly < S; ++ly) {
+            int wy = y0 + ly;
+            bool can_mc = (wy + 1 < Config::GRID_Y);
+            for (int lz = 0; lz < S; ++lz) {
+                for (int lx = 0; lx < S; ++lx) {
+                    const Config::VoxelData& v = voxels_ptr[get_idx(lx, wy, lz)];
+                    bool is_op = false;
+                    if (v.block != Config::AIR && opaque_cube_lut[v.block]) {
+                        is_op = true;
+                    } else if (can_mc) {
+                        // Solo es opaca la celda MC si TODAS sus 8 esquinas son terreno solido (>= ISO_SURFACE).
+                        // Las pendientes o bordes de cuevas siempre tienen alguna esquina < ISO_SURFACE -> transparentes al BFS.
+                        bool all8 = true;
+                        for (int dy = 0; dy <= 1 && all8; ++dy) {
+                            for (int dz = 0; dz <= 1 && all8; ++dz) {
+                                for (int dx = 0; dx <= 1; ++dx) {
+                                    const Config::VoxelData& c = voxels_ptr[get_idx(lx + dx, wy + dy, lz + dz)];
+                                    if (c.block == Config::AIR || !terrain_solid_lut[c.block] || c.density < Config::ISO_SURFACE) {
+                                        all8 = false;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        is_op = all8;
+                    }
+                    int cell_idx = (ly * S + lz) * S + lx;
+                    if (is_op) {
+                        opaque[cell_idx] = 1;
+                        ++opaque_count;
+                    }
+                }
+            }
+        }
+
+        if (opaque_count == CELL_COUNT) {
+            subchunk_vis_graph[s].store(0u, std::memory_order_relaxed);
+            continue;
+        }
+        if (opaque_count == 0) {
+            subchunk_vis_graph[s].store(0xFFFFu, std::memory_order_relaxed);
+            continue;
+        }
+
+        uint8_t visited[CELL_COUNT] = {};
+        uint16_t queue[CELL_COUNT];
+        uint16_t vis_bits = 0;
+
+        for (int start = 0; start < CELL_COUNT; ++start) {
+            if (opaque[start] || visited[start]) continue;
+
+            int head = 0, tail = 0;
+            queue[tail++] = static_cast<uint16_t>(start);
+            visited[start] = 1;
+            uint8_t touched_faces = 0;
+
+            while (head < tail) {
+                int idx = queue[head++];
+                int lx = idx & 15;
+                int lz = (idx >> 4) & 15;
+                int ly = (idx >> 8) & 15;
+
+                if (lx == 0)      touched_faces |= (1u << 0);
+                if (lx == S - 1)  touched_faces |= (1u << 1);
+                if (ly == 0)      touched_faces |= (1u << 2);
+                if (ly == S - 1)  touched_faces |= (1u << 3);
+                if (lz == 0)      touched_faces |= (1u << 4);
+                if (lz == S - 1)  touched_faces |= (1u << 5);
+
+                auto try_push = [&](int nidx) {
+                    if (!opaque[nidx] && !visited[nidx]) {
+                        visited[nidx] = 1;
+                        queue[tail++] = static_cast<uint16_t>(nidx);
+                    }
+                };
+                if (lx > 0)     try_push(idx - 1);
+                if (lx < S - 1) try_push(idx + 1);
+                if (lz > 0)     try_push(idx - S);
+                if (lz < S - 1) try_push(idx + S);
+                if (ly > 0)     try_push(idx - S * S);
+                if (ly < S - 1) try_push(idx + S * S);
+            }
+
+            for (int f1 = 0; f1 < 6; ++f1) {
+                if (!(touched_faces & (1u << f1))) continue;
+                for (int f2 = f1 + 1; f2 < 6; ++f2) {
+                    if (touched_faces & (1u << f2)) {
+                        vis_bits |= static_cast<uint16_t>(1u << PAIR_BIT[f1][f2]);
+                    }
+                }
+            }
+        }
+
+        subchunk_vis_graph[s].store(vis_bits, std::memory_order_relaxed);
     }
 }
 
@@ -1496,7 +1646,7 @@ void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const u
         if (x >= 0 && x <= Config::CHUNK_SIZE && z >= 0 && z <= Config::CHUNK_SIZE) {
             int idx = get_idx(x, y, z);
             uint8_t b = voxels_ptr[idx].block;
-            if (b == Config::AIR || b == Config::WATER) return false;
+            if (b == Config::AIR || Config::is_fluid_block(b)) return false;
             if (Config::BLOCKS.find(b) == Config::BLOCKS.end()) return false;
             const auto& nb_t = Config::BLOCKS.at(b);
             return (nb_t.shape == Config::SHAPE_CUBE && !nb_t.transparent);
@@ -1511,7 +1661,7 @@ void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const u
         if (!n_ptr) return false;
         int idx = y * (Config::CHUNK_SIZE + 1) * (Config::CHUNK_SIZE + 1) + lz * (Config::CHUNK_SIZE + 1) + lx;
         uint8_t b = n_ptr[idx].block;
-        if (b == Config::AIR || b == Config::WATER) return false;
+        if (b == Config::AIR || Config::is_fluid_block(b)) return false;
         if (Config::BLOCKS.find(b) == Config::BLOCKS.end()) return false;
         const auto& nb_t = Config::BLOCKS.at(b);
         return (nb_t.shape == Config::SHAPE_CUBE && !nb_t.transparent);
@@ -1539,7 +1689,7 @@ void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const u
         if (x >= 0 && x <= Config::CHUNK_SIZE && z >= 0 && z <= Config::CHUNK_SIZE) {
             int idx = get_idx(x, y, z);
             uint8_t b = voxels_ptr[idx].block;
-            return (b != Config::AIR && b != Config::WATER);
+            return (b != Config::AIR && !Config::is_fluid_block(b));
         }
         const Config::VoxelData* n_ptr = nullptr;
         int lx = x, lz = z;
@@ -1550,7 +1700,7 @@ void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const u
         if (!n_ptr) return false;
         int idx = y * (Config::CHUNK_SIZE + 1) * (Config::CHUNK_SIZE + 1) + lz * (Config::CHUNK_SIZE + 1) + lx;
         uint8_t b = n_ptr[idx].block;
-        return (b != Config::AIR && b != Config::WATER);
+        return (b != Config::AIR && !Config::is_fluid_block(b));
     };
 
     auto calc_ao = [&](bool s1, bool s2, bool c) -> float {
@@ -1856,7 +2006,7 @@ void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const u
                         auto is_fence_or_solid = [&](int x, int y, int z) {
                             if (x < 0 || x > Config::CHUNK_SIZE || y < 0 || y >= Config::GRID_Y || z < 0 || z > Config::CHUNK_SIZE) return false;
                             uint8_t nb_b = voxels_ptr[get_idx(x, y, z)].block;
-                            if (nb_b == Config::AIR || nb_b == Config::WATER) return false;
+                            if (nb_b == Config::AIR || Config::is_fluid_block(nb_b)) return false;
                             if (Config::BLOCKS.find(nb_b) == Config::BLOCKS.end()) return false;
                             const auto& st = Config::BLOCKS.at(nb_b);
                             return st.shape == Config::SHAPE_FENCE || st.shape == Config::SHAPE_CUBE;
@@ -2011,7 +2161,7 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
     };
 
     auto is_solid_voxel = [&](const Config::VoxelData& v) -> bool {
-        if (v.block == Config::AIR || v.block == Config::WATER || v.water > 0) return false;
+        if (v.block == Config::AIR || Config::is_fluid_block(v.block) || v.water > 0) return false;
         if (v.block == Config::TALL_GRASS || v.block == Config::RED_MUSHROOM ||
             v.block == Config::BROWN_MUSHROOM || v.block == Config::DEAD_BUSH ||
             v.block == Config::TORCH) return false;
@@ -2024,7 +2174,7 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
     };
 
     auto is_smooth_terrain_solid = [&](const Config::VoxelData& v) -> bool {
-        if (v.block == Config::AIR || v.block == Config::WATER || v.water > 0) return false;
+        if (v.block == Config::AIR || Config::is_fluid_block(v.block) || v.water > 0) return false;
         if (v.density < Config::ISO_SURFACE) return false;
         auto it = Config::BLOCKS.find(v.block);
         if (it == Config::BLOCKS.end()) return true;
@@ -2045,18 +2195,19 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
         return (float)y - 0.5f;
     };
 
-    auto get_raw_water = [&](int x, int y, int z) -> uint8_t {
-        return get_voxel(x, y, z).water;
+    auto get_raw_water = [&](int x, int y, int z, uint8_t target_fluid = Config::WATER) -> uint8_t {
+        const Config::VoxelData v = get_voxel(x, y, z);
+        return (v.block == target_fluid) ? v.water : 0;
     };
 
-    // Determine whether water at (x, y, z) is part of a flat hydrostatic pool/lake at ANY layer Y
-    auto is_contained_pool_cell = [&](int x, int y, int z, uint8_t L) -> bool {
+    // Determine whether fluid at (x, y, z) is part of a flat hydrostatic pool/lake at ANY layer Y
+    auto is_contained_pool_cell = [&](int x, int y, int z, uint8_t L, uint8_t tf) -> bool {
         if (L < 7) return false;
-        uint8_t w_up = get_raw_water(x, y + 1, z);
+        uint8_t w_up = get_raw_water(x, y + 1, z, tf);
         if (w_up > 0 && w_up < 8) return false; // Waterfall landing cell, not a hydrostatic pool
         if (L >= 8) return true;
         if (w_up > 0) return false;
-        if (get_raw_water(x, y - 1, z) > 0) return false;
+        if (get_raw_water(x, y - 1, z, tf) > 0) return false;
         if (!is_solid_voxel(get_voxel(x, y - 1, z))) return false;
         const int dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
         int full_nb = 0;
@@ -2064,10 +2215,10 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
         for (int d = 0; d < 4; ++d) {
             int nx = x + dirs[d][0];
             int nz = z + dirs[d][1];
-            uint8_t nw = get_raw_water(nx, y, nz);
-            uint8_t nw_up = get_raw_water(nx, y + 1, nz);
+            uint8_t nw = get_raw_water(nx, y, nz, tf);
+            uint8_t nw_up = get_raw_water(nx, y + 1, nz, tf);
             if (nw == 8 && (nw_up == 0 || nw_up == 8)) full_nb++;
-            if (nw >= 7 && get_raw_water(nx, y - 1, nz) == 0) {
+            if (nw >= 7 && get_raw_water(nx, y - 1, nz, tf) == 0) {
                 contained_sides++;
             } else if (is_solid_voxel(get_voxel(nx, y, nz))) {
                 contained_sides++;
@@ -2077,24 +2228,24 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
     };
 
     // Detect a 1-block cascade step cell (not a multi-block vertical waterfall shaft from a ceiling hole)
-    auto is_one_block_step_cell = [&](int x, int y, int z) -> bool {
-        uint8_t L = get_raw_water(x, y, z);
-        uint8_t w_up = get_raw_water(x, y + 1, z);
+    auto is_one_block_step_cell = [&](int x, int y, int z, uint8_t tf) -> bool {
+        uint8_t L = get_raw_water(x, y, z, tf);
+        uint8_t w_up = get_raw_water(x, y + 1, z, tf);
         if (L == 0 || w_up == 0) return false;
-        if (is_contained_pool_cell(x, y, z, L)) return false;
-        if (get_raw_water(x, y + 2, z) > 0) return false; // Vertical waterfall shaft from ceiling
-        if (get_raw_water(x, y - 1, z) > 0) return false; // Continues falling below
+        if (is_contained_pool_cell(x, y, z, L, tf)) return false;
+        if (get_raw_water(x, y + 2, z, tf) > 0) return false; // Vertical waterfall shaft from ceiling
+        if (get_raw_water(x, y - 1, z, tf) > 0) return false; // Continues falling below
         return true;
     };
 
     // Hydrostatic surface height at ANY height Y (0..127): strictly flat for pools/lakes, smooth gradient for streams/puddles
-    auto get_cell_surface_y = [&](int x, int y, int z) -> float {
-        uint8_t L = get_raw_water(x, y, z);
+    auto get_cell_surface_y = [&](int x, int y, int z, uint8_t tf) -> float {
+        uint8_t L = get_raw_water(x, y, z, tf);
         if (L == 0) return -1000.0f;
-        if (is_contained_pool_cell(x, y, z, L)) {
-            return (get_raw_water(x, y + 1, z) > 0) ? ((float)y + 0.5f) : ((float)y - 0.06f);
+        if (is_contained_pool_cell(x, y, z, L, tf)) {
+            return (get_raw_water(x, y + 1, z, tf) > 0) ? ((float)y + 0.5f) : ((float)y - 0.06f);
         }
-        if (is_one_block_step_cell(x, y, z)) {
+        if (is_one_block_step_cell(x, y, z, tf)) {
             return (float)y + 0.5f;
         }
         float y_floor = get_terrain_floor_y(x, y, z);
@@ -2106,7 +2257,7 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
 
     // Compute corner height for node (cx_node, cz_node) at world (cx_node - 0.5, cz_node - 0.5)
     // shared by cells (cx_node - 1 .. cx_node, cz_node - 1 .. cz_node) around layer iy
-    auto compute_node_height = [&](int cx_node, int iy, int cz_node, float& out_shore_factor) -> float {
+    auto compute_node_height = [&](int cx_node, int iy, int cz_node, float& out_shore_factor, uint8_t tf) -> float {
         float sum_h = 0.0f;
         float sum_w = 0.0f;
         float max_pool_h = -1000.0f;
@@ -2121,10 +2272,9 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                 int nx = cx_node + dx;
                 int nz = cz_node + dz;
                 Config::VoxelData v_same = get_voxel(nx, iy, nz);
-                Config::VoxelData v_down = get_voxel(nx, iy - 1, nz);
-                uint8_t w_same = v_same.water;
-                uint8_t w_up   = get_raw_water(nx, iy + 1, nz);
-                uint8_t w_down = v_down.water;
+                uint8_t w_same = (v_same.block == tf) ? v_same.water : 0;
+                uint8_t w_up   = get_raw_water(nx, iy + 1, nz, tf);
+                uint8_t w_down = get_raw_water(nx, iy - 1, nz, tf);
 
                 if (is_smooth_terrain_solid(v_same) || is_solid_voxel(v_same)) {
                     solid_at_iy++;
@@ -2132,14 +2282,14 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
 
                 if (w_up > 0) {
                     if (w_same > 0) {
-                        if (is_contained_pool_cell(nx, iy, nz, w_same)) {
+                        if (is_contained_pool_cell(nx, iy, nz, w_same, tf)) {
                             has_pool = true;
-                            max_pool_h = std::max(max_pool_h, get_cell_surface_y(nx, iy, nz));
-                        } else if (is_one_block_step_cell(nx, iy, nz)) {
+                            max_pool_h = std::max(max_pool_h, get_cell_surface_y(nx, iy, nz, tf));
+                        } else if (is_one_block_step_cell(nx, iy, nz, tf)) {
                             has_upper_stream_feeding = true;
                         } else {
                             // Vertical waterfall shaft landing on floor: contribute floor stream height without pulling corners into a tent spike
-                            sum_h += get_cell_surface_y(nx, iy, nz);
+                            sum_h += get_cell_surface_y(nx, iy, nz, tf);
                             sum_w += 1.0f;
                         }
                     } else if (is_solid_voxel(v_same) || is_smooth_terrain_solid(v_same)) {
@@ -2147,8 +2297,8 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                         has_upper_stream_feeding = true;
                     }
                 } else if (w_same > 0) {
-                    float ch = get_cell_surface_y(nx, iy, nz);
-                    if (is_contained_pool_cell(nx, iy, nz, w_same)) {
+                    float ch = get_cell_surface_y(nx, iy, nz, tf);
+                    if (is_contained_pool_cell(nx, iy, nz, w_same, tf)) {
                         has_pool = true;
                         max_pool_h = std::max(max_pool_h, ch);
                     }
@@ -2163,12 +2313,7 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
 
         out_shore_factor = (solid_at_iy > 0) ? 0.25f : 1.0f;
 
-        // Flat hydrostatic pools and lakes always stay strictly flat at max_pool_h (never dip in deep water!)
         if (has_pool) return max_pool_h;
-
-        // Stream flowing down a 1-block trench/slope:
-        // Upper cell lowers its downstream edge to (iy - 0.5f), and lower cell raises its upstream edge to (iy + 0.5f)
-        // so both cells meet seamlessly at the exact same Y height!
         if (has_upper_stream_feeding) return (float)iy + 0.5f;
         if (has_drop_to_lower_stream) return (float)iy - 0.5f;
 
@@ -2177,21 +2322,21 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
     };
 
     // Compute 2D horizontal flow direction for UV scrolling & normal ripple orientation
-    auto compute_flow_dir = [&](int x, int y, int z, float h_nw, float h_ne, float h_sw, float h_se) -> Vector2 {
+    auto compute_flow_dir = [&](int x, int y, int z, float h_nw, float h_ne, float h_sw, float h_se, uint8_t tf) -> Vector2 {
         float fx = (h_nw + h_sw) * 0.5f - (h_ne + h_se) * 0.5f;
         float fz = (h_nw + h_ne) * 0.5f - (h_sw + h_se) * 0.5f;
 
         const int dirs[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-        int cur_w = (int)get_raw_water(x, y, z);
+        int cur_w = (int)get_raw_water(x, y, z, tf);
         for (int d = 0; d < 4; ++d) {
             int nx = x + dirs[d][0];
             int nz = z + dirs[d][1];
-            int nw = (int)get_raw_water(nx, y, nz);
+            int nw = (int)get_raw_water(nx, y, nz, tf);
             if (nw > 0) {
                 float diff = (float)(cur_w - nw) * 0.14f;
                 fx += dirs[d][0] * diff;
                 fz += dirs[d][1] * diff;
-            } else if (get_raw_water(nx, y - 1, nz) > 0) {
+            } else if (get_raw_water(nx, y - 1, nz, tf) > 0) {
                 fx += dirs[d][0] * 0.55f;
                 fz += dirs[d][1] * 0.55f;
             }
@@ -2205,21 +2350,30 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
     };
 
     const auto& water_bt = Config::BLOCKS.at(Config::WATER);
+    const auto& lava_bt  = Config::BLOCKS.count(Config::LAVA) ? Config::BLOCKS.at(Config::LAVA) : water_bt;
     const float tw = 1.0f / (float)Config::TILES_ATLAS_COLS;
     const float th = 1.0f / (float)Config::TILES_ATLAS_ROWS;
-    const float tile_u0 = water_bt.tex_x * tw;
-    const float tile_v0 = ((float)Config::TILES_ATLAS_ROWS - 1.0f - (float)water_bt.tex_y) * th;
     const float pad_u = tw * 0.08f;
     const float pad_v = th * 0.08f;
-    const float u_min = tile_u0 + pad_u;
-    const float u_max = tile_u0 + tw - pad_u;
-    const float v_min = tile_v0 + pad_v;
-    const float v_max = tile_v0 + th - pad_v;
+
+    auto make_tile_uvs = [&](const Config::BlockType& bt, float& out_umin, float& out_umax, float& out_vmin, float& out_vmax) {
+        float tile_u0 = bt.tex_x * tw;
+        float tile_v0 = ((float)Config::TILES_ATLAS_ROWS - 1.0f - (float)bt.tex_y) * th;
+        out_umin = tile_u0 + pad_u;
+        out_umax = tile_u0 + tw - pad_u;
+        out_vmin = tile_v0 + pad_v;
+        out_vmax = tile_v0 + th - pad_v;
+    };
+    float w_u_min, w_u_max, w_v_min, w_v_max;
+    float l_u_min, l_u_max, l_v_min, l_v_max;
+    make_tile_uvs(water_bt, w_u_min, w_u_max, w_v_min, w_v_max);
+    make_tile_uvs(lava_bt,  l_u_min, l_u_max, l_v_min, l_v_max);
 
     std::vector<Vector3> fw_vertices, fw_normals;
     std::vector<Vector2> fw_uvs;
     std::vector<Vector4> fw_uvs2;
     std::vector<Color> fw_colors;
+    std::vector<uint8_t> fw_fluid_type;
 
     // Continuous Marching Cubes density & exact SDF shoreline / water depth evaluator
     auto get_mc_density = [&](int vx, int vy, int vz) -> float {
@@ -2328,11 +2482,11 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
         out_depth_norm = depth_m / 3.5f;
     };
 
-    auto compute_corner_openness = [&](int cx_node, int cy, int cz_node) -> float {
+    auto compute_corner_openness = [&](int cx_node, int cy, int cz_node, uint8_t tf) -> float {
         int water_cnt = 0;
         for (int dx = -3; dx <= 2; ++dx) {
             for (int dz = -3; dz <= 2; ++dz) {
-                if (get_raw_water(cx_node + dx, cy, cz_node + dz) > 0) {
+                if (get_raw_water(cx_node + dx, cy, cz_node + dz, tf) > 0) {
                     water_cnt++;
                 }
             }
@@ -2354,7 +2508,8 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                         const Color& ca, const Color& cb, const Color& cc,
                         const Vector3* custom_n = nullptr,
                         float d_a = 0.45f, float d_b = 0.45f, float d_c = 0.45f,
-                        float o_a = 1.0f, float o_b = 1.0f, float o_c = 1.0f) {
+                        float o_a = 1.0f, float o_b = 1.0f, float o_c = 1.0f,
+                        uint8_t is_lava_flag = 0) {
         Vector3 n;
         if (custom_n) {
             n = *custom_n;
@@ -2382,6 +2537,9 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
         fw_uvs2.push_back({ l_b.x, l_b.y, d_b, o_b });
         fw_uvs2.push_back({ l_c.x, l_c.y, d_c, o_c });
         fw_colors.push_back(ca);  fw_colors.push_back(cb);  fw_colors.push_back(cc);
+        fw_fluid_type.push_back(is_lava_flag);
+        fw_fluid_type.push_back(is_lava_flag);
+        fw_fluid_type.push_back(is_lava_flag);
     };
 
     auto make_water_color = [&](Vector2 flow, bool is_flowing_cell, float shore_foam) -> Color {
@@ -2436,14 +2594,23 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
     for (int iy = ly_start; iy < ly_end; ++iy) {
         for (int iz = 0; iz < Config::CHUNK_SIZE; ++iz) {
             for (int ix = 0; ix < Config::CHUNK_SIZE; ++ix) {
-                uint8_t wL = get_raw_water(ix, iy, iz);
-                if (wL == 0) continue;
+                Config::VoxelData cell_v = get_voxel(ix, iy, iz);
+                if (!Config::is_fluid_block(cell_v.block) || cell_v.water == 0) continue;
 
-                uint8_t w_above = get_raw_water(ix, iy + 1, iz);
+                const uint8_t tf = cell_v.block;
+                const bool is_lava_cell = (tf == Config::LAVA);
+                const uint8_t lava_flag = is_lava_cell ? 1 : 0;
+                const float u_min = is_lava_cell ? l_u_min : w_u_min;
+                const float u_max = is_lava_cell ? l_u_max : w_u_max;
+                const float v_min = is_lava_cell ? l_v_min : w_v_min;
+                const float v_max = is_lava_cell ? l_v_max : w_v_max;
+
+                uint8_t wL = cell_v.water;
+                uint8_t w_above = get_raw_water(ix, iy + 1, iz, tf);
                 bool has_w_above = (w_above > 0);
-                bool has_w_below = (get_raw_water(ix, iy - 1, iz) > 0);
-                bool is_pool = is_contained_pool_cell(ix, iy, iz, wL);
-                bool is_submerged_pool = is_pool && has_w_above && is_contained_pool_cell(ix, iy + 1, iz, w_above);
+                bool has_w_below = (get_raw_water(ix, iy - 1, iz, tf) > 0);
+                bool is_pool = is_contained_pool_cell(ix, iy, iz, wL, tf);
+                bool is_submerged_pool = is_pool && has_w_above && is_contained_pool_cell(ix, iy + 1, iz, w_above, tf);
                 bool is_waterfall = (!is_submerged_pool) && (has_w_above || (!is_pool && has_w_below && !is_solid_voxel(get_voxel(ix, iy - 1, iz))));
 
                 float s_nw = 0.0f, s_sw = 0.0f, s_se = 0.0f, s_ne = 0.0f;
@@ -2452,10 +2619,10 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                 if (has_w_above) {
                     h_nw = h_sw = h_se = h_ne = (float)iy + 0.5f;
                 } else {
-                    h_nw = compute_node_height(ix,     iy, iz,     s_nw);
-                    h_sw = compute_node_height(ix,     iy, iz + 1, s_sw);
-                    h_se = compute_node_height(ix + 1, iy, iz + 1, s_se);
-                    h_ne = compute_node_height(ix + 1, iy, iz,     s_ne);
+                    h_nw = compute_node_height(ix,     iy, iz,     s_nw, tf);
+                    h_sw = compute_node_height(ix,     iy, iz + 1, s_sw, tf);
+                    h_se = compute_node_height(ix + 1, iy, iz + 1, s_se, tf);
+                    h_ne = compute_node_height(ix + 1, iy, iz,     s_ne, tf);
                 }
 
                 float x_nw, z_nw, x_sw, z_sw, x_se, z_se, x_ne, z_ne;
@@ -2464,7 +2631,7 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                 adjust_corner_xz(ix + 1, iz + 1, h_se, x_se, z_se);
                 adjust_corner_xz(ix + 1, iz,     h_ne, x_ne, z_ne);
 
-                Vector2 flow = compute_flow_dir(ix, iy, iz, h_nw, h_ne, h_sw, h_se);
+                Vector2 flow = compute_flow_dir(ix, iy, iz, h_nw, h_ne, h_sw, h_se, tf);
                 float flow_mag = std::sqrt(flow.x * flow.x + flow.y * flow.y);
                 bool flowing_flag = (!is_pool && wL < 8) || is_waterfall || (flow_mag > 0.12f);
 
@@ -2496,10 +2663,10 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                     compute_shore_and_depth(x_se, h_se, z_se, s_norm_se, d_norm_se);
                     compute_shore_and_depth(x_ne, h_ne, z_ne, s_norm_ne, d_norm_ne);
 
-                    float o_nw = compute_corner_openness(ix,     iy, iz);
-                    float o_sw = compute_corner_openness(ix,     iy, iz + 1);
-                    float o_se = compute_corner_openness(ix + 1, iy, iz + 1);
-                    float o_ne = compute_corner_openness(ix + 1, iy, iz);
+                    float o_nw = is_lava_cell ? 0.0f : compute_corner_openness(ix,     iy, iz, tf);
+                    float o_sw = is_lava_cell ? 0.0f : compute_corner_openness(ix,     iy, iz + 1, tf);
+                    float o_se = is_lava_cell ? 0.0f : compute_corner_openness(ix + 1, iy, iz + 1, tf);
+                    float o_ne = is_lava_cell ? 0.0f : compute_corner_openness(ix + 1, iy, iz, tf);
 
                     Color c_nw = make_water_color(flow, flowing_flag, s_norm_nw);
                     Color c_sw = make_water_color(flow, flowing_flag, s_norm_sw);
@@ -2511,12 +2678,12 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                     Vector2 uv_se = {u_max, v_max};
                     Vector2 uv_ne = {u_max, v_min};
 
-                    emit_tri(p_nw, p_sw, p_se, uv_nw, uv_sw, uv_se, c_nw, c_sw, c_se, &smooth_top_n, d_norm_nw, d_norm_sw, d_norm_se, o_nw, o_sw, o_se);
-                    emit_tri(p_nw, p_se, p_ne, uv_nw, uv_se, uv_ne, c_nw, c_se, c_ne, &smooth_top_n, d_norm_nw, d_norm_se, d_norm_ne, o_nw, o_se, o_ne);
+                    emit_tri(p_nw, p_sw, p_se, uv_nw, uv_sw, uv_se, c_nw, c_sw, c_se, &smooth_top_n, d_norm_nw, d_norm_sw, d_norm_se, o_nw, o_sw, o_se, lava_flag);
+                    emit_tri(p_nw, p_se, p_ne, uv_nw, uv_se, uv_ne, c_nw, c_se, c_ne, &smooth_top_n, d_norm_nw, d_norm_se, d_norm_ne, o_nw, o_se, o_ne, lava_flag);
                 }
 
                 auto is_opaque_full_cube = [&](const Config::VoxelData& v) -> bool {
-                    if (v.block == Config::AIR || v.block == Config::WATER || v.water > 0) return false;
+                    if (v.block == Config::AIR || Config::is_fluid_block(v.block) || v.water > 0) return false;
                     auto it = Config::BLOCKS.find(v.block);
                     if (it == Config::BLOCKS.end()) return false;
                     return it->second.shape == Config::SHAPE_CUBE && !it->second.transparent;
@@ -2559,7 +2726,7 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                 adjust_corner_xz(ix + 1, iz + 1, b_se, bx_se, bz_se);
                 adjust_corner_xz(ix + 1, iz,     b_ne, bx_ne, bz_ne);
 
-                // 2. Side Walls (water-to-air interfaces; never submerged lake-floor stairs, never cull around pointed rock spikes)
+                // 2. Side Walls (fluid-to-air interfaces; never submerged lake-floor stairs, never cull around pointed rock spikes)
                 auto is_open_air = [&](int vx, int vy, int vz) -> bool {
                     Config::VoxelData v = get_voxel(vx, vy, vz);
                     return (v.water == 0 && !is_solid_voxel(v));
@@ -2571,25 +2738,25 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                 const float cz_arr[4] = {z_nw, z_sw, z_se, z_ne};
                 const float ch_arr[4] = {h_nw, h_sw, h_se, h_ne};
                 const float cb_arr[4] = {b_nw, b_sw, b_se, b_ne};
-                bool is_shaft_waterfall = has_w_above && !is_submerged_pool && !is_one_block_step_cell(ix, iy, iz);
+                bool is_shaft_waterfall = has_w_above && !is_submerged_pool && !is_one_block_step_cell(ix, iy, iz, tf);
 
                 auto emit_side_wall = [&](int dx, int dz, int k0, int k1) {
                     int nx = ix + dx;
                     int nz = iz + dz;
-                    uint8_t nb_w = get_raw_water(nx, iy, nz);
+                    uint8_t nb_w = get_raw_water(nx, iy, nz, tf);
                     float ta = is_shaft_waterfall ? ((float)iy + 0.5f) : ch_arr[k0];
                     float tb = is_shaft_waterfall ? ((float)iy + 0.5f) : ch_arr[k1];
                     float ba = cb_arr[k0];
                     float bb = cb_arr[k1];
                     if (nb_w > 0) {
-                        if (!has_w_above || is_submerged_pool || get_raw_water(nx, iy + 1, nz) > 0 || is_solid_voxel(get_voxel(nx, iy + 1, nz))) return;
+                        if (!has_w_above || is_submerged_pool || get_raw_water(nx, iy + 1, nz, tf) > 0 || is_solid_voxel(get_voxel(nx, iy + 1, nz))) return;
                         float dummy_shore0 = 0.0f, dummy_shore1 = 0.0f;
-                        float nb_ta = is_contained_pool_cell(nx, iy, nz, nb_w)
-                            ? get_cell_surface_y(nx, iy, nz)
-                            : compute_node_height(node_ix[k0], iy, node_iz[k0], dummy_shore0);
-                        float nb_tb = is_contained_pool_cell(nx, iy, nz, nb_w)
-                            ? get_cell_surface_y(nx, iy, nz)
-                            : compute_node_height(node_ix[k1], iy, node_iz[k1], dummy_shore1);
+                        float nb_ta = is_contained_pool_cell(nx, iy, nz, nb_w, tf)
+                            ? get_cell_surface_y(nx, iy, nz, tf)
+                            : compute_node_height(node_ix[k0], iy, node_iz[k0], dummy_shore0, tf);
+                        float nb_tb = is_contained_pool_cell(nx, iy, nz, nb_w, tf)
+                            ? get_cell_surface_y(nx, iy, nz, tf)
+                            : compute_node_height(node_ix[k1], iy, node_iz[k1], dummy_shore1, tf);
                         ba = std::max(ba, nb_ta);
                         bb = std::max(bb, nb_tb);
                     } else {
@@ -2603,7 +2770,7 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                                 is_open_air(nx - px, iy, nz - pz) ||
                                 is_open_air(nx + px, iy, nz + pz);
                             if (!neighbor_touches_air) return;
-                        } else if (!is_pool && get_raw_water(nx, iy - 1, nz) > 0) {
+                        } else if (!is_pool && get_raw_water(nx, iy - 1, nz, tf) > 0) {
                             // Clamp bottom to shared edge with lower stream; naturally skips flat 1-block ramps while emitting multi-step vertical walls
                             ba = std::max(ba, (float)iy - 0.5f);
                             bb = std::max(bb, (float)iy - 0.5f);
@@ -2658,8 +2825,8 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                     Vector2 uv_bt = {u_max, v_min};
                     Vector2 uv_at = {u_min, v_min};
 
-                    emit_tri(va_bot, vb_bot, vb_top, uv_ab, uv_bb, uv_bt, side_col, side_col, side_col);
-                    emit_tri(va_bot, vb_top, va_top, uv_ab, uv_bt, uv_at, side_col, side_col, side_col);
+                    emit_tri(va_bot, vb_bot, vb_top, uv_ab, uv_bb, uv_bt, side_col, side_col, side_col, nullptr, 0.45f, 0.45f, 0.45f, 1.0f, 1.0f, 1.0f, lava_flag);
+                    emit_tri(va_bot, vb_top, va_top, uv_ab, uv_bt, uv_at, side_col, side_col, side_col, nullptr, 0.45f, 0.45f, 0.45f, 1.0f, 1.0f, 1.0f, lava_flag);
                 };
 
                 // West (-X: NW->SW), South (+Z: SW->SE), East (+X: SE->NE), North (-Z: NE->NW)
@@ -2698,8 +2865,8 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                         Vector3 p3 = {bx_ne, b_ne, bz_ne};
                         Vector3 bot_n = {0.0f, -1.0f, 0.0f};
                         Color bot_col = make_water_color(flow, true, 0.85f);
-                        emit_tri(p0, p2, p1, {u_min, v_min}, {u_max, v_max}, {u_min, v_max}, bot_col, bot_col, bot_col, &bot_n);
-                        emit_tri(p0, p3, p2, {u_min, v_min}, {u_max, v_min}, {u_max, v_max}, bot_col, bot_col, bot_col, &bot_n);
+                        emit_tri(p0, p2, p1, {u_min, v_min}, {u_max, v_max}, {u_min, v_max}, bot_col, bot_col, bot_col, &bot_n, 0.45f, 0.45f, 0.45f, 1.0f, 1.0f, 1.0f, lava_flag);
+                        emit_tri(p0, p3, p2, {u_min, v_min}, {u_max, v_min}, {u_max, v_max}, bot_col, bot_col, bot_col, &bot_n, 0.45f, 0.45f, 0.45f, 1.0f, 1.0f, 1.0f, lava_flag);
                     }
                 }
             }
@@ -2721,6 +2888,7 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                 subchunks[s].w_uvs.clear();
                 subchunks[s].w_uvs2.clear();
                 subchunks[s].w_colors.clear();
+                subchunks[s].w_fluid_type.clear();
             }
         }
 
@@ -2747,6 +2915,10 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
                 subchunks[s].w_colors.push_back(fw_colors[i]);
                 subchunks[s].w_colors.push_back(fw_colors[i+1]);
                 subchunks[s].w_colors.push_back(fw_colors[i+2]);
+
+                subchunks[s].w_fluid_type.push_back(fw_fluid_type[i]);
+                subchunks[s].w_fluid_type.push_back(fw_fluid_type[i+1]);
+                subchunks[s].w_fluid_type.push_back(fw_fluid_type[i+2]);
             }
         }
     }
@@ -2770,8 +2942,15 @@ void Chunk::pack_meshes(int mask, uint8_t /*sub_mask*/) {
         raw_plants.reserve(total_plants);
         raw_trans.reserve(total_trans);
 
+        std::array<SubChunkRange, Config::NUM_SUBCHUNKS> solid_ranges{};
+        std::array<SubChunkRange, Config::NUM_SUBCHUNKS> plants_ranges{};
+        std::array<SubChunkRange, Config::NUM_SUBCHUNKS> trans_ranges{};
+
         for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
             auto& sc = subchunks[s];
+            int s_start = static_cast<int>(raw_solid.size());
+            int p_start = static_cast<int>(raw_plants.size());
+            int t_start = static_cast<int>(raw_trans.size());
 
             if (!sc.s_vertices.empty()) {
                 append_packed_terrain_tris(raw_solid, sc.s_vertices, sc.s_normals, sc.s_uvs, sc.s_uvs2, sc.s_colors);
@@ -2815,11 +2994,18 @@ void Chunk::pack_meshes(int mask, uint8_t /*sub_mask*/) {
             } else {
                 free_raycast_mesh(sc.next_trans_mesh);
             }
+
+            solid_ranges[s]  = { s_start, static_cast<int>(raw_solid.size())  - s_start };
+            plants_ranges[s] = { p_start, static_cast<int>(raw_plants.size()) - p_start };
+            trans_ranges[s]  = { t_start, static_cast<int>(raw_trans.size())  - t_start };
         }
 
         dedup_into_staged(raw_solid, next_gpu_solid, 0.25f);
         dedup_into_staged(raw_plants, next_gpu_plants, 0.25f);
         dedup_into_staged(raw_trans, next_gpu_trans, 0.25f);
+        next_gpu_solid.sub_ranges  = solid_ranges;
+        next_gpu_plants.sub_ranges = plants_ranges;
+        next_gpu_trans.sub_ranges  = trans_ranges;
     }
 
     if ((mask & 1) != 0) {
@@ -2829,22 +3015,28 @@ void Chunk::pack_meshes(int mask, uint8_t /*sub_mask*/) {
         }
         std::vector<PackedWaterVertex> raw_water;
         raw_water.reserve(total_water);
+        std::array<SubChunkRange, Config::NUM_SUBCHUNKS> water_ranges{};
 
         for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
             auto& sc = subchunks[s];
+            int w_start = static_cast<int>(raw_water.size());
             if (!sc.w_vertices.empty()) {
                 for (size_t i = 0; i < sc.w_vertices.size(); ++i) {
-                    raw_water.push_back(make_water_vert(sc.w_vertices[i], sc.w_normals[i], sc.w_uvs[i], sc.w_uvs2[i], sc.w_colors[i]));
+                    uint8_t is_lava = (i < sc.w_fluid_type.size()) ? sc.w_fluid_type[i] : 0;
+                    raw_water.push_back(make_water_vert(sc.w_vertices[i], sc.w_normals[i], sc.w_uvs[i], sc.w_uvs2[i], sc.w_colors[i], is_lava));
                 }
                 std::vector<Vector3>().swap(sc.w_vertices);
                 std::vector<Vector3>().swap(sc.w_normals);
                 std::vector<Vector2>().swap(sc.w_uvs);
                 std::vector<Vector4>().swap(sc.w_uvs2);
                 std::vector<Color>().swap(sc.w_colors);
+                std::vector<uint8_t>().swap(sc.w_fluid_type);
             }
+            water_ranges[s] = { w_start, static_cast<int>(raw_water.size()) - w_start };
         }
 
         dedup_into_staged(raw_water, next_gpu_water, 0.20f);
+        next_gpu_water.sub_ranges = water_ranges;
     }
 
     pending_subchunks_upload_mask.store(0xFF);
@@ -2894,6 +3086,7 @@ bool Chunk::upload_meshes(int& chunk_budget) {
             dst.vertex_count = static_cast<int>(src.verts.size());
             dst.min_y = src.min_y;
             dst.max_y = src.max_y;
+            dst.sub_ranges = src.sub_ranges;
             total_gpu_mesh_bytes.fetch_add(dst.byte_size, std::memory_order_relaxed);
 
             // Unbind VAO BEFORE VBO/EBO so VAO keeps its element array buffer binding intact
@@ -2937,6 +3130,7 @@ bool Chunk::upload_meshes(int& chunk_budget) {
             dst.vertex_count = static_cast<int>(src.verts.size());
             dst.min_y = src.min_y;
             dst.max_y = src.max_y;
+            dst.sub_ranges = src.sub_ranges;
             total_gpu_mesh_bytes.fetch_add(dst.byte_size, std::memory_order_relaxed);
 
             // Unbind VAO BEFORE VBO/EBO so VAO keeps its element array buffer binding intact
@@ -3032,7 +3226,7 @@ void Chunk::set_block(int x, int y, int z, uint8_t type, uint8_t rotation) {
     
     if (type == AIR) {
         voxels[i].density = -1.0f;
-    } else if (type == Config::WATER) {
+    } else if (Config::is_fluid_block(type)) {
         if (voxels[i].density >= Config::ISO_SURFACE) {
             voxels[i].density = -1.0f;
         }
@@ -3048,7 +3242,7 @@ void Chunk::set_block(int x, int y, int z, uint8_t type, uint8_t rotation) {
         }
     }
     
-    voxels[i].water = (type == Config::WATER) ? 8 : 0;
+    voxels[i].water = Config::is_fluid_block(type) ? 8 : 0;
     
     int sub_y = std::clamp(y / Config::SUBCHUNK_SIZE, 0, Config::NUM_SUBCHUNKS - 1);
     uint8_t sub_mask = (1 << sub_y);
@@ -3071,7 +3265,7 @@ bool Chunk::set_density(int x, int y, int z, float density, uint8_t new_solid_bl
     density = std::clamp(density, -1.0f, 1.0f);
     voxels[i].density = density;
     if (density < Config::ISO_SURFACE) {
-        if (voxels[i].block != AIR && voxels[i].block != Config::WATER) {
+        if (voxels[i].block != AIR && !Config::is_fluid_block(voxels[i].block)) {
             auto it = Config::BLOCKS.find(voxels[i].block);
             if (it == Config::BLOCKS.end() || it->second.shape == Config::SHAPE_TERRAIN) {
                 voxels[i].block = AIR;
@@ -3079,7 +3273,7 @@ bool Chunk::set_density(int x, int y, int z, float density, uint8_t new_solid_bl
                 became_air = true;
             }
         }
-    } else if (voxels[i].block == AIR || voxels[i].block == Config::WATER) {
+    } else if (voxels[i].block == AIR || Config::is_fluid_block(voxels[i].block)) {
         voxels[i].block = new_solid_block;
         voxels[i].water = 0;
     }
@@ -3120,10 +3314,10 @@ void Chunk::save_to_disk() {
     DatabaseIO::get().mark_chunk_saved(cap_cx, cap_cz);
     global_thread_pool.enqueue([holder, cap_cx, cap_cz]() {
         int total_blocks = (Config::CHUNK_SIZE + 1) * Config::GRID_Y * (Config::CHUNK_SIZE + 1);
-        std::vector<char> buffer(total_blocks * sizeof(Config::VoxelData));
+        std::vector<uint8_t> buffer;
         {
             std::lock_guard<std::mutex> lock(holder->chunk_mutex);
-            memcpy(buffer.data(), holder->voxels.data(), buffer.size());
+            buffer = ChunkCodec::compress(holder->voxels.data(), static_cast<size_t>(total_blocks));
         }
         
         DatabaseIO::get().enqueue([cap_cx, cap_cz, buffer = std::move(buffer)]() {
@@ -3133,7 +3327,7 @@ void Chunk::save_to_disk() {
                 if (sqlite3_prepare_v2(db, sql, -1, &stmt, 0) == SQLITE_OK) {
                     sqlite3_bind_int(stmt, 1, cap_cx);
                     sqlite3_bind_int(stmt, 2, cap_cz);
-                    sqlite3_bind_blob(stmt, 3, buffer.data(), buffer.size(), SQLITE_TRANSIENT);
+                    sqlite3_bind_blob(stmt, 3, buffer.data(), static_cast<int>(buffer.size()), SQLITE_TRANSIENT);
                     sqlite3_step(stmt);
                     sqlite3_finalize(stmt);
                 }
@@ -3145,38 +3339,40 @@ void Chunk::save_to_disk() {
 
 
 
-void Chunk::set_water_node(int x, int y, int z, uint8_t level) {
+void Chunk::set_fluid_node(int x, int y, int z, uint8_t level, uint8_t fluid_block) {
     if (x < 0 || x > Config::CHUNK_SIZE || y < 0 || y >= Config::GRID_Y || z < 0 || z > Config::CHUNK_SIZE) return;
     std::lock_guard<std::mutex> lock(chunk_mutex);
     int i = get_idx(x, y, z);
-    if (voxels[i].water == level && (level > 0) == (voxels[i].block == Config::WATER)) return;
-    
-    if (level > 0) {
-        voxels[i].block = Config::WATER;
-        voxels[i].water = (level > 8) ? 8 : level;
-        if (voxels[i].density >= Config::ISO_SURFACE) {
-            voxels[i].density = -1.0f;
-        }
-    } else {
-        voxels[i].block = Config::AIR;
-        voxels[i].water = 0;
-        if (voxels[i].density >= Config::ISO_SURFACE) {
-            voxels[i].density = -1.0f;
-        }
+    uint8_t target_block = (level > 0) ? fluid_block : Config::AIR;
+    uint8_t clamped_level = (level > 8) ? 8 : level;
+    if (voxels[i].water == clamped_level && voxels[i].block == target_block) return;
+
+    bool involves_lava = (voxels[i].block == Config::LAVA) || (target_block == Config::LAVA);
+
+    voxels[i].block = target_block;
+    voxels[i].water = (level > 0) ? clamped_level : 0;
+    if (voxels[i].density >= Config::ISO_SURFACE) {
+        voxels[i].density = -1.0f;
     }
-    
+
     int sub_y = std::clamp(y / Config::SUBCHUNK_SIZE, 0, Config::NUM_SUBCHUNKS - 1);
     uint8_t sub_mask = (1 << sub_y);
     if (sub_y > 0) sub_mask |= (1 << (sub_y - 1));
     if (sub_y < Config::NUM_SUBCHUNKS - 1) sub_mask |= (1 << (sub_y + 1));
     dirty_subchunks_mask.fetch_or(sub_mask);
 
-    if (!is_dirty.load()) {
+    if (involves_lava) {
+        water_only_rebuild = false; // La lava emite luz (15), necesita recalcular iluminacion
+    } else if (!is_dirty.load()) {
         water_only_rebuild = true;
     }
     is_dirty = true;
     urgent_upload.store(true, std::memory_order_relaxed);
     needs_save = true;
+}
+
+void Chunk::set_water_node(int x, int y, int z, uint8_t level) {
+    set_fluid_node(x, y, z, level, Config::WATER);
 }
 
 uint8_t Chunk::get_rotation(int x, int y, int z) {

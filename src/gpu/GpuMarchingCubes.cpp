@@ -242,7 +242,7 @@ void GpuMarchingCubes::refresh_block_meta() {
         uint32_t f = 16u; // exists
         if (bt.is_waving) f |= 4u;
         if (bt.is_foliage || bt.is_grass || id == Config::GRASS || id == Config::LEAVES) f |= 8u;
-        if (id != Config::WATER && bt.shape == Config::SHAPE_TERRAIN) {
+        if (!Config::is_fluid_block(id) && bt.shape == Config::SHAPE_TERRAIN) {
             f |= 1u;
             if (bt.transparent || bt.is_foliage) f |= 2u;
         }
@@ -252,6 +252,7 @@ void GpuMarchingCubes::refresh_block_meta() {
         meta[id].flags = f;
     }
     meta[Config::WATER].flags &= ~(1u | 2u);
+    meta[Config::LAVA].flags &= ~(1u | 2u);
 
     wgpuQueueWriteBuffer(ctx_->queue(), block_meta_buf_, 0, meta, sizeof(meta));
 }

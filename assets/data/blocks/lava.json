@@ -1,0 +1,22 @@
+{
+  "id": 32,
+  "name": "Lava",
+  "shape": "fluid",
+  "hardness": 999.0,
+  "transparent": true,
+  "is_waving": false,
+  "light_emission": 15,
+  "light_filter": 0,
+  "tool": {
+    "ideal": "none",
+    "required_tool": "none",
+    "required_tier": 255
+  },
+  "drop": {
+    "id": 32,
+    "is_item": false
+  },
+  "textures": {
+    "default": "block/lava_still"
+  }
+}

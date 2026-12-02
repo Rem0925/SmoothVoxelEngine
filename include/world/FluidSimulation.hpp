@@ -28,6 +28,7 @@ struct FluidEdit {
     int x, y, z;
     uint8_t level;
     FluidType type = FluidType::WATER;
+    uint8_t solid_block = 255; // != Config::AIR => solidificacion (piedra/cobblestone)
 };
 
 class FluidSimulator {
@@ -64,8 +65,9 @@ private:
     std::atomic<int> sim_radius{1 << 20};
     std::vector<uint64_t> active_cells;
     std::mutex active_mutex;
+    int sim_tick_ = 0;
 
     void sim_loop();
     void simulate_water_pass();
-    void set_water_node(const std::vector<std::pair<std::pair<int,int>, std::shared_ptr<Chunk>>>& snap, int wx, int wy, int wz, uint8_t level);
+    void apply_fluid_edit(const std::vector<std::pair<std::pair<int,int>, std::shared_ptr<Chunk>>>& snap, const FluidEdit& e);
 };

@@ -6,7 +6,11 @@
 #include <algorithm>
 #include <vector>
 
-PerlinNoise3D g_perlin_gen(Config::WORLD_SEED);
+PerlinNoise3D g_perlin_gen(Config::DEFAULT_WORLD_SEED);
+
+void reseed_global_noise(int seed) {
+    g_perlin_gen = PerlinNoise3D(seed);
+}
 
 PerlinNoise3D::PerlinNoise3D(int seed) {
     std::vector<int> p_temp(256);

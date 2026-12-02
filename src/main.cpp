@@ -3,10 +3,14 @@
 #include <iostream>
 #include <cmath>
 #include <algorithm>
+#include <memory>
+#include <thread>
+#include <chrono>
 #include "core/Config.hpp"
 #include "data/BlockRegistry.hpp"
 #include "world/MarchingCubes.hpp"
 #include "generation/Biome.hpp"
+#include "generation/Noise.hpp"
 #include "world/World.hpp"
 #include "ui/UI.hpp"
 #include "ui/Chat.hpp"
@@ -17,11 +21,15 @@
 #include <cstdio>
 #include "core/sqlite3.h"
 #include "data/DatabaseIO.hpp"
+#include "data/ChunkCodec.hpp"
 #include "gameplay/ItemDrop.hpp"
 #include "gameplay/ItemModel3D.hpp"
+#include "gameplay/MobSystem.hpp"
 #include "world/VoxelLighting.hpp"
 #include "core/json.hpp"
 #include "ui/MenuManager.hpp"
+#include "ui/MenuMain.hpp"
+#include "ui/MenuWorlds.hpp"
 #include "ui/MenuOptions.hpp"
 #include "ui/MenuResourcePacks.hpp"
 #include "data/ResourcePackManager.hpp"
@@ -71,6 +79,10 @@ int main(int argc, char** argv) {
     bool cli_gpu_test = false;
     bool cli_cpu_meshing = false;
     bool cli_verify_gpu_mc = false;
+    bool cli_verify_codec = false;
+    bool cli_capture_panorama = false;
+    std::string cli_panorama_dir = "assets/panorama";
+    bool cli_panorama_custom_dir = false;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--gpu-info") {
@@ -81,9 +93,21 @@ int main(int argc, char** argv) {
             cli_cpu_meshing = true;
         } else if (arg == "--verify-gpu-mc") {
             cli_verify_gpu_mc = true;
+        } else if (arg == "--verify-codec") {
+            cli_verify_codec = true;
+        } else if (arg == "--capture-panorama") {
+            cli_capture_panorama = true;
+        } else if (arg.rfind("--capture-panorama=", 0) == 0) {
+            cli_capture_panorama = true;
+            cli_panorama_dir = arg.substr(19);
+            cli_panorama_custom_dir = true;
         } else if (arg.rfind("--backend=", 0) == 0) {
             backend_pref = GpuContext::parse_backend_pref(arg.substr(10));
         }
+    }
+
+    if (cli_verify_codec) {
+        return ChunkCodec::run_self_test() ? 0 : 1;
     }
 
     GpuContext gpu_ctx;
@@ -335,7 +359,12 @@ int main(int argc, char** argv) {
     }
 
     SetTraceLogLevel(LOG_WARNING);
-    InitWindow(1280, 720, "Smooth Voxel Engine C++");
+    if (cli_capture_panorama) {
+        SetConfigFlags(FLAG_WINDOW_HIDDEN);
+        InitWindow(1024, 1024, "Smooth Voxel Engine Panorama Capture");
+    } else {
+        InitWindow(1280, 720, "Smooth Voxel Engine C++");
+    }
     if (const unsigned char* gl_renderer = glGetString(GL_RENDERER)) {
         const unsigned char* gl_version = glGetString(GL_VERSION);
         std::cout << "[GL] Renderer: " << reinterpret_cast<const char*>(gl_renderer)
@@ -345,7 +374,6 @@ int main(int argc, char** argv) {
     std::string gpu_label = gpu_ok ? ("WGPU: " + gpu_ctx.short_label()) : "WGPU: Unavailable (OpenGL only)";
     SetExitKey(0);
     SetTargetFPS(0); // Sin limite de FPS; la simulacion corre en ticks fijos de 20 TPS
-    DisableCursor();
     AudioManager::get().init();
 
     BlockRegistry::load_all("assets/data");
@@ -424,67 +452,181 @@ int main(int argc, char** argv) {
     Material mat_water_depth = LoadMaterialDefault();
     mat_water_depth.shader = waterDepthShader;
 
-    World world(mat_solid, mat_plants, mat_water);
-    world.mat_water_depth = mat_water_depth;
-    g_world = &world;
+    if (cli_capture_panorama) {
+        db = nullptr;
+        Config::WORLD_SEED = Config::DEFAULT_WORLD_SEED;
+        reseed_global_noise(Config::WORLD_SEED);
+        Config::set_render_distance(12);
+
+        World pano_world(mat_solid, mat_plants, mat_water);
+        pano_world.mat_water_depth = mat_water_depth;
+        g_world = &pano_world;
+
+        Vector3 pano_pos = { -528.0f, 66.0f, -92.0f };
+        int pcx = static_cast<int>(std::floor(pano_pos.x / Config::CHUNK_SIZE));
+        int pcz = static_cast<int>(std::floor(pano_pos.z / Config::CHUNK_SIZE));
+
+        // Esperar a que todos los chunks alrededor de la camara esten generados, mallados y cargados en VRAM
+        const int check_r = 12;
+        const int check_r2 = check_r * check_r;
+        int waited_iters = 0;
+        for (; waited_iters < 1200; ++waited_iters) {
+            pano_world.update(pano_pos);
+            Chunk::flush_gl_delete_queue(0);
+            bool all_done = true;
+            for (int dx = -check_r; dx <= check_r && all_done; ++dx) {
+                for (int dz = -check_r; dz <= check_r; ++dz) {
+                    if (dx * dx + dz * dz > check_r2) continue;
+                    Chunk* c = pano_world.get_chunk(pcx + dx, pcz + dz);
+                    if (!c || !c->is_ready.load() || c->needs_upload.load() || c->is_dirty.load()) {
+                        all_done = false;
+                        break;
+                    }
+                }
+            }
+            if (all_done) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        }
+
+        // Asegurar posicion segura sobre la superficie si el terreno fuera alto en el punto elegido
+        float surf_y = pano_world.get_spawn_surface_y(pano_pos.x, pano_pos.z);
+        if (pano_pos.y < surf_y + 12.0f) {
+            pano_pos.y = surf_y + 14.0f;
+        }
+
+        std::cout << "[Panorama] Chunks in RAM: " << pano_world.chunk_count()
+                  << " | waited iters: " << waited_iters
+                  << " | cam: (" << pano_pos.x << ", " << pano_pos.y << ", " << pano_pos.z << ")" << std::endl;
+
+        float day_time = 1.35f;
+        float shaderTime = 12.0f;
+        float sun_y = std::sin(day_time);
+        float dayFactor = std::clamp(sun_y * 2.0f + 0.2f, 0.0f, 1.0f);
+        float light_intensity = std::max(0.05f, dayFactor);
+        float fogColorVec[3] = {
+            (1.0f - dayFactor) * 0.01f + dayFactor * (135.0f / 255.0f),
+            (1.0f - dayFactor) * 0.02f + dayFactor * (206.0f / 255.0f),
+            (1.0f - dayFactor) * 0.05f + dayFactor * (235.0f / 255.0f)
+        };
+        float fog_start = Config::get_fog_start();
+        float fog_end = Config::get_fog_end();
+        Color sky_color = {
+            static_cast<unsigned char>(fogColorVec[0] * 255.0f),
+            static_cast<unsigned char>(fogColorVec[1] * 255.0f),
+            static_cast<unsigned char>(fogColorVec[2] * 255.0f),
+            255
+        };
+
+        SetShaderValue(mat_solid.shader, timeLocSolid, &shaderTime, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(mat_solid.shader, camPosLocSolid, &pano_pos, SHADER_UNIFORM_VEC3);
+        SetShaderValue(mat_plants.shader, timeLocPlants, &shaderTime, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(mat_plants.shader, camPosLocPlants, &pano_pos, SHADER_UNIFORM_VEC3);
+        SetShaderValue(mat_water.shader, timeLocWater, &shaderTime, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(mat_water.shader, camPosLocWater, &pano_pos, SHADER_UNIFORM_VEC3);
+        SetShaderValue(mat_water_depth.shader, timeLocWaterDepth, &shaderTime, SHADER_UNIFORM_FLOAT);
+
+        SetShaderValue(mat_solid.shader, fogLocSolid, fogColorVec, SHADER_UNIFORM_VEC3);
+        SetShaderValue(mat_plants.shader, fogLocPlants, fogColorVec, SHADER_UNIFORM_VEC3);
+        SetShaderValue(mat_water.shader, fogLocWater, fogColorVec, SHADER_UNIFORM_VEC3);
+        SetShaderValue(mat_solid.shader, fogStartLocSolid, &fog_start, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(mat_solid.shader, fogEndLocSolid, &fog_end, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(mat_plants.shader, fogStartLocPlants, &fog_start, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(mat_plants.shader, fogEndLocPlants, &fog_end, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(mat_water.shader, fogStartLocWater, &fog_start, SHADER_UNIFORM_FLOAT);
+        SetShaderValue(mat_water.shader, fogEndLocWater, &fog_end, SHADER_UNIFORM_FLOAT);
+
+        mat_solid.maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
+        mat_water.maps[MATERIAL_MAP_DIFFUSE].color = { 255, 255, 255, 200 };
+        mat_plants.maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
+
+        RenderTexture2D rt = LoadRenderTexture(1024, 1024);
+        SetTextureFilter(rt.texture, TEXTURE_FILTER_BILINEAR);
+
+        const Vector3 dirs[6] = {
+            {  0.0f,  0.0f,  1.0f }, // 0: +Z
+            {  1.0f,  0.0f,  0.0f }, // 1: +X
+            {  0.0f,  0.0f, -1.0f }, // 2: -Z
+            { -1.0f,  0.0f,  0.0f }, // 3: -X
+            {  0.0f,  1.0f,  0.0f }, // 4: +Y
+            {  0.0f, -1.0f,  0.0f }  // 5: -Y
+        };
+        const Vector3 ups[6] = {
+            { 0.0f, 1.0f,  0.0f },
+            { 0.0f, 1.0f,  0.0f },
+            { 0.0f, 1.0f,  0.0f },
+            { 0.0f, 1.0f,  0.0f },
+            { 0.0f, 0.0f,  1.0f },
+            { 0.0f, 0.0f, -1.0f }
+        };
+
+        std::filesystem::create_directories(cli_panorama_dir);
+        bool also_save_source_assets = (!cli_panorama_custom_dir && std::filesystem::exists("../assets"));
+        if (also_save_source_assets) {
+            std::filesystem::create_directories("../assets/panorama");
+        }
+
+        for (int face = 0; face < 6; ++face) {
+            Camera3D face_cam = { 0 };
+            face_cam.position = pano_pos;
+            face_cam.target = Vector3Add(pano_pos, dirs[face]);
+            face_cam.up = ups[face];
+            face_cam.fovy = 90.0f;
+            face_cam.projection = CAMERA_PERSPECTIVE;
+
+            BeginTextureMode(rt);
+            ClearBackground(sky_color);
+            rlSetClipPlanes(0.05, static_cast<double>(Config::get_far_clip()));
+            BeginMode3D(face_cam);
+            DrawCelestialScene(face_cam, day_time, light_intensity, tex_sun, tex_moon, tex_clouds,
+                               sky_side, sky_top, sky_bottom, skyboxShader, skyboxSunDirLoc, skyboxViewRotLoc, skyboxCamPosLoc,
+                               pano_world.mat_solid, terrainSolidSunDirLoc, pano_world.mat_plants, terrainPlantsSunDirLoc,
+                               pano_world.mat_water, waterSunDirLoc);
+            pano_world.draw(face_cam, false, true);
+            EndMode3D();
+            EndTextureMode();
+
+            Image img = LoadImageFromTexture(rt.texture);
+            ImageFlipVertical(&img);
+            std::string out_file = cli_panorama_dir + "/panorama_" + std::to_string(face) + ".png";
+            ExportImage(img, out_file.c_str());
+            if (also_save_source_assets) {
+                std::string src_file = "../assets/panorama/panorama_" + std::to_string(face) + ".png";
+                ExportImage(img, src_file.c_str());
+            }
+            UnloadImage(img);
+            std::cout << "[Panorama] Saved " << out_file << std::endl;
+        }
+
+        UnloadRenderTexture(rt);
+        pano_world.stop_simulation();
+        global_thread_pool.clear_queue();
+        global_thread_pool.wait_idle();
+        g_gpu_mc = nullptr;
+        gpu_mc.shutdown();
+        UnloadTexture(spritesheet);
+        UnloadTexture(spritesheet_items);
+        UnloadTexture(tex_sun);
+        UnloadTexture(tex_moon);
+        UnloadTexture(tex_clouds);
+        UnloadTexture(sky_side);
+        UnloadTexture(sky_top);
+        UnloadTexture(sky_bottom);
+        AudioManager::get().cleanup();
+        gpu_ctx.shutdown();
+        Chunk::flush_gl_delete_queue(0);
+        CloseWindow();
+        return 0;
+    }
+
+    MenuMain::load_panorama();
+
+    std::unique_ptr<World> active_world_ptr;
+    std::string save_dir;
     UI ui(spritesheet, spritesheet_items);
     Chat chat;
     ItemDropManager item_drops;
+    MobSystem mob_system;
     MenuManager menu;
-    
-    std::string world_name = "world1";
-    std::string save_dir = "worlds/" + world_name;
-    std::filesystem::create_directories(save_dir);
-    
-    if (sqlite3_open_v2((save_dir + "/chunks.db").c_str(), &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr) == SQLITE_OK) {
-        sqlite3_exec(db, "PRAGMA journal_mode=WAL;", 0, 0, 0);
-        sqlite3_exec(db, "PRAGMA synchronous=NORMAL;", 0, 0, 0);
-        sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS chunks (cx INTEGER, cz INTEGER, chunk_data BLOB, PRIMARY KEY(cx, cz))", 0, 0, 0);
-        sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS chests (x INTEGER, y INTEGER, z INTEGER, data TEXT, PRIMARY KEY(x, y, z))", 0, 0, 0);
-        sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS furnaces (x INTEGER, y INTEGER, z INTEGER, data TEXT, PRIMARY KEY(x, y, z))", 0, 0, 0);
-        DatabaseIO::get().init_world_index(save_dir + "/chunks.db", db);
-
-        // Cargar cofres guardados
-        {
-            sqlite3_stmt* stmt;
-            if (sqlite3_prepare_v2(db, "SELECT x, y, z, data FROM chests", -1, &stmt, 0) == SQLITE_OK) {
-                while (sqlite3_step(stmt) == SQLITE_ROW) {
-                    int cx = sqlite3_column_int(stmt, 0);
-                    int cy = sqlite3_column_int(stmt, 1);
-                    int cz = sqlite3_column_int(stmt, 2);
-                    const char* data_str = (const char*)sqlite3_column_text(stmt, 3);
-                    if (data_str) {
-                        try {
-                            auto j = json::parse(data_str);
-                            ChestData cd;
-                            if (j.contains("slots") && j["slots"].is_array()) {
-                                int idx = 0;
-                                for (const auto& sj : j["slots"]) {
-                                    if (idx >= 27) break;
-                                    bool is_tool = sj.value("is_tool", false);
-                                    cd.slots[idx].is_tool = is_tool;
-                                    if (is_tool) {
-                                        cd.slots[idx].tool.type = (Config::ToolType)sj.value("tool_type", 0);
-                                        cd.slots[idx].tool.tier = (Config::ToolTier)sj.value("tool_tier", 0);
-                                        cd.slots[idx].tool.durability_current = sj.value("dur_cur", 100);
-                                        cd.slots[idx].tool.durability_max = sj.value("dur_max", 100);
-                                        cd.slots[idx].tool.active = sj.value("active", true);
-                                    } else {
-                                        cd.slots[idx].item.id = sj.value("id", (uint8_t)Config::AIR);
-                                        cd.slots[idx].item.count = sj.value("count", 0);
-                                        cd.slots[idx].item.name = sj.value("name", "");
-                                    }
-                                    idx++;
-                                }
-                            }
-                            ui.world_chests[std::make_tuple(cx, cy, cz)] = cd;
-                        } catch (...) {}
-                    }
-                }
-                sqlite3_finalize(stmt);
-            }
-        }
-    }
 
     Camera3D camera = { 0 };
     camera.position = { 0.0f, 100.0f, 0.0f };
@@ -507,7 +649,6 @@ int main(int argc, char** argv) {
         Vector3 mining_block = {0, 0, 0};
         bool is_mining = false;
         bool was_paused = false;
-        std::string last_pack_path;
         float autosave_timer = 0.0f;
         float tick_accumulator = 0.0f;
         float mining_hit_timer = 0.0f;
@@ -515,6 +656,11 @@ int main(int argc, char** argv) {
         bool feet_in_water = false;
         bool body_in_water = false;
         bool head_in_water = false;
+        bool in_lava = false;
+        bool head_in_lava = false;
+        float lava_damage_timer = 0.0f;
+        float burn_timer = 0.0f;
+        float burn_tick_timer = 0.0f;
 
         // Supervivencia (estilo Minecraft Beta pre-adventure)
         int health = 20;
@@ -537,9 +683,12 @@ int main(int argc, char** argv) {
         uint64_t total_ticks = 0;
         float biome_haze[3] = {1.0f, 1.0f, 1.0f};
         float biome_haze_target[3] = {1.0f, 1.0f, 1.0f};
+        float attack_cooldown_elapsed = 10.0f;
+        float attack_cooldown_duration = 0.25f;
+        int last_weapon_key = -1;
     };
     GameState gs;
-    gs.last_pack_path = MenuResourcePacks::get_active_pack_path();
+    std::string active_pack_path = MenuResourcePacks::get_active_pack_path();
 
     struct MiningChip {
         Vector3 pos;
@@ -581,12 +730,13 @@ int main(int argc, char** argv) {
             case Config::SILVER_ORE:     return Color{192, 204, 216, 255};
             case Config::GOLD_ORE:       return Color{212, 182, 78, 255};
             case Config::DIAMOND_ORE:    return Color{96, 206, 214, 255};
+            case Config::LAVA:           return Color{250, 128, 24, 255};
             default:                     return Color{132, 136, 140, 255};
         }
     };
 
     auto spawn_mining_chips = [&](Vector3 center, uint8_t block_id, int count, float speed_scale) {
-        if (block_id == Config::AIR || block_id == Config::WATER) return;
+        if (!active_world_ptr || block_id == Config::AIR || Config::is_fluid_block(block_id)) return;
         Color base = block_chip_color(block_id);
         Vector3 to_cam = Vector3Subtract(camera.position, center);
         to_cam = (Vector3LengthSqr(to_cam) > 1e-4f) ? Vector3Normalize(to_cam) : Vector3{0.0f, 1.0f, 0.0f};
@@ -610,7 +760,7 @@ int main(int argc, char** argv) {
                 origin.y + Config::rand_float(-spread * 0.6f, spread),
                 origin.z + Config::rand_float(-spread, spread)
             };
-            if (world.sample_density_trilinear(chip.pos.x, chip.pos.y, chip.pos.z) >= Config::ISO_SURFACE - 0.02f) {
+            if (active_world_ptr->sample_density_trilinear(chip.pos.x, chip.pos.y, chip.pos.z) >= Config::ISO_SURFACE - 0.02f) {
                 chip.pos.x += to_cam.x * 0.22f;
                 chip.pos.y += to_cam.y * 0.22f + 0.14f;
                 chip.pos.z += to_cam.z * 0.22f;
@@ -639,51 +789,304 @@ int main(int argc, char** argv) {
         }
     };
 
-    load_player_data(save_dir, camera, ui, gs.day_time, gs.health);
+    auto serialize_inv_slot = [](const InventorySlot& s) -> json {
+        json sj;
+        sj["id"] = s.id;
+        sj["count"] = s.count;
+        sj["name"] = s.name;
+        return sj;
+    };
 
-    // Si la posición guardada estaba en el aire (ej. y >= 90.0f o primera vez), posicionar en la superficie sólida
-    world.update(camera.position);
-    if (camera.position.y >= 85.0f) {
-        float surface_y = world.get_spawn_surface_y(camera.position.x, camera.position.z);
-        camera.position.y = surface_y + Config::PLAYER_EYE_HEIGHT;
-        camera.target.y = camera.position.y;
-    }
-    gs.player_vel_y = 0.0f;
-    gs.is_grounded = true;
-    gs.has_landed_initial = false;
-    gs.prev_player_pos = camera.position;
-    gs.curr_player_pos = camera.position;
-    gs.prev_smooth_step_offset = 0.0f;
+    auto deserialize_inv_slot = [](const json& sj, InventorySlot& s) {
+        s.id = sj.value("id", (uint8_t)Config::AIR);
+        s.count = sj.value("count", 0);
+        s.name = sj.value("name", "");
+    };
+
+    struct ContainerSnapshot {
+        bool is_furnace = false;
+        int x = 0, y = 0, z = 0;
+        std::string json_str;
+    };
+
+    auto collect_container_snapshots = [&]() -> std::vector<ContainerSnapshot> {
+        std::vector<ContainerSnapshot> rows;
+        rows.reserve(ui.world_chests.size() + ui.world_furnaces.size());
+        for (const auto& [pos, cd] : ui.world_chests) {
+            json j;
+            j["slots"] = json::array();
+            for (const auto& cs : cd.slots) {
+                json sj;
+                sj["is_tool"] = cs.is_tool;
+                if (cs.is_tool) {
+                    sj["tool_type"] = (int)cs.tool.type;
+                    sj["tool_tier"] = (int)cs.tool.tier;
+                    sj["dur_cur"] = cs.tool.durability_current;
+                    sj["dur_max"] = cs.tool.durability_max;
+                    sj["active"] = cs.tool.active;
+                } else {
+                    sj["id"] = cs.item.id;
+                    sj["count"] = cs.item.count;
+                    sj["name"] = cs.item.name;
+                }
+                j["slots"].push_back(sj);
+            }
+            auto [cx, cy, cz] = pos;
+            rows.push_back({ false, cx, cy, cz, j.dump() });
+        }
+        for (const auto& [pos, fd] : ui.world_furnaces) {
+            json j;
+            j["input"] = serialize_inv_slot(fd.input);
+            j["fuel"] = serialize_inv_slot(fd.fuel);
+            j["output"] = serialize_inv_slot(fd.output);
+            j["burn_ticks"] = fd.burn_ticks;
+            j["max_burn_ticks"] = fd.max_burn_ticks;
+            j["cook_ticks"] = fd.cook_ticks;
+            auto [fx, fy, fz] = pos;
+            rows.push_back({ true, fx, fy, fz, j.dump() });
+        }
+        return rows;
+    };
+
+    auto write_container_snapshots_sync = [](const std::vector<ContainerSnapshot>& rows) {
+        if (!db) return;
+        for (const auto& r : rows) {
+            const char* sql = r.is_furnace
+                ? "INSERT OR REPLACE INTO furnaces (x, y, z, data) VALUES (?, ?, ?, ?)"
+                : "INSERT OR REPLACE INTO chests (x, y, z, data) VALUES (?, ?, ?, ?)";
+            sqlite3_stmt* stmt = nullptr;
+            if (sqlite3_prepare_v2(db, sql, -1, &stmt, 0) == SQLITE_OK) {
+                sqlite3_bind_int(stmt, 1, r.x);
+                sqlite3_bind_int(stmt, 2, r.y);
+                sqlite3_bind_int(stmt, 3, r.z);
+                sqlite3_bind_text(stmt, 4, r.json_str.c_str(), -1, SQLITE_TRANSIENT);
+                sqlite3_step(stmt);
+                sqlite3_finalize(stmt);
+            }
+        }
+    };
+
+    auto save_containers_to_db = [&]() {
+        write_container_snapshots_sync(collect_container_snapshots());
+    };
+
+    auto enqueue_containers_autosave = [&]() {
+        auto rows = collect_container_snapshots();
+        if (rows.empty()) return;
+        DatabaseIO::get().enqueue([rows = std::move(rows), write_container_snapshots_sync]() {
+            write_container_snapshots_sync(rows);
+        });
+    };
+
+    auto load_containers_from_db = [&]() {
+        if (!db) return;
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db, "SELECT x, y, z, data FROM chests", -1, &stmt, 0) == SQLITE_OK) {
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                int cx = sqlite3_column_int(stmt, 0);
+                int cy = sqlite3_column_int(stmt, 1);
+                int cz = sqlite3_column_int(stmt, 2);
+                const char* data_str = (const char*)sqlite3_column_text(stmt, 3);
+                if (data_str) {
+                    try {
+                        auto j = json::parse(data_str);
+                        ChestData cd;
+                        if (j.contains("slots") && j["slots"].is_array()) {
+                            int idx = 0;
+                            for (const auto& sj : j["slots"]) {
+                                if (idx >= 27) break;
+                                bool is_tool = sj.value("is_tool", false);
+                                cd.slots[idx].is_tool = is_tool;
+                                if (is_tool) {
+                                    cd.slots[idx].tool.type = (Config::ToolType)sj.value("tool_type", 0);
+                                    cd.slots[idx].tool.tier = (Config::ToolTier)sj.value("tool_tier", 0);
+                                    cd.slots[idx].tool.durability_current = sj.value("dur_cur", 100);
+                                    cd.slots[idx].tool.durability_max = sj.value("dur_max", 100);
+                                    cd.slots[idx].tool.active = sj.value("active", true);
+                                } else {
+                                    deserialize_inv_slot(sj, cd.slots[idx].item);
+                                }
+                                idx++;
+                            }
+                        }
+                        ui.world_chests[std::make_tuple(cx, cy, cz)] = cd;
+                    } catch (...) {}
+                }
+            }
+            sqlite3_finalize(stmt);
+        }
+
+        if (sqlite3_prepare_v2(db, "SELECT x, y, z, data FROM furnaces", -1, &stmt, 0) == SQLITE_OK) {
+            while (sqlite3_step(stmt) == SQLITE_ROW) {
+                int fx = sqlite3_column_int(stmt, 0);
+                int fy = sqlite3_column_int(stmt, 1);
+                int fz = sqlite3_column_int(stmt, 2);
+                const char* data_str = (const char*)sqlite3_column_text(stmt, 3);
+                if (data_str) {
+                    try {
+                        auto j = json::parse(data_str);
+                        FurnaceData fd;
+                        if (j.contains("input")) deserialize_inv_slot(j["input"], fd.input);
+                        if (j.contains("fuel")) deserialize_inv_slot(j["fuel"], fd.fuel);
+                        if (j.contains("output")) deserialize_inv_slot(j["output"], fd.output);
+                        fd.burn_ticks = j.value("burn_ticks", 0);
+                        fd.max_burn_ticks = j.value("max_burn_ticks", 0);
+                        fd.cook_ticks = j.value("cook_ticks", 0);
+                        ui.world_furnaces[std::make_tuple(fx, fy, fz)] = fd;
+                    } catch (...) {}
+                }
+            }
+            sqlite3_finalize(stmt);
+        }
+    };
+
+    auto close_world = [&]() {
+        if (active_world_ptr) {
+            save_player_data(save_dir, camera, ui, gs.day_time, gs.health);
+            active_world_ptr->stop_simulation();
+            global_thread_pool.clear_queue();
+            active_world_ptr->save_all();
+            global_thread_pool.wait_idle();
+            DatabaseIO::get().wait_idle();
+            save_containers_to_db();
+            DatabaseIO::get().close_reader();
+            if (db) {
+                sqlite3_close(db);
+                db = nullptr;
+            }
+            active_world_ptr.reset();
+            Chunk::flush_gl_delete_queue(0);
+        } else if (db) {
+            DatabaseIO::get().close_reader();
+            sqlite3_close(db);
+            db = nullptr;
+        }
+        mining_chips.clear();
+        item_drops.clear();
+        mob_system.clear();
+        chat.clear();
+        menu.open_main();
+    };
+
+    auto open_world = [&](const std::string& world_dir, int world_seed) {
+        close_world();
+
+        save_dir = world_dir;
+        std::filesystem::create_directories(save_dir);
+
+        std::string display_name = std::filesystem::path(save_dir).filename().string();
+        std::string meta_path = save_dir + "/world.json";
+        if (std::filesystem::exists(meta_path)) {
+            std::ifstream ifs(meta_path);
+            if (ifs.is_open()) {
+                try {
+                    json mj;
+                    ifs >> mj;
+                    display_name = mj.value("name", display_name);
+                } catch (...) {}
+            }
+        }
+        MenuWorlds::write_world_metadata(save_dir, display_name, world_seed);
+
+        Config::WORLD_SEED = world_seed;
+        reseed_global_noise(world_seed);
+
+        if (sqlite3_open_v2((save_dir + "/chunks.db").c_str(), &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr) == SQLITE_OK) {
+            sqlite3_exec(db, "PRAGMA journal_mode=WAL;", 0, 0, 0);
+            sqlite3_exec(db, "PRAGMA synchronous=NORMAL;", 0, 0, 0);
+            sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS chunks (cx INTEGER, cz INTEGER, chunk_data BLOB, PRIMARY KEY(cx, cz))", 0, 0, 0);
+            sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS chests (x INTEGER, y INTEGER, z INTEGER, data TEXT, PRIMARY KEY(x, y, z))", 0, 0, 0);
+            sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS furnaces (x INTEGER, y INTEGER, z INTEGER, data TEXT, PRIMARY KEY(x, y, z))", 0, 0, 0);
+            DatabaseIO::get().init_world_index(save_dir + "/chunks.db", db);
+        }
+
+        ui.reset_for_world();
+        chat.clear();
+        item_drops.clear();
+        mining_chips.clear();
+        mob_system.clear();
+        gs = GameState{};
+        load_containers_from_db();
+
+        active_world_ptr = std::make_unique<World>(mat_solid, mat_plants, mat_water);
+        active_world_ptr->mat_water_depth = mat_water_depth;
+        g_world = active_world_ptr.get();
+
+        camera.position = { 0.0f, 100.0f, 0.0f };
+        camera.target = { 0.0f, 100.0f, 1.0f };
+        camera.up = { 0.0f, 1.0f, 0.0f };
+        load_player_data(save_dir, camera, ui, gs.day_time, gs.health);
+
+        active_world_ptr->update(camera.position);
+        if (camera.position.y >= 85.0f) {
+            float surface_y = active_world_ptr->get_spawn_surface_y(camera.position.x, camera.position.z);
+            camera.position.y = surface_y + Config::PLAYER_EYE_HEIGHT;
+            camera.target.y = camera.position.y;
+        }
+        gs.player_vel_y = 0.0f;
+        gs.is_grounded = true;
+        gs.has_landed_initial = false;
+        gs.prev_player_pos = camera.position;
+        gs.curr_player_pos = camera.position;
+        gs.prev_smooth_step_offset = 0.0f;
+
+        menu.in_world = true;
+        menu.root_menu = MENU_PAUSED;
+        menu.wants_play_world = false;
+        menu.close();
+    };
+
+    MenuWorlds::scan_worlds();
+    menu.open_main();
 
     while (!WindowShouldClose()) {
         float dt_frame = std::min(GetFrameTime(), 0.25f);
         bool ray_hit_valid = false;
+        bool aiming_at_mob = false;
+        float attack_charge = 1.0f;
         Vector3 hit = {0}, target_solid = {0}, target_empty = {0};
 
         if (IsKeyPressed(KEY_ESCAPE)) {
             if (menu.is_paused()) {
-                menu.go_back();
-            } else if (chat.is_open) {
-                chat.toggle();
-            } else if (ui.is_open) {
-                ui.close_ui();
-            } else {
-                menu.open_pause();
-                EnableCursor();
+                if (menu.state != MENU_MAIN) {
+                    menu.go_back();
+                }
+            } else if (active_world_ptr) {
+                if (chat.is_open) {
+                    chat.toggle();
+                } else if (ui.is_open) {
+                    ui.close_ui();
+                } else {
+                    menu.open_pause();
+                    EnableCursor();
+                }
             }
         }
         
         if (menu.is_paused()) {
             menu.update();
             if (menu.wants_quit) break;
+            if (menu.wants_return_to_main_menu) {
+                menu.wants_return_to_main_menu = false;
+                close_world();
+                MenuWorlds::scan_worlds();
+                continue;
+            }
+            if (menu.wants_play_world) {
+                std::string dir = menu.selected_world_dir;
+                int seed = menu.selected_world_seed;
+                menu.wants_play_world = false;
+                open_world(dir, seed);
+                continue;
+            }
             gs.was_paused = true;
         } else if (gs.was_paused) {
             gs.was_paused = false;
         }
         
         std::string current_pack = MenuResourcePacks::get_active_pack_path();
-        if (current_pack != gs.last_pack_path || (current_pack.empty() && res_pack.get_is_active()) || (!current_pack.empty() && !res_pack.get_is_active() && current_pack != res_pack.get_active_pack_path())) {
-            gs.last_pack_path = current_pack;
+        if (current_pack != active_pack_path || (current_pack.empty() && res_pack.get_is_active()) || (!current_pack.empty() && !res_pack.get_is_active() && current_pack != res_pack.get_active_pack_path())) {
+            active_pack_path = current_pack;
             auto reload_textures = [&]() {
                 spritesheet = res_pack.get_tiles_atlas();
                 spritesheet_items = res_pack.get_items_atlas();
@@ -693,27 +1096,43 @@ int main(int argc, char** argv) {
                 sky_side = res_pack.get_sky_side();
                 sky_top = res_pack.get_sky_top();
                 sky_bottom = res_pack.get_sky_bottom();
-                world.mat_solid.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
-                world.mat_plants.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
-                world.mat_water.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
+                mat_solid.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
+                mat_plants.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
+                mat_water.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
                 ui.spritesheet = spritesheet;
                 ui.spritesheet_items = spritesheet_items;
                 if (g_gpu_mc && g_gpu_mc->is_enabled()) {
                     g_gpu_mc->refresh_block_meta();
                 }
-                world.invalidate_all_meshes();
+                if (active_world_ptr) {
+                    active_world_ptr->mat_solid.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
+                    active_world_ptr->mat_plants.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
+                    active_world_ptr->mat_water.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
+                    active_world_ptr->invalidate_all_meshes();
+                }
             };
             if (!current_pack.empty()) {
                 if (res_pack.apply_pack(current_pack)) {
                     reload_textures();
-                    chat.add_message("Paquete de recursos aplicado!");
+                    if (active_world_ptr) chat.add_message("Paquete de recursos aplicado!");
                 }
             } else {
                 res_pack.clear_pack();
                 reload_textures();
-                chat.add_message("Texturas por defecto restauradas");
+                if (active_world_ptr) chat.add_message("Texturas por defecto restauradas");
             }
         }
+
+        if (!active_world_ptr) {
+            BeginDrawing();
+            ClearBackground(Color{ 18, 24, 36, 255 });
+            MenuMain::draw_panorama_background();
+            menu.draw();
+            EndDrawing();
+            continue;
+        }
+
+        World& world = *active_world_ptr;
         
 
         auto drop_all_inventory = [&]() {
@@ -765,12 +1184,45 @@ int main(int argc, char** argv) {
             if (gs.health <= 0) {
                 gs.health = 0;
                 gs.is_dead = true;
+                gs.burn_timer = 0.0f;
+                gs.burn_tick_timer = 0.0f;
+                gs.lava_damage_timer = 0.0f;
                 gs.death_reason = reason;
                 drop_all_inventory();
                 EnableCursor();
                 chat.add_message(TextFormat("[Muerte] %s", reason.c_str()));
             }
         };
+
+        auto get_attack_cooldown_duration = [](UI& ui_ref) -> float {
+            if (ui_ref.selected_slot == 0) {
+                ToolSlot* t = ui_ref.get_active_tool();
+                if (t) {
+                    if (t->type == TOOL_SWORD) return 1.0f / 1.6f;
+                    if (t->type == TOOL_PICKAXE) return 1.0f / 1.2f;
+                    if (t->type == TOOL_SHOVEL) return 1.0f;
+                    if (t->type == TOOL_AXE) {
+                        if (t->tier == TIER_WOOD || t->tier == TIER_STONE) return 1.0f / 0.85f;
+                        if (t->tier == TIER_GOLD || t->tier == TIER_DIAMOND) return 1.0f;
+                        return 1.0f / 0.9f;
+                    }
+                    if (t->type == TOOL_HAMMER) return 1.0f / 0.8f;
+                }
+            }
+            return 0.25f;
+        };
+
+        if (!menu.is_paused() && !gs.is_dead) {
+            ToolSlot* cur_t = (ui.selected_slot == 0) ? ui.get_active_tool() : nullptr;
+            int weapon_key = ui.selected_slot * 100 + (cur_t ? (static_cast<int>(cur_t->type) * 10 + static_cast<int>(cur_t->tier)) : -1);
+            if (weapon_key != gs.last_weapon_key) {
+                gs.last_weapon_key = weapon_key;
+                gs.attack_cooldown_duration = get_attack_cooldown_duration(ui);
+                gs.attack_cooldown_elapsed = 0.0f;
+            }
+            gs.attack_cooldown_elapsed = std::min(gs.attack_cooldown_duration, gs.attack_cooldown_elapsed + dt_frame);
+            attack_charge = std::clamp(gs.attack_cooldown_elapsed / std::max(0.05f, gs.attack_cooldown_duration), 0.0f, 1.0f);
+        }
 
         if (!ui.is_open && !chat.is_open && !menu.is_paused() && !gs.is_dead) {
             if (IsKeyPressed(KEY_SPACE)) {
@@ -807,6 +1259,9 @@ int main(int argc, char** argv) {
 
             Vector3 forward = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
             ray_hit_valid = VoxelRaycastSmooth(world, camera.position, forward, 4.5f, hit, target_solid, target_empty);
+            MobHitResult mob_aim = mob_system.raycast(camera.position, forward, 4.2f);
+            float block_dist = ray_hit_valid ? Vector3Distance(camera.position, hit) : 999.0f;
+            aiming_at_mob = mob_aim.hit && mob_aim.dist <= block_dist + 0.15f;
 
             // === MARTILLO: alternar modo Aplanar / Densidad con R o Click Derecho ===
             if (ui.selected_slot == 0) {
@@ -849,42 +1304,115 @@ int main(int argc, char** argv) {
                     for (float t = 0.15f; t <= max_d + 0.1f && !scooped; t += 0.08f) {
                         Vector3 p = Vector3Add(camera.position, Vector3Scale(forward, t));
                         int wx = (int)std::round(p.x), wy = (int)std::round(p.y), wz = (int)std::round(p.z);
+                        uint8_t fb = world.get_block(wx, wy, wz);
+                        if (!Config::is_fluid_block(fb)) continue;
                         uint8_t wl = world.get_water_level(wx, wy, wz);
                         if (wl == 0) continue;
                         if (wl >= 8) {
                             world.set_block(wx, wy, wz, Config::AIR);
-                            swap_held_bucket(Config::ITEM_BUCKET_WATER);
+                            swap_held_bucket((fb == Config::LAVA) ? Config::ITEM_BUCKET_LAVA : Config::ITEM_BUCKET_WATER);
                             AudioManager::get().play(SoundType::STEP_WATER, 1.0f, 0.1f);
                             scooped = true;
                         } else {
-                            chat.add_message("[Cubo] Apunta a agua fuente (la corriente no se puede recoger).");
+                            chat.add_message("[Cubo] Apunta a fluido fuente (la corriente no se puede recoger).");
                             scooped = true;
                         }
                     }
-                } else if (held_item == Config::ITEM_BUCKET_WATER && ray_hit_valid) {
+                } else if ((held_item == Config::ITEM_BUCKET_WATER || held_item == Config::ITEM_BUCKET_LAVA) && ray_hit_valid) {
                     uint8_t look_b = world.get_block((int)std::round(target_solid.x), (int)std::round(target_solid.y), (int)std::round(target_solid.z));
                     bool is_interactive = (look_b == Config::CHEST || look_b == Config::CRAFTING_TABLE ||
                                            look_b == Config::FURNACE || look_b == Config::DOOR_WOOD);
                     int px = (int)std::round(target_empty.x), py = (int)std::round(target_empty.y), pz = (int)std::round(target_empty.z);
                     if (!is_interactive && py >= 1 && py < Config::GRID_Y - 1) {
                         uint8_t tb = world.get_block(px, py, pz);
-                        bool free_cell = (tb == Config::AIR || tb == Config::WATER || tb == Config::TALL_GRASS || tb == Config::DEAD_BUSH) &&
+                        bool free_cell = (tb == Config::AIR || Config::is_fluid_block(tb) || tb == Config::TALL_GRASS || tb == Config::DEAD_BUSH) &&
                                          world.get_density(px, py, pz) < Config::ISO_SURFACE;
                         if (free_cell) {
-                            world.set_block(px, py, pz, Config::WATER);
+                            uint8_t place_fluid = (held_item == Config::ITEM_BUCKET_LAVA) ? Config::LAVA : Config::WATER;
+                            world.set_block(px, py, pz, place_fluid);
                             swap_held_bucket(Config::ITEM_BUCKET_EMPTY);
                             AudioManager::get().play(SoundType::STEP_WATER, 1.0f, 0.1f);
                         }
                     }
                 }
             }
+            bool attacked_mob = false;
+            if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
+                if (aiming_at_mob) {
+                    attacked_mob = true;
+                    gs.mining_progress = 0.0f;
+                    gs.is_mining = false;
+                    g_viewmodel_state.swing_timer = 0.01f;
+
+                    float charge = attack_charge;
+                    gs.attack_cooldown_elapsed = 0.0f;
+                    attack_charge = 0.0f;
+
+                    int melee_dmg = 1;
+                    ToolSlot* held_tool = (ui.selected_slot == 0) ? ui.get_active_tool() : nullptr;
+                    if (held_tool) {
+                        if (held_tool->type == TOOL_SWORD) {
+                            melee_dmg = (held_tool->tier == TIER_WOOD) ? 4 :
+                                        (held_tool->tier == TIER_STONE) ? 5 :
+                                        (held_tool->tier == TIER_IRON || held_tool->tier == TIER_SILVER) ? 6 :
+                                        (held_tool->tier == TIER_DIAMOND) ? 7 : 4;
+                        } else if (held_tool->type == TOOL_AXE || held_tool->type == TOOL_HAMMER) {
+                            melee_dmg = (held_tool->tier == TIER_DIAMOND) ? 5 :
+                                        (held_tool->tier == TIER_IRON || held_tool->tier == TIER_SILVER) ? 4 : 3;
+                        } else {
+                            melee_dmg = (held_tool->tier >= TIER_IRON && held_tool->tier != TIER_GOLD) ? 3 : 2;
+                        }
+                    }
+
+                    float dmg_mul = 0.2f + charge * charge * 0.8f;
+                    int final_dmg = std::max(1, static_cast<int>(std::round(static_cast<float>(melee_dmg) * dmg_mul)));
+                    bool is_crit = (charge >= 0.9f && !gs.is_grounded && gs.player_vel_y < -0.5f && !gs.feet_in_water && !gs.in_lava);
+                    float kb_strength = (charge >= 0.9f) ? (is_crit ? 9.5f : 7.0f) : (2.2f + 4.0f * charge);
+
+                    Vector3 hit_pos = mob_aim.hit_point;
+                    MobType hit_type = MobType::ZOMBIE;
+                    if (mob_system.damage_mob(mob_aim.mob_id, final_dmg, forward, kb_strength, is_crit, item_drops, hit_pos, hit_type)) {
+                        if (held_tool) {
+                            held_tool->durability_current--;
+                            if (held_tool->durability_current <= 0) ui.remove_active_tool();
+                        }
+                        Color pcol = is_crit ? Color{ 255, 215, 70, 255 }
+                                             : ((hit_type == MobType::SLIME) ? Color{ 90, 220, 110, 255 }
+                                             : ((hit_type == MobType::ZOMBIE) ? Color{ 165, 45, 55, 255 }
+                                             : Color{ 225, 110, 95, 255 }));
+                        int cnt = is_crit ? 12 : 7;
+                        for (int ci = 0; ci < cnt; ++ci) {
+                            MiningChip chip;
+                            chip.pos = hit_pos;
+                            chip.prev_pos = hit_pos;
+                            chip.vel = {
+                                Config::rand_float(-2.2f, 2.2f),
+                                Config::rand_float(1.6f, 4.0f),
+                                Config::rand_float(-2.2f, 2.2f)
+                            };
+                            float bs = Config::rand_float(0.055f, 0.095f);
+                            chip.scale = { bs, bs, bs };
+                            chip.rot = Config::rand_float(0.0f, 360.0f);
+                            chip.rot_speed = Config::rand_float(-240.0f, 240.0f);
+                            chip.age = 0.0f;
+                            chip.life = Config::rand_float(0.30f, 0.52f);
+                            chip.col = pcol;
+                            mining_chips.push_back(chip);
+                        }
+                    }
+                } else if (!ray_hit_valid) {
+                    gs.attack_cooldown_elapsed = 0.0f;
+                    attack_charge = 0.0f;
+                    g_viewmodel_state.swing_timer = 0.01f;
+                }
+            }
             if (ray_hit_valid) {
                 // === SLOT 0: HERRAMIENTAS ===
                 if (ui.selected_slot == 0) {
                     // Iniciar o continuar minado al presionar o mantener click (con cooldown estilo Minecraft)
-                    if (IsMouseButtonDown(MOUSE_LEFT_BUTTON) && !gs.is_mining && (IsMouseButtonPressed(MOUSE_LEFT_BUTTON) || gs.mining_cooldown <= 0)) {
+                    if (!attacked_mob && !aiming_at_mob && IsMouseButtonDown(MOUSE_LEFT_BUTTON) && !gs.is_mining && (IsMouseButtonPressed(MOUSE_LEFT_BUTTON) || gs.mining_cooldown <= 0)) {
                         uint8_t target_block = world.get_block(target_solid.x, target_solid.y, target_solid.z);
-                        if (target_block != AIR && target_block != WATER) {
+                        if (target_block != AIR && !Config::is_fluid_block(target_block)) {
                             gs.mining_progress = 0.0f;
                             gs.mining_target = hit;
                             // Guardar coordenadas enteras del bloque para comparar
@@ -920,7 +1448,7 @@ int main(int argc, char** argv) {
                 }
                 // === SLOTS 1-9: COLOCAR BLOQUES O INTERACTUAR ===
                 else if (ui.selected_slot != 0) {
-                    if (IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
+                    if (!attacked_mob && IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
                         uint8_t held_id = ui.slots[ui.selected_slot].id;
                         if (ui.slots[ui.selected_slot].count > 0 && held_id != 254 && held_id != Config::AIR && Config::BLOCKS.find(held_id) != Config::BLOCKS.end()) {
                             uint8_t rot = 0;
@@ -939,8 +1467,13 @@ int main(int argc, char** argv) {
                                     chat.add_message("[Puerta] Requiere 2 bloques de altura libre para colocarse.");
                                 }
                             } else {
-                                world.set_block(target_empty.x, target_empty.y, target_empty.z, ui.slots[ui.selected_slot].id, rot);
-                                AudioManager::get().play_place(ui.slots[ui.selected_slot].id);
+                                uint8_t place_id = ui.slots[ui.selected_slot].id;
+                                uint8_t place_rot = rot;
+                                if (place_id == Config::LEAVES) {
+                                    place_rot |= 0x10; // Persistente: hojas colocadas por el jugador no desaparecen
+                                }
+                                world.set_block(target_empty.x, target_empty.y, target_empty.z, place_id, place_rot);
+                                AudioManager::get().play_place(place_id);
                                 ui.consume_held_item();
                             }
                         }
@@ -994,10 +1527,13 @@ int main(int argc, char** argv) {
                     // Comer comida (clic derecho) estilo Minecraft Beta (sin hambre, cura vida directa)
                     if (!interacted && ui.selected_slot != 0 && ui.slots[ui.selected_slot].count > 0) {
                         uint8_t held_id = ui.slots[ui.selected_slot].id;
+                        int resolved_item = (held_id == 254) ? ui.resolve_item_id(ui.slots[ui.selected_slot]) : -1;
                         const std::string& held_name = ui.slots[ui.selected_slot].name;
                         int heal_val = 0;
                         if (held_id == Config::RED_MUSHROOM || held_id == Config::BROWN_MUSHROOM) heal_val = 2;
-                        else if (held_id == Config::ITEM_APPLE || held_name == "Manzana" || held_name == "Apple") heal_val = 4;
+                        else if (resolved_item == Config::ITEM_APPLE || held_name == "Manzana" || held_name == "Apple") heal_val = 4;
+                        else if (resolved_item == Config::ITEM_RAW_MEAT || held_name == "Carne Cruda") heal_val = 3;
+                        else if (resolved_item == Config::ITEM_COOKED_MEAT || held_name == "Carne Asada") heal_val = 8;
 
                         if (heal_val > 0 && gs.health < gs.max_health) {
                             gs.health = std::min(gs.max_health, gs.health + heal_val);
@@ -1008,10 +1544,13 @@ int main(int argc, char** argv) {
                 }
             } else if (!ray_hit_valid && IsMouseButtonPressed(MOUSE_RIGHT_BUTTON) && ui.selected_slot != 0 && ui.slots[ui.selected_slot].count > 0) {
                 uint8_t held_id = ui.slots[ui.selected_slot].id;
+                int resolved_item = (held_id == 254) ? ui.resolve_item_id(ui.slots[ui.selected_slot]) : -1;
                 const std::string& held_name = ui.slots[ui.selected_slot].name;
                 int heal_val = 0;
                 if (held_id == Config::RED_MUSHROOM || held_id == Config::BROWN_MUSHROOM) heal_val = 2;
-                else if (held_id == Config::ITEM_APPLE || held_name == "Manzana" || held_name == "Apple") heal_val = 4;
+                else if (resolved_item == Config::ITEM_APPLE || held_name == "Manzana" || held_name == "Apple") heal_val = 4;
+                else if (resolved_item == Config::ITEM_RAW_MEAT || held_name == "Carne Cruda") heal_val = 3;
+                else if (resolved_item == Config::ITEM_COOKED_MEAT || held_name == "Carne Asada") heal_val = 8;
 
                 if (heal_val > 0 && gs.health < gs.max_health) {
                     gs.health = std::min(gs.max_health, gs.health + heal_val);
@@ -1019,7 +1558,7 @@ int main(int argc, char** argv) {
                     AudioManager::get().play(SoundType::PLAYER_EAT);
                 }
             }
-            if (!ray_hit_valid || ui.selected_slot != 0 || IsMouseButtonReleased(MOUSE_LEFT_BUTTON)) {
+            if (!ray_hit_valid || aiming_at_mob || ui.selected_slot != 0 || IsMouseButtonReleased(MOUSE_LEFT_BUTTON)) {
                 gs.mining_progress = 0.0f;
                 gs.is_mining = false;
                 if (IsMouseButtonReleased(MOUSE_LEFT_BUTTON) || ui.selected_slot != 0) {
@@ -1048,7 +1587,7 @@ int main(int argc, char** argv) {
         chat.update();
         if (!chat.is_open) ui.update();
         
-        CommandHandler::process(chat, gs.day_time, camera, gs.spectator_mode, gs.player_vel_y, ui, gs.show_chunks);
+        CommandHandler::process(chat, gs.day_time, camera, gs.spectator_mode, gs.player_vel_y, ui, gs.show_chunks, &mob_system);
         if (Vector3DistanceSqr(camera.position, gs.curr_player_pos) > 1e-4f) {
             gs.prev_player_pos = camera.position;
             gs.curr_player_pos = camera.position;
@@ -1081,6 +1620,7 @@ int main(int argc, char** argv) {
             if (gs.autosave_timer >= 5.0f) {
                 gs.autosave_timer = 0.0f;
                 world.save_all();
+                enqueue_containers_autosave();
                 save_player_data(save_dir, camera, ui, gs.day_time, gs.health);
             }
 
@@ -1133,12 +1673,15 @@ int main(int argc, char** argv) {
                     gs.feet_in_water = pp_state.feet_in_water;
                     gs.body_in_water = pp_state.body_in_water;
                     gs.head_in_water = pp_state.head_in_water;
+                    gs.in_lava = pp_state.in_lava;
+                    gs.head_in_lava = pp_state.head_in_lava;
                 }
                 gs.curr_player_pos = camera.position;
 
                 if (gs.spectator_mode) {
                     float feet_bottom = camera.position.y - Config::PLAYER_EYE_HEIGHT;
                     world.query_water_state(camera.position, feet_bottom, gs.feet_in_water, gs.body_in_water, gs.head_in_water);
+                    world.query_lava_state(camera.position, feet_bottom, gs.in_lava, gs.head_in_lava);
                 } else {
                     float dx = camera.position.x - tick_start_pos.x;
                     float dz = camera.position.z - tick_start_pos.z;
@@ -1172,7 +1715,32 @@ int main(int argc, char** argv) {
                     }
 
                     if (camera.position.y < -15.0f && !gs.is_dead) {
-                        apply_damage(4, "Caído al vacío");
+                        apply_damage(4, "Caido al vacio");
+                    }
+
+                    if (gs.in_lava && !gs.is_dead) {
+                        gs.burn_timer = 3.0f;
+                        gs.lava_damage_timer += TICK_TIME;
+                        if (gs.lava_damage_timer >= 0.45f) {
+                            gs.lava_damage_timer = 0.0f;
+                            apply_damage(4, "Nadaste en lava");
+                        }
+                    } else {
+                        gs.lava_damage_timer = 0.45f;
+                    }
+
+                    if (gs.feet_in_water || gs.body_in_water) {
+                        gs.burn_timer = 0.0f;
+                        gs.burn_tick_timer = 0.0f;
+                    } else if (gs.burn_timer > 0.0f && !gs.is_dead) {
+                        gs.burn_timer = std::max(0.0f, gs.burn_timer - TICK_TIME);
+                        gs.burn_tick_timer += TICK_TIME;
+                        if (gs.burn_tick_timer >= 1.0f) {
+                            gs.burn_tick_timer = 0.0f;
+                            apply_damage(1, "Quemado por lava");
+                        }
+                    } else {
+                        gs.burn_tick_timer = 0.0f;
                     }
                 }
             } else {
@@ -1246,8 +1814,70 @@ int main(int argc, char** argv) {
             Vector3 collect_pos = gs.is_dead ? Vector3{ -99999.0f, -99999.0f, -99999.0f } : camera.position;
             item_drops.update(TICK_TIME, world, collect_pos, ui);
 
-            // 3. Procesamiento de hornos en tiempo real y peligro por contacto con cactus
+            // 3. Procesamiento de hornos en tiempo real, mobs y peligro por contacto con cactus
             ui.tick_furnaces();
+            std::vector<Vector3> death_poofs;
+            mob_system.update(TICK_TIME, world, camera.position, !gs.is_dead, gs.spectator_mode, gs.day_time, item_drops, apply_damage, &death_poofs);
+            for (const Vector3& poof : death_poofs) {
+                for (int pi = 0; pi < 10; ++pi) {
+                    MiningChip chip;
+                    chip.pos = {
+                        poof.x + Config::rand_float(-0.35f, 0.35f),
+                        poof.y + Config::rand_float(-0.15f, 0.25f),
+                        poof.z + Config::rand_float(-0.35f, 0.35f)
+                    };
+                    chip.prev_pos = chip.pos;
+                    chip.vel = {
+                        Config::rand_float(-0.75f, 0.75f),
+                        Config::rand_float(0.9f, 1.8f),
+                        Config::rand_float(-0.75f, 0.75f)
+                    };
+                    float bs = Config::rand_float(0.11f, 0.18f);
+                    chip.scale = { bs, bs, bs };
+                    chip.rot = Config::rand_float(0.0f, 360.0f);
+                    chip.rot_speed = Config::rand_float(-120.0f, 120.0f);
+                    chip.age = 0.0f;
+                    chip.life = Config::rand_float(0.45f, 0.75f);
+                    chip.col = Color{ 230, 232, 235, 255 };
+                    mining_chips.push_back(chip);
+                }
+            }
+            if (mining_chips.size() > 180) {
+                mining_chips.erase(mining_chips.begin(), mining_chips.begin() + (mining_chips.size() - 180));
+            }
+
+            std::vector<Vector3> decayed_leaves;
+            world.tick_leaf_decay(TICK_TIME, camera.position, item_drops, &decayed_leaves);
+            if (!decayed_leaves.empty()) {
+                Color lcol = block_chip_color(Config::LEAVES);
+                for (const Vector3& lp : decayed_leaves) {
+                    for (int li = 0; li < 3; ++li) {
+                        MiningChip chip;
+                        chip.pos = {
+                            lp.x + Config::rand_float(-0.35f, 0.35f),
+                            lp.y + Config::rand_float(-0.20f, 0.20f),
+                            lp.z + Config::rand_float(-0.35f, 0.35f)
+                        };
+                        chip.prev_pos = chip.pos;
+                        chip.vel = {
+                            Config::rand_float(-0.55f, 0.55f),
+                            Config::rand_float(-0.4f, 0.4f),
+                            Config::rand_float(-0.55f, 0.55f)
+                        };
+                        float bs = Config::rand_float(0.06f, 0.10f);
+                        chip.scale = { bs, bs * 0.45f, bs };
+                        chip.rot = Config::rand_float(0.0f, 360.0f);
+                        chip.rot_speed = Config::rand_float(-160.0f, 160.0f);
+                        chip.age = 0.0f;
+                        chip.life = Config::rand_float(0.45f, 0.85f);
+                        chip.col = lcol;
+                        mining_chips.push_back(chip);
+                    }
+                }
+                if (mining_chips.size() > 180) {
+                    mining_chips.erase(mining_chips.begin(), mining_chips.begin() + (mining_chips.size() - 180));
+                }
+            }
 
             if (!gs.spectator_mode && !gs.is_dead && gs.hurt_timer <= 0.0f) {
                 float feet_y = camera.position.y - Config::PLAYER_EYE_HEIGHT;
@@ -1271,7 +1901,7 @@ int main(int argc, char** argv) {
             // 4. Daño de minado exacto por tick (fórmula y multiplicadores de Minecraft)
             if (gs.is_mining && IsMouseButtonDown(MOUSE_LEFT_BUTTON) && ui.selected_slot == 0) {
                 uint8_t target_block = world.get_block((int)gs.mining_block.x, (int)gs.mining_block.y, (int)gs.mining_block.z);
-                if (target_block != AIR && target_block != WATER) {
+                if (target_block != AIR && !Config::is_fluid_block(target_block)) {
                     gs.mining_hit_timer += TICK_TIME;
                     if (gs.mining_hit_timer >= 0.22f) {
                         gs.mining_hit_timer = 0.0f;
@@ -1370,6 +2000,66 @@ int main(int argc, char** argv) {
                                         item_drops.spawn(apple_pos, Config::ITEM_APPLE, true, 1, apple_vel, 0.1f);
                                     }
                                 }
+                                if (target_block == Config::CHEST || target_block == Config::FURNACE) {
+                                    int mx = (int)gs.mining_block.x;
+                                    int my = (int)gs.mining_block.y;
+                                    int mz = (int)gs.mining_block.z;
+                                    auto ckey = std::make_tuple(mx, my, mz);
+                                    if (ui.is_open && (int)ui.active_container_pos.x == mx && (int)ui.active_container_pos.y == my && (int)ui.active_container_pos.z == mz) {
+                                        ui.close_ui();
+                                    }
+                                    Vector3 cdrop = { (float)mx + 0.5f, (float)my + 0.5f, (float)mz + 0.5f };
+                                    auto drop_inv = [&](const InventorySlot& s) {
+                                        if (s.count > 0 && s.id != Config::AIR) {
+                                            bool is_item = (s.id == 254);
+                                            int actual_id = is_item ? ui.resolve_item_id(s) : (int)s.id;
+                                            if (actual_id >= 0) {
+                                                Vector3 dv = { Config::rand_float(-1.4f, 1.4f), Config::rand_float(2.2f, 3.6f), Config::rand_float(-1.4f, 1.4f) };
+                                                item_drops.spawn(cdrop, (uint8_t)actual_id, is_item, s.count, dv, 0.25f);
+                                            }
+                                        }
+                                    };
+                                    if (target_block == Config::CHEST) {
+                                        auto it = ui.world_chests.find(ckey);
+                                        if (it != ui.world_chests.end()) {
+                                            for (const auto& cs : it->second.slots) {
+                                                if (cs.is_tool) {
+                                                    if (cs.tool.durability_current > 0) {
+                                                        Vector3 dv = { Config::rand_float(-1.4f, 1.4f), Config::rand_float(2.2f, 3.6f), Config::rand_float(-1.4f, 1.4f) };
+                                                        item_drops.spawn_tool(cdrop, cs.tool.type, cs.tool.tier, cs.tool.durability_current, dv, 0.25f);
+                                                    }
+                                                } else {
+                                                    drop_inv(cs.item);
+                                                }
+                                            }
+                                            ui.world_chests.erase(it);
+                                        }
+                                        DatabaseIO::get().enqueue([mx, my, mz]() {
+                                            if (!db) return;
+                                            sqlite3_stmt* stmt = nullptr;
+                                            if (sqlite3_prepare_v2(db, "DELETE FROM chests WHERE x=? AND y=? AND z=?", -1, &stmt, 0) == SQLITE_OK) {
+                                                sqlite3_bind_int(stmt, 1, mx); sqlite3_bind_int(stmt, 2, my); sqlite3_bind_int(stmt, 3, mz);
+                                                sqlite3_step(stmt); sqlite3_finalize(stmt);
+                                            }
+                                        });
+                                    } else {
+                                        auto it = ui.world_furnaces.find(ckey);
+                                        if (it != ui.world_furnaces.end()) {
+                                            drop_inv(it->second.input);
+                                            drop_inv(it->second.fuel);
+                                            drop_inv(it->second.output);
+                                            ui.world_furnaces.erase(it);
+                                        }
+                                        DatabaseIO::get().enqueue([mx, my, mz]() {
+                                            if (!db) return;
+                                            sqlite3_stmt* stmt = nullptr;
+                                            if (sqlite3_prepare_v2(db, "DELETE FROM furnaces WHERE x=? AND y=? AND z=?", -1, &stmt, 0) == SQLITE_OK) {
+                                                sqlite3_bind_int(stmt, 1, mx); sqlite3_bind_int(stmt, 2, my); sqlite3_bind_int(stmt, 3, mz);
+                                                sqlite3_step(stmt); sqlite3_finalize(stmt);
+                                            }
+                                        });
+                                    }
+                                }
                                 world.set_block((int)gs.mining_block.x, (int)gs.mining_block.y, (int)gs.mining_block.z, AIR);
                                 if (target_block == Config::DOOR_WOOD) {
                                     int mx = (int)gs.mining_block.x;
@@ -1436,7 +2126,13 @@ int main(int argc, char** argv) {
         }
         float fog_start = Config::get_fog_start();
         float fog_end = Config::get_fog_end();
-        if (gs.head_in_water) {
+        if (gs.head_in_lava) {
+            fogColorVec[0] = 0.78f;
+            fogColorVec[1] = 0.18f;
+            fogColorVec[2] = 0.02f;
+            fog_start = 0.5f;
+            fog_end = 7.0f;
+        } else if (gs.head_in_water) {
             float uw_r = 0.03f + dayFactor * 0.05f;
             float uw_g = 0.14f + dayFactor * 0.24f;
             float uw_b = 0.26f + dayFactor * 0.44f;
@@ -1479,8 +2175,9 @@ int main(int argc, char** argv) {
                            world.mat_solid, terrainSolidSunDirLoc, world.mat_plants, terrainPlantsSunDirLoc,
                            world.mat_water, waterSunDirLoc);
 
-        world.draw(camera, gs.head_in_water);
+        world.draw(camera, gs.head_in_water || gs.head_in_lava, gs.spectator_mode);
         item_drops.draw(spritesheet, light_intensity, partial_ticks);
+        mob_system.draw(camera, world, light_intensity, partial_ticks);
 
         // Astillas/partículas 3D flat-shaded al picar o romper bloques
         if (!mining_chips.empty()) {
@@ -1536,26 +2233,40 @@ int main(int argc, char** argv) {
         EndMode3D(); // Flush and close standard 3D pass
         
         {
-            BlockHighlightParams bh_params = { world, ui, camera, ray_hit_valid, target_solid, target_empty, hit, spritesheet, gs.is_mining ? gs.mining_progress : 0.0f };
+            BlockHighlightParams bh_params = { world, ui, camera, ray_hit_valid && !aiming_at_mob, target_solid, target_empty, hit, spritesheet, gs.is_mining ? gs.mining_progress : 0.0f };
             DrawBlockHighlight(bh_params);
         }
 
         // === PRIMERA PERSONA: MANO Y OBJETO EN MANO (VIEWMODEL 3D) ===
         rlSetClipPlanes(0.01, 1000.0);
         if (!gs.spectator_mode && !ui.is_open && !chat.is_open) {
-            DrawFirstPersonViewmodel(g_viewmodel_state, ui, spritesheet, spritesheet_items, light_intensity, gs.is_mining, gs.mining_progress, gs.is_grounded, GetFrameTime());
+            DrawFirstPersonViewmodel(g_viewmodel_state, ui, spritesheet, spritesheet_items, light_intensity, gs.is_mining, gs.mining_progress, gs.is_grounded, GetFrameTime(), attack_charge);
         }
 
         int cam_x = (int)std::floor(camera.position.x + 0.5f);
         int cam_z = (int)std::floor(camera.position.z + 0.5f);
-        if (gs.head_in_water) {
+        if (gs.head_in_lava) {
+            DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), { 220, 62, 10, 145 });
+        } else if (gs.head_in_water) {
             DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), { 10, 55, 145, 95 });
+        }
+
+        if (gs.burn_timer > 0.0f && !gs.is_dead && !gs.spectator_mode) {
+            int sw_b = GetScreenWidth();
+            int sh_b = GetScreenHeight();
+            float pulse = 0.55f + 0.45f * std::sin(GetTime() * 14.0f);
+            unsigned char fa = static_cast<unsigned char>(65.0f + 45.0f * pulse);
+            DrawRectangleGradientV(0, sh_b - 90, sw_b, 90, Fade(Color{ 255, 95, 10, 255 }, 0.0f), Color{ 255, 85, 12, fa });
         }
 
         // Destello rojo de daño en pantalla
         if (gs.hurt_flash_timer > 0.0f) {
             float flash_alpha = (gs.hurt_flash_timer / 0.25f) * 0.35f;
             DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(RED, flash_alpha));
+        }
+
+        if (!menu.is_paused()) {
+            mob_system.draw_health_bars(camera);
         }
 
         ui.draw();
@@ -1575,11 +2286,31 @@ int main(int argc, char** argv) {
             DrawRectangle(cx - bar_w/2, cy + 25, bar_w, bar_h, Fade(BLACK, 0.6f));
             DrawRectangle(cx - bar_w/2, cy + 25, (int)(bar_w * gs.mining_progress), bar_h, WHITE);
         }
+
+        // Indicador de cooldown de ataque estilo Minecraft 1.9+ debajo de la mira
+        if (!ui.is_open && !chat.is_open && !menu.is_paused() && !gs.is_dead && !gs.spectator_mode) {
+            int cx = GetScreenWidth() / 2;
+            int cy = GetScreenHeight() / 2 + 16;
+            if (attack_charge < 0.999f) {
+                int bar_w = 32;
+                int bar_h = 4;
+                int x0 = cx - bar_w / 2;
+                DrawRectangle(x0 - 1, cy - 1, bar_w + 2, bar_h + 2, Fade(BLACK, 0.72f));
+                DrawRectangle(x0, cy, bar_w, bar_h, Color{ 45, 45, 50, 190 });
+                DrawRectangle(x0, cy, static_cast<int>(bar_w * attack_charge), bar_h, Color{ 245, 245, 250, 235 });
+            } else if (aiming_at_mob) {
+                // Marca de golpe cargado listo estilo Minecraft cuando se apunta a un mob
+                DrawRectangle(cx - 5, cy, 10, 2, Fade(BLACK, 0.75f));
+                DrawRectangle(cx - 1, cy - 3, 2, 9, Fade(BLACK, 0.75f));
+                DrawRectangle(cx - 4, cy, 8, 2, Color{ 250, 250, 255, 235 });
+                DrawRectangle(cx - 1, cy - 2, 2, 7, Color{ 250, 250, 255, 235 });
+            }
+        }
         
         chat.draw();
         
         if (gs.show_debug_info) {
-            DebugOverlayParams do_params = { camera, world, ui, chat, gs.day_time, gs.show_chunks, gs.spectator_mode, ray_hit_valid, target_solid, target_empty, cam_x, cam_z, gpu_label.c_str() };
+            DebugOverlayParams do_params = { camera, world, ui, chat, gs.day_time, gs.show_chunks, gs.spectator_mode, ray_hit_valid, target_solid, target_empty, cam_x, cam_z, gpu_label.c_str(), mob_system.active_count() };
             DrawDebugOverlay(do_params);
         }
 
@@ -1639,6 +2370,9 @@ int main(int argc, char** argv) {
                 gs.air_supply = gs.max_air;
                 gs.hurt_timer = 0.0f;
                 gs.hurt_flash_timer = 0.0f;
+                gs.burn_timer = 0.0f;
+                gs.burn_tick_timer = 0.0f;
+                gs.lava_damage_timer = 0.0f;
                 gs.is_dead = false;
                 DisableCursor();
                 chat.add_message("[Supervivencia] ¡Has reaparecido en la superficie!");
@@ -1652,56 +2386,11 @@ int main(int argc, char** argv) {
         camera.target = Vector3Add(camera.position, cam_forward);
     }
     
-    save_player_data(save_dir, camera, ui, gs.day_time, gs.health);
-    
-    world.stop_simulation();
-    global_thread_pool.clear_queue();
-    world.save_all();
-    global_thread_pool.wait_idle();
-    DatabaseIO::get().wait_idle();
+    close_world();
+    MenuMain::unload_panorama();
+
     g_gpu_mc = nullptr;
     gpu_mc.shutdown();
-    
-    {
-        if (db) {
-            // Guardar todos los cofres
-            for (const auto& [pos, cd] : ui.world_chests) {
-                json j;
-                j["slots"] = json::array();
-                for (const auto& cs : cd.slots) {
-                    json sj;
-                    sj["is_tool"] = cs.is_tool;
-                    if (cs.is_tool) {
-                        sj["tool_type"] = (int)cs.tool.type;
-                        sj["tool_tier"] = (int)cs.tool.tier;
-                        sj["dur_cur"] = cs.tool.durability_current;
-                        sj["dur_max"] = cs.tool.durability_max;
-                        sj["active"] = cs.tool.active;
-                    } else {
-                        sj["id"] = cs.item.id;
-                        sj["count"] = cs.item.count;
-                        sj["name"] = cs.item.name;
-                    }
-                    j["slots"].push_back(sj);
-                }
-                std::string json_str = j.dump();
-                sqlite3_stmt* stmt;
-                if (sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO chests (x, y, z, data) VALUES (?, ?, ?, ?)", -1, &stmt, 0) == SQLITE_OK) {
-                    auto [cx, cy, cz] = pos;
-                    sqlite3_bind_int(stmt, 1, cx);
-                    sqlite3_bind_int(stmt, 2, cy);
-                    sqlite3_bind_int(stmt, 3, cz);
-                    sqlite3_bind_text(stmt, 4, json_str.c_str(), -1, SQLITE_TRANSIENT);
-                    sqlite3_step(stmt);
-                    sqlite3_finalize(stmt);
-                }
-            }
-
-            DatabaseIO::get().close_reader();
-            sqlite3_close(db);
-            db = nullptr;
-        }
-    }
 
     ItemModel3D::get().cleanup();
     UnloadTexture(spritesheet);

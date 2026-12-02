@@ -47,6 +47,7 @@ struct GpuMcVertex {
 const BLOCK_WOOD: u32 = 4u;
 const BLOCK_LEAVES: u32 = 5u;
 const BLOCK_WATER: u32 = 7u;
+const BLOCK_LAVA: u32 = 32u;
 const BLOCK_TALL_GRASS: u32 = 8u;
 const BLOCK_BIRCH_WOOD: u32 = 14u;
 const BLOCK_CACTUS: u32 = 15u;
@@ -255,7 +256,7 @@ fn check_sway(v: vec3<f32>) -> bool {
         for (var dy = 0; dy <= 1; dy = dy + 1) {
             for (var dz = 0; dz <= 1; dz = dz + 1) {
                 let b = get_raw_block(bx + dx, by + dy, bz + dz);
-                if (b == 255u || b == 7u || b == BLOCK_TALL_GRASS || b == BLOCK_AIR) {
+                if (b == 255u || b == BLOCK_WATER || b == BLOCK_LAVA || b == BLOCK_TALL_GRASS || b == BLOCK_AIR) {
                     continue;
                 }
                 if (exists_blk(b)) {
@@ -403,9 +404,9 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (b2 != b1) { b_sec = b2; }
         else if (b3 != b1) { b_sec = b3; }
 
-        if (params.default_block == BLOCK_WATER) {
-            b_pri = BLOCK_WATER;
-            b_sec = BLOCK_WATER;
+        if (params.default_block == BLOCK_WATER || params.default_block == BLOCK_LAVA) {
+            b_pri = params.default_block;
+            b_sec = params.default_block;
         } else if (abs(n.y) < 0.72 && (is_trunk(b1) || is_trunk(b2) || is_trunk(b3))) {
             var tb = b3;
             if (is_trunk(b1)) { tb = b1; }
@@ -413,8 +414,8 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
             b_pri = tb;
             b_sec = tb;
         } else {
-            let ok1 = b_pri != BLOCK_TORCH && b_pri != BLOCK_WATER && b_pri != BLOCK_AIR;
-            let ok2 = b_sec != BLOCK_TORCH && b_sec != BLOCK_WATER && b_sec != BLOCK_AIR;
+            let ok1 = b_pri != BLOCK_TORCH && b_pri != BLOCK_WATER && b_pri != BLOCK_LAVA && b_pri != BLOCK_AIR;
+            let ok2 = b_sec != BLOCK_TORCH && b_sec != BLOCK_WATER && b_sec != BLOCK_LAVA && b_sec != BLOCK_AIR;
             if (!ok1 || !ok2) {
                 b_sec = b_pri;
             } else if (b_pri > b_sec) {

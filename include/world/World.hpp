@@ -1,5 +1,6 @@
 #pragma once
 #include <unordered_map>
+#include <unordered_set>
 #include "core/sqlite3.h"
 #include <mutex>
 #include <atomic>
@@ -50,7 +51,7 @@ public:
     ~World();
 
     void update(Vector3 player_pos);
-    void draw(Camera3D camera, bool cam_underwater = false);
+    void draw(Camera3D camera, bool cam_underwater = false, bool spectator_mode = false);
     void save_all();
     void stop_simulation();
 
@@ -61,7 +62,9 @@ public:
     float get_density(int wx, int wy, int wz) const;
     float sample_density_trilinear(float x, float y, float z) const;
     void query_water_state(Vector3 eye_pos, float feet_y, bool& out_feet_in_water, bool& out_body_in_water, bool& out_head_underwater);
+    void query_lava_state(Vector3 eye_pos, float feet_y, bool& out_in_lava, bool& out_head_in_lava);
     void set_block(int wx, int wy, int wz, uint8_t type, uint8_t rotation = 0);
+    void tick_leaf_decay(float dt, Vector3 player_pos, class ItemDropManager& item_drops, std::vector<Vector3>* out_leaf_particles = nullptr);
     int flatten_terrain(int wx, int wy, int wz, const HammerArea& area, int tool_tier, class ItemDropManager* item_drops = nullptr);
     int smooth_terrain_density(int wx, int wy, int wz, const HammerArea& area, int tool_tier, class ItemDropManager* item_drops = nullptr);
     bool set_density(int wx, int wy, int wz, float density, uint8_t new_solid_block);
@@ -85,6 +88,8 @@ public:
 
     int last_visible_chunks = 0;
     int last_draw_calls = 0;
+    int last_visible_subchunks = 0;
+    int last_culled_subchunks = 0;
 
 private:
     friend class Chunk;
@@ -95,4 +100,15 @@ private:
     int last_pcz_ = 999999;
     int last_load_radius_ = -1;
     double last_discovery_time_ = -10.0;
+
+    struct LeafDecayEntry {
+        int x, y, z;
+        float timer;
+    };
+    std::vector<LeafDecayEntry> leaf_decay_queue_;
+    std::unordered_set<uint64_t> leaf_decay_set_;
+
+    bool has_log_support(int wx, int wy, int wz, int max_dist = 7);
+    void schedule_leaf_decay(int wx, int wy, int wz, float min_delay, float max_delay);
+    void schedule_leaf_decay_around(int wx, int wy, int wz, int radius);
 };

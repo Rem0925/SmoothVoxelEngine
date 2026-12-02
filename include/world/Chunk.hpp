@@ -26,6 +26,11 @@ struct PackedWaterVertex {
 };
 static_assert(sizeof(PackedWaterVertex) == 28, "PackedWaterVertex must be 28 bytes");
 
+struct SubChunkRange {
+    int first = 0;
+    int count = 0;
+};
+
 struct GpuChunkBuf {
     unsigned int vao = 0;
     unsigned int vbo = 0;
@@ -35,6 +40,7 @@ struct GpuChunkBuf {
     int byte_size = 0;
     float min_y = 0.0f;
     float max_y = 128.0f;
+    std::array<SubChunkRange, Config::NUM_SUBCHUNKS> sub_ranges{};
 };
 
 template <typename VertT>
@@ -43,6 +49,7 @@ struct StagedGpuMesh {
     std::vector<uint16_t> indices;
     float min_y = 0.0f;
     float max_y = 0.0f;
+    std::array<SubChunkRange, Config::NUM_SUBCHUNKS> sub_ranges{};
 };
 
 struct SubChunk {
@@ -67,6 +74,7 @@ struct SubChunk {
     std::vector<Vector2> w_uvs;
     std::vector<Vector4> w_uvs2;
     std::vector<Color> w_colors;
+    std::vector<uint8_t> w_fluid_type; // 0 = agua, 1 = lava
 
     std::vector<Vector3> p_vertices, p_normals;
     std::vector<Vector2> p_uvs;
@@ -95,6 +103,9 @@ public:
     std::atomic<uint8_t> solid_subchunks_mask{0};
     std::atomic<uint8_t> trans_subchunks_mask{0};
     std::atomic<uint8_t> water_subchunks_mask{0};
+    // Grafo de visibilidad entre las 6 caras (0=-X, 1=+X, 2=-Y, 3=+Y, 4=-Z, 5=+Z) por sub-chunk.
+    // Bits 0..14 representan pares (f1, f2); 0xFFFF = todo visible (aun sin calcular o totalmente abierto).
+    std::array<std::atomic<uint16_t>, Config::NUM_SUBCHUNKS> subchunk_vis_graph;
     std::atomic<bool> generating{false};
     std::atomic<bool> cancelled{false};
     std::atomic<bool> urgent_upload{false};
@@ -163,6 +174,7 @@ public:
     bool set_density(int x, int y, int z, float density, uint8_t new_solid_block);
     uint8_t get_rotation(int x, int y, int z);
     void set_water_node(int x, int y, int z, uint8_t level);
+    void set_fluid_node(int x, int y, int z, uint8_t level, uint8_t fluid_block);
     void rebuild_mesh(bool water_only = false, uint8_t sub_mask = 0xFF);
     void save_to_disk();
 
@@ -181,6 +193,7 @@ private:
 
     void generate_thread();
     void rebuild_thread();
+    void compute_subchunk_visibility(const Config::VoxelData* voxels_ptr, uint8_t sub_mask = 0xFF);
     void build_mesh_data(const Config::VoxelData* voxels_ptr, int lod = 1, uint8_t sub_mask = 0xFF);
     void build_construction_mesh(const Config::VoxelData* voxels_ptr, const uint8_t* light_grid = nullptr, uint8_t sub_mask = 0xFF,
                                  const Config::VoxelData* north = nullptr, const Config::VoxelData* south = nullptr,

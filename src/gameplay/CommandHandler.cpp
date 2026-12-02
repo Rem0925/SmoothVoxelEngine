@@ -1,9 +1,10 @@
 #include "gameplay/CommandHandler.hpp"
+#include "gameplay/MobSystem.hpp"
 #include "ui/MenuOptions.hpp"
 #include <cstdio>
 
 namespace CommandHandler {
-    void process(Chat& chat, float& day_time, Camera3D& camera, bool& spectator_mode, float& player_vel_y, UI& ui, bool& show_chunks) {
+    void process(Chat& chat, float& day_time, Camera3D& camera, bool& spectator_mode, float& player_vel_y, UI& ui, bool& show_chunks, MobSystem* mobs) {
         std::string cmd = chat.get_pending_command();
         if (cmd.empty()) return;
 
@@ -53,7 +54,7 @@ namespace CommandHandler {
                     ui.add_item((uint8_t)item_id, count);
                     chat.add_message("Item anadido x" + std::to_string(count));
                 } else {
-                    chat.add_message("ID de item invalido (0-7)");
+                    chat.add_message("ID de item invalido (0-" + std::to_string((int)Config::ITEM_COUNT - 1) + ")");
                 }
             }
             // /give <block_id> [cantidad] — dar bloque
@@ -91,8 +92,44 @@ namespace CommandHandler {
                 chat.add_message("Uso: /rd <" + std::to_string(Config::MIN_RENDER_DISTANCE) + "-" + std::to_string(Config::MAX_RENDER_DISTANCE) + ">");
             }
         }
+        else if (cmd.find("/summon ") == 0) {
+            std::string arg = cmd.substr(8);
+            if (!mobs) {
+                chat.add_message("Sistema de mobs no disponible.");
+            } else {
+                Vector3 fwd = { camera.target.x - camera.position.x, 0.0f, camera.target.z - camera.position.z };
+                float fl = std::sqrt(fwd.x * fwd.x + fwd.z * fwd.z);
+                if (fl > 1e-4f) { fwd.x /= fl; fwd.z /= fl; } else { fwd = { 0.0f, 0.0f, 1.0f }; }
+                Vector3 spawn_pos = { camera.position.x + fwd.x * 3.5f, camera.position.y - 0.5f, camera.position.z + fwd.z * 3.5f };
+                if (arg == "zombie") {
+                    mobs->spawn_mob(MobType::ZOMBIE, spawn_pos);
+                    chat.add_message("Zombie invocado.");
+                } else if (arg == "slime" || arg == "slime 1" || arg == "slime 2" || arg == "slime 3") {
+                    int sz = (arg == "slime 1") ? 1 : (arg == "slime 2") ? 2 : 3;
+                    mobs->spawn_mob(MobType::SLIME, spawn_pos, sz);
+                    chat.add_message("Slime (tamano " + std::to_string(sz) + ") invocado.");
+                } else if (arg == "deer" || arg == "ciervo") {
+                    mobs->spawn_mob(MobType::DEER, spawn_pos);
+                    chat.add_message("Ciervo invocado.");
+                } else if (arg == "sheep" || arg == "oveja") {
+                    mobs->spawn_mob(MobType::SHEEP, spawn_pos);
+                    chat.add_message("Oveja invocada.");
+                } else if (arg == "boar" || arg == "jabali" || arg == "pig") {
+                    mobs->spawn_mob(MobType::BOAR, spawn_pos);
+                    chat.add_message("Jabali invocado.");
+                } else {
+                    chat.add_message("Uso: /summon <zombie|slime [1-3]|deer|sheep|boar>");
+                }
+            }
+        }
+        else if (cmd == "/killmobs") {
+            if (mobs) {
+                int removed = mobs->clear_all();
+                chat.add_message("Mobs eliminados: " + std::to_string(removed));
+            }
+        }
         else if (cmd == "/help") {
-            chat.add_message("Comandos: /time set <day|night>, /tp <x> <y> <z>, /give <id>, /give item <id> [cant], /give tool <tipo> <tier>, /spectator, /chunks, /rd <2-24>");
+            chat.add_message("Comandos: /time set <day|night>, /tp <x> <y> <z>, /give <id>, /give item <id> [cant], /give tool <tipo> <tier>, /summon <zombie|slime|deer|sheep|boar>, /killmobs, /spectator, /chunks, /rd <2-24>");
         }
         else {
             chat.add_message("Comando desconocido: " + cmd);

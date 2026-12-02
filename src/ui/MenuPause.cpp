@@ -40,8 +40,8 @@ void MenuPause::draw(MenuManager& manager) {
 
     MenuTheme::draw_overlay(sw, sh);
 
-    int panel_w = 320;
-    int panel_h = 280;
+    int panel_w = 340;
+    int panel_h = 340;
     int px = (sw - panel_w) / 2;
     int py = (sh - panel_h) / 2;
 
@@ -51,14 +51,17 @@ void MenuPause::draw(MenuManager& manager) {
     int title_w = MeasureText(title, 26);
     DrawText(title, px + (panel_w - title_w) / 2, py + 24, 26, MenuTheme::col_title);
 
-    int btn_x = px + (panel_w - BTN_W) / 2;
-    int start_y = py + 80;
+    int btn_w = 270;
+    int btn_x = px + (panel_w - btn_w) / 2;
+    int start_y = py + 76;
 
-    Button btn_resume  = { "Reanudar",            btn_x, start_y,                          BTN_W, BTN_H };
-    Button btn_options = { "Opciones",            btn_x, start_y + BTN_H + BTN_GAP,        BTN_W, BTN_H };
-    Button btn_quit    = { "Salir del juego",     btn_x, start_y + (BTN_H + BTN_GAP) * 2,  BTN_W, BTN_H };
+    Button btn_resume  = { "Reanudar",            btn_x, start_y,                          btn_w, BTN_H };
+    Button btn_options = { "Opciones",            btn_x, start_y + BTN_H + BTN_GAP,        btn_w, BTN_H };
+    Button btn_menu    = { "Guardar y al Menu",   btn_x, start_y + (BTN_H + BTN_GAP) * 2,  btn_w, BTN_H };
+    Button btn_quit    = { "Salir al Escritorio", btn_x, start_y + (BTN_H + BTN_GAP) * 3,  btn_w, BTN_H };
 
     if (draw_button(btn_resume))  { manager.close(); return; }
-    if (draw_button(btn_options)) manager.state = MENU_OPTIONS;
-    if (draw_button(btn_quit))    manager.wants_quit = true;
+    if (draw_button(btn_options)) { manager.state = MENU_OPTIONS; return; }
+    if (draw_button(btn_menu))    { manager.wants_return_to_main_menu = true; return; }
+    if (draw_button(btn_quit))    { manager.wants_quit = true; return; }
 }

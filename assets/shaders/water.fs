@@ -6,6 +6,7 @@ in vec3 fragNormal;
 in vec4 fragColor;
 in vec3 fragPosition;
 in float viewDist;
+in float fragIsLava;
 
 uniform sampler2D texture0;
 uniform vec4 colDiffuse;
@@ -71,7 +72,7 @@ void main()
         vec3 viewDir = normalize(fragPosition - cameraPos);
         float sunsetFactor = clamp(1.0 - abs(sunDir.y - 0.05) * 6.0, 0.0, 1.0);
         float sunsetDirectional = smoothstep(0.5, 1.0, dot(viewDir, sunDir)) * sunsetFactor;
-        finalColor = vec4(fogColor + vec3(1.0, 0.4, 0.1) * sunsetDirectional, 0.82);
+        finalColor = vec4(fogColor + vec3(1.0, 0.4, 0.1) * sunsetDirectional, (fragIsLava > 0.5) ? 1.0 : 0.82);
         return;
     }
 
@@ -93,8 +94,54 @@ void main()
 
     const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
 
-    // Muestreo sutil del tile de agua para compatibilidad con paquetes de texturas
+    // Muestreo sutil del tile de fluido para compatibilidad con paquetes de texturas
     vec4 texSample = texture(texture0, fragTexCoord);
+
+    if (fragIsLava > 0.5) {
+        vec2 lavaP;
+        if (isSideWall) {
+            lavaP = vec2((px + pz) * 0.90, py * 1.15 + time * 0.65);
+        } else if (isFlowing > 0.5) {
+            vec2 dir = (length(flowDir) > 0.05) ? normalize(flowDir) : vec2(0.0);
+            lavaP = wp - dir * (time * 0.18);
+        } else {
+            lavaP = wp + vec2(time * 0.03, -time * 0.025);
+        }
+
+        vec2 lavaWarp = vec2(
+            vnoise(lavaP * 0.35 + vec2(time * 0.06, -time * 0.05)),
+            vnoise((rot * lavaP) * 0.42 + vec2(-time * 0.05, time * 0.07) + vec2(4.1, 9.2))
+        ) - vec2(0.5);
+
+        float cellCrack = voronoiRibbon((lavaP + lavaWarp * 0.95) * 0.55, time * 0.25);
+        float crustNoise = vnoise((lavaP + lavaWarp * 0.65) * 0.72 + vec2(time * 0.04, 0.0));
+        float crust = smoothstep(0.52, 0.76, crustNoise) * (1.0 - smoothstep(0.02, 0.14, cellCrack));
+        float veinGlow = 1.0 - smoothstep(0.02, 0.14, cellCrack);
+        float hotCore = smoothstep(0.08, 0.0, cellCrack) * (0.65 + 0.35 * sin(time * 2.1 + crustNoise * 6.28));
+
+        vec3 basaltCol = vec3(0.24, 0.04, 0.02);
+        vec3 magmaCol  = vec3(0.95, 0.30, 0.03);
+        vec3 yellowCol = vec3(1.00, 0.86, 0.24);
+
+        vec3 lavaRGB = mix(magmaCol, basaltCol, crust * 0.72);
+        lavaRGB = mix(lavaRGB, yellowCol, clamp(veinGlow * 0.55 + hotCore * 0.55, 0.0, 1.0));
+        lavaRGB = mix(lavaRGB, texSample.rgb * vec3(1.15, 0.95, 0.75), 0.16);
+
+        // Borde incandescente en contacto con roca
+        float shoreGlow = 1.0 - smoothstep(0.0, 0.26, shoreDist);
+        lavaRGB = mix(lavaRGB, vec3(1.0, 0.68, 0.18), shoreGlow * 0.45);
+
+        float lavaFog = clamp((viewDist - fogStart) / (fogEnd - fogStart), 0.0, 1.0);
+        if (lavaFog > 0.0) {
+            vec3 viewDir = normalize(fragPosition - cameraPos);
+            float sunsetFactor = clamp(1.0 - abs(sunDir.y - 0.05) * 6.0, 0.0, 1.0);
+            float sunsetDirectional = smoothstep(0.5, 1.0, dot(viewDir, sunDir)) * sunsetFactor;
+            vec3 dynamicFogColor = fogColor + vec3(1.0, 0.4, 0.1) * sunsetDirectional;
+            lavaRGB = mix(lavaRGB, dynamicFogColor, lavaFog);
+        }
+        finalColor = vec4(lavaRGB, 1.0);
+        return;
+    }
 
     // Coordenadas continuas suaves en espacio del mundo (sin parches ni ruido granulado)
     vec2 surfP;

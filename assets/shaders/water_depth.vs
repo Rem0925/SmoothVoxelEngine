@@ -29,15 +29,20 @@ void main()
 {
     vec3 animatedPos = vertexPosition;
 
+    float isLava = step(0.5, vertexNormal.w);
+    float waveSpeed = mix(1.0, 0.32, isLava);
+    float waveAmp = mix(0.020, 0.012, isLava);
+    float t = time * waveSpeed;
+
     vec2 wp = animatedPos.xz;
     const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-    float n1 = waveNoise(wp * 0.16 + vec2(time * 0.18, -time * 0.14));
-    float n2 = waveNoise((rot * wp) * 0.31 + vec2(-time * 0.24, time * 0.17) + vec2(11.3, 7.7));
+    float n1 = waveNoise(wp * 0.16 + vec2(t * 0.18, -t * 0.14));
+    float n2 = waveNoise((rot * wp) * 0.31 + vec2(-t * 0.24, t * 0.17) + vec2(11.3, 7.7));
     float wave = ((n1 + n2) - 1.0);
 
     float shoreMask = smoothstep(0.25, 0.48, vertexColor.a);
     float upMask = clamp(abs(vertexNormal.y), 0.0, 1.0);
-    animatedPos.y += wave * 0.020 * shoreMask * upMask;
+    animatedPos.y += wave * waveAmp * shoreMask * upMask;
 
     gl_Position = mvp * vec4(animatedPos, 1.0);
 }

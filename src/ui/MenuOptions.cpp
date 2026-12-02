@@ -177,6 +177,7 @@ void MenuOptions::draw(MenuManager& manager) {
 
     if (draw_button(btn_packs)) {
         if (dirty_save) save_settings();
+        manager.opened_packs_from_options = true;
         manager.state = MENU_RESOURCE_PACKS;
     }
     if (draw_button(btn_back)) {
