@@ -15,6 +15,7 @@
 #include <raymath.h>
 #include <rlgl.h>
 #include <cmath>
+#include <climits>
 #include <vector>
 #include <algorithm>
 #include <map>
@@ -168,51 +169,359 @@ static void draw_cardinal_face_highlight(Vector3 cell_center, Vector3 card_dir, 
     rlEnd();
 }
 
-static void draw_face_reticle(Vector3 center, Vector3 size, Vector3 hit_pt, float mp, Color col, Vector3 cam_pos) {
+struct CrackShaderState {
+    Shader shader = {};
+    int sunDirLoc = -1;
+    int camPosLoc = -1;
+    int lightLoc = -1;
+    int originLoc = -1;
+    bool attempted = false;
+    bool ready = false;
+};
+
+static CrackShaderState& get_crack_shader() {
+    static CrackShaderState st;
+    if (!st.attempted) {
+        st.attempted = true;
+        static const char* CRACK_VS = R"(
+#version 330
+in vec3 vertexPosition;
+in vec2 vertexTexCoord;
+in vec4 vertexColor;
+
+uniform mat4 mvp;
+uniform vec3 originOffset;
+
+out vec3 fragWorldPos;
+out vec2 fragTexCoord;
+out vec4 fragColor;
+
+void main() {
+    fragWorldPos = vertexPosition + originOffset;
+    fragTexCoord = vertexTexCoord;
+    fragColor = vertexColor;
+    gl_Position = mvp * vec4(vertexPosition, 1.0);
+}
+)";
+        static const char* CRACK_FS = R"(
+#version 330
+in vec3 fragWorldPos;
+in vec2 fragTexCoord;
+in vec4 fragColor;
+
+uniform sampler2D texture0;
+uniform vec3 sunDir;
+uniform vec3 camPos;
+uniform float lightLevel;
+
+out vec4 finalColor;
+
+void main() {
+    vec3 dpdx = dFdx(fragWorldPos);
+    vec3 dpdy = dFdy(fragWorldPos);
+    vec2 dtdx = dFdx(fragTexCoord);
+    vec2 dtdy = dFdy(fragTexCoord);
+
+    vec3 viewDir = normalize(camPos - fragWorldPos);
+    vec3 N = cross(dpdx, dpdy);
+    float nLen2 = dot(N, N);
+    N = (nLen2 > 1e-10) ? (N * inversesqrt(nLen2)) : vec3(0.0, 1.0, 0.0);
+    if (dot(N, viewDir) < 0.0) N = -N;
+
+    float det = dtdx.x * dtdy.y - dtdx.y * dtdy.x;
+    vec3 T;
+    vec3 B;
+    if (abs(det) > 1e-6) {
+        float invDet = 1.0 / det;
+        T = (dpdx * dtdy.y - dpdy * dtdx.y) * invDet;
+        B = (dpdy * dtdx.x - dpdx * dtdy.x) * invDet;
+        T = T - N * dot(N, T);
+        B = B - N * dot(N, B);
+        float tL = dot(T, T);
+        float bL = dot(B, B);
+        T = (tL > 1e-8) ? (T * inversesqrt(tL)) : normalize(abs(N.y) < 0.9 ? cross(vec3(0.0, 1.0, 0.0), N) : cross(vec3(1.0, 0.0, 0.0), N));
+        B = (bL > 1e-8) ? (B * inversesqrt(bL)) : normalize(cross(N, T));
+    } else {
+        T = normalize(abs(N.y) < 0.9 ? cross(vec3(0.0, 1.0, 0.0), N) : cross(vec3(1.0, 0.0, 0.0), N));
+        B = normalize(cross(N, T));
+    }
+
+    vec3 viewTS = vec3(dot(viewDir, T), dot(viewDir, B), max(dot(viewDir, N), 0.35));
+    vec2 parStep = (viewTS.xy / viewTS.z) * 0.012;
+
+    vec4 m0 = texture(texture0, fragTexCoord);
+    vec2 uv1 = clamp(fragTexCoord - parStep * (m0.b * 0.55), vec2(0.002), vec2(0.998));
+    vec4 m1 = texture(texture0, uv1);
+    vec2 uvP = clamp(fragTexCoord - parStep * ((m0.b + m1.b) * 0.5), vec2(0.002), vec2(0.998));
+    vec4 m = texture(texture0, uvP);
+
+    float mask = max(m.a, m0.a * 0.70);
+    if (mask < 0.04) discard;
+
+    vec3 nTS = normalize(vec3(m.rg * 2.0 - 1.0, 0.72));
+    vec3 nWorld = normalize(T * nTS.x + B * nTS.y + N * nTS.z);
+    float depth = max(m.b, m0.b * 0.55);
+
+    vec3 sDir = normalize(sunDir);
+    float ndlSurf = max(dot(N, sDir), 0.0);
+    float ndlCrack = max(dot(nWorld, sDir), 0.0);
+    float bevel = clamp((ndlCrack - ndlSurf) * 1.6, -1.0, 1.0);
+
+    float ll = clamp(lightLevel, 0.16, 1.0);
+    float deepK = smoothstep(0.18, 0.72, depth);
+
+    // Grieta estrictamente hundida hacia adentro (nunca mas clara que la superficie exterior)
+    vec3 floorCol   = vec3(0.035, 0.038, 0.045) * (0.40 + 0.60 * ll);
+    vec3 shadowWall = vec3(0.055, 0.058, 0.068) * (0.42 + 0.58 * ll);
+    vec3 litWall    = vec3(0.16,  0.17,  0.185) * (0.45 + 0.55 * ll);
+
+    float litMix = smoothstep(0.05, 0.55, bevel) * (1.0 - deepK * 0.72);
+    float darkWallMix = smoothstep(0.05, 0.55, -bevel) * 0.55;
+    vec3 wallCol = mix(shadowWall, litWall, litMix);
+    wallCol = mix(wallCol, shadowWall * 0.80, darkWallMix);
+    vec3 outRGB = mix(wallCol, floorCol, deepK);
+    float outA = clamp((0.36 + 0.56 * deepK) * mask, 0.0, 0.90);
+
+    finalColor = vec4(outRGB, outA * fragColor.a);
+}
+)";
+        st.shader = LoadShaderFromMemory(CRACK_VS, CRACK_FS);
+        if (st.shader.id != 0) {
+            st.sunDirLoc = GetShaderLocation(st.shader, "sunDir");
+            st.camPosLoc = GetShaderLocation(st.shader, "camPos");
+            st.lightLoc  = GetShaderLocation(st.shader, "lightLevel");
+            st.originLoc = GetShaderLocation(st.shader, "originOffset");
+            st.ready = true;
+        }
+    }
+    return st;
+}
+
+static Texture2D get_block_crack_tex(int stage) {
+    static Texture2D stages[10] = {};
+    static bool initialized = false;
+    int s_idx = std::clamp(stage, 0, 9);
+
+    if (!initialized) {
+        constexpr int SZ = 128;
+        struct CrackSeg {
+            float x0, y0, x1, y1;
+            float hw0, hw1;
+            float depth;
+            int appear_stage;
+        };
+
+        auto hash_u = [](uint32_t x) -> float {
+            x = (x ^ (x >> 16)) * 0x45d9f3bu;
+            x = (x ^ (x >> 16)) * 0x45d9f3bu;
+            x ^= (x >> 16);
+            return static_cast<float>(x & 0xFFFFu) / 65535.0f;
+        };
+
+        std::vector<CrackSeg> segs;
+        segs.reserve(64);
+
+        static const float base_angles_deg[6] = { 24.0f, 84.0f, 142.0f, 204.0f, 266.0f, 324.0f };
+        uint32_t sid = 202u;
+
+        for (int arm = 0; arm < 6; ++arm) {
+            float ang = base_angles_deg[arm] * DEG2RAD;
+            float cx = 0.5f;
+            float cy = 0.5f;
+            int n_steps = 4;
+            for (int st = 0; st < n_steps; ++st) {
+                float u0 = static_cast<float>(st) / static_cast<float>(n_steps);
+                float u1 = static_cast<float>(st + 1) / static_cast<float>(n_steps);
+                float seg_len = 0.105f + hash_u(sid++) * 0.025f;
+                float turn = ((st & 1) ? 1.0f : -1.0f) * (24.0f + hash_u(sid++) * 14.0f) * DEG2RAD;
+                ang += turn;
+                float nx = std::clamp(cx + std::cos(ang) * seg_len, 0.05f, 0.95f);
+                float ny = std::clamp(cy + std::sin(ang) * seg_len, 0.05f, 0.95f);
+
+                int app = std::min(7, st * 2 + (arm % 2));
+                if (st == 0 && arm < 4) app = 0;
+                float hw0 = (3.8f - 1.5f * u0) / static_cast<float>(SZ);
+                float hw1 = (3.8f - 1.9f * u1) / static_cast<float>(SZ);
+                float dep = 0.92f - 0.25f * u0;
+                segs.push_back({ cx, cy, nx, ny, hw0, hw1, dep, app });
+
+                // Una bifurcacion limpia y geometrica estilo Kenney
+                if (st == 1 && (arm % 2 == 0)) {
+                    float sign = (arm & 2) ? 1.0f : -1.0f;
+                    float fang = ang + sign * (42.0f + hash_u(sid++) * 12.0f) * DEG2RAD;
+                    float flen = 0.12f + hash_u(sid++) * 0.04f;
+                    float fx = std::clamp(cx + std::cos(fang) * flen, 0.05f, 0.95f);
+                    float fy = std::clamp(cy + std::sin(fang) * flen, 0.05f, 0.95f);
+                    segs.push_back({ cx, cy, fx, fy, 2.7f / static_cast<float>(SZ), 1.6f / static_cast<float>(SZ), 0.78f, std::min(8, app + 3) });
+                }
+                cx = nx;
+                cy = ny;
+            }
+        }
+
+        // Uniones limpias formando fragmentos poligonales estilizados en etapas altas
+        for (int k = 0; k < 3; ++k) {
+            float a0 = (k * 120.0f + 26.0f) * DEG2RAD;
+            float a1 = (k * 120.0f + 86.0f) * DEG2RAD;
+            float r = 0.22f + 0.04f * (float)(k % 2);
+            segs.push_back({
+                0.5f + std::cos(a0) * r, 0.5f + std::sin(a0) * r,
+                0.5f + std::cos(a1) * r, 0.5f + std::sin(a1) * r,
+                2.2f / static_cast<float>(SZ), 1.8f / static_cast<float>(SZ),
+                0.72f, 6 + k
+            });
+        }
+
+        for (int s = 0; s < 10; ++s) {
+            std::vector<float> height(SZ * SZ, 1.0f);
+            std::vector<float> depth_buf(SZ * SZ, 0.0f);
+            std::vector<float> mask_buf(SZ * SZ, 0.0f);
+            float stage_grow = 0.88f + 0.030f * static_cast<float>(s);
+
+            for (const auto& seg : segs) {
+                if (seg.appear_stage > s) continue;
+
+                float max_hw = std::max(seg.hw0, seg.hw1) * stage_grow;
+                float pad = max_hw * 1.9f + (2.0f / static_cast<float>(SZ));
+                int min_px = std::clamp(static_cast<int>(std::floor((std::min(seg.x0, seg.x1) - pad) * SZ)), 0, SZ - 1);
+                int max_px = std::clamp(static_cast<int>(std::ceil((std::max(seg.x0, seg.x1) + pad) * SZ)), 0, SZ - 1);
+                int min_py = std::clamp(static_cast<int>(std::floor((std::min(seg.y0, seg.y1) - pad) * SZ)), 0, SZ - 1);
+                int max_py = std::clamp(static_cast<int>(std::ceil((std::max(seg.y0, seg.y1) + pad) * SZ)), 0, SZ - 1);
+
+                float vx = seg.x1 - seg.x0;
+                float vy = seg.y1 - seg.y0;
+                float len2 = vx * vx + vy * vy;
+                if (len2 < 1e-8f) continue;
+
+                for (int y = min_py; y <= max_py; ++y) {
+                    float py = (static_cast<float>(y) + 0.5f) / static_cast<float>(SZ);
+                    for (int x = min_px; x <= max_px; ++x) {
+                        float px = (static_cast<float>(x) + 0.5f) / static_cast<float>(SZ);
+                        float wx = px - seg.x0;
+                        float wy = py - seg.y0;
+                        float t = std::clamp((wx * vx + wy * vy) / len2, 0.0f, 1.0f);
+                        float cx_p = seg.x0 + vx * t;
+                        float cy_p = seg.y0 + vy * t;
+                        float dx = px - cx_p;
+                        float dy = py - cy_p;
+                        float d = std::sqrt(dx * dx + dy * dy);
+
+                        float hw = (seg.hw0 * (1.0f - t) + seg.hw1 * t) * stage_grow;
+                        float u = d / std::max(1e-5f, hw);
+                        int idx = y * SZ + x;
+
+                        if (u < 1.0f) {
+                            // Trinchera hundida estrictamente por debajo de 1.0 (sin labio exterior elevado)
+                            float dp = std::pow(1.0f - u, 0.82f) * seg.depth;
+                            depth_buf[idx] = std::max(depth_buf[idx], dp);
+                            height[idx] = std::min(height[idx], 1.0f - dp);
+                            float sm = std::clamp((1.0f - u) / 0.16f, 0.0f, 1.0f);
+                            sm = sm * sm * (3.0f - 2.0f * sm);
+                            mask_buf[idx] = std::max(mask_buf[idx], sm);
+                        }
+                    }
+                }
+            }
+
+            std::vector<Color> pixels(SZ * SZ);
+            for (int y = 0; y < SZ; ++y) {
+                int ym1 = std::max(0, y - 1);
+                int yp1 = std::min(SZ - 1, y + 1);
+                for (int x = 0; x < SZ; ++x) {
+                    int xm1 = std::max(0, x - 1);
+                    int xp1 = std::min(SZ - 1, x + 1);
+                    int idx = y * SZ + x;
+
+                    float nx = -(height[y * SZ + xp1] - height[y * SZ + xm1]) * 4.5f;
+                    float ny = -(height[yp1 * SZ + x] - height[ym1 * SZ + x]) * 4.5f;
+                    float nz = 1.0f;
+                    float invL = 1.0f / std::sqrt(nx * nx + ny * ny + nz * nz);
+                    nx *= invL; ny *= invL; nz *= invL;
+
+                    unsigned char r = static_cast<unsigned char>(std::clamp((nx * 0.5f + 0.5f) * 255.0f, 0.0f, 255.0f));
+                    unsigned char g = static_cast<unsigned char>(std::clamp((ny * 0.5f + 0.5f) * 255.0f, 0.0f, 255.0f));
+                    unsigned char b = static_cast<unsigned char>(std::clamp(depth_buf[idx] * 255.0f, 0.0f, 255.0f));
+                    unsigned char a = static_cast<unsigned char>(std::clamp(mask_buf[idx] * 255.0f, 0.0f, 255.0f));
+                    pixels[idx] = { r, g, b, a };
+                }
+            }
+
+            Image img = {};
+            img.data = pixels.data();
+            img.width = SZ;
+            img.height = SZ;
+            img.mipmaps = 1;
+            img.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+            stages[s] = LoadTextureFromImage(img);
+            SetTextureFilter(stages[s], TEXTURE_FILTER_BILINEAR);
+            SetTextureWrap(stages[s], TEXTURE_WRAP_CLAMP);
+        }
+        initialized = true;
+    }
+
+    return stages[s_idx];
+}
+
+static void draw_box_crack_overlay(Vector3 center, Vector3 size, float mp, Vector3 cam_pos, Vector3 sun_dir, float light_intensity) {
     if (mp <= 0.02f) return;
+    int stage = std::clamp(static_cast<int>(mp * 10.0f), 0, 9);
+    Texture2D ctex = get_block_crack_tex(stage);
+    CrackShaderState& cs = get_crack_shader();
+
     float hx = size.x * 0.5f;
     float hy = size.y * 0.5f;
     float hz = size.z * 0.5f;
-    float nx = (hit_pt.x - center.x) / std::max(hx, 1e-4f);
-    float ny = (hit_pt.y - center.y) / std::max(hy, 1e-4f);
-    float nz = (hit_pt.z - center.z) / std::max(hz, 1e-4f);
-    float f = std::clamp(0.90f - 0.72f * mp, 0.14f, 0.90f);
 
-    Vector3 p0, p1, p2, p3;
-    if (std::abs(ny) >= std::abs(nx) && std::abs(ny) >= std::abs(nz)) {
-        float y = center.y + ((ny >= 0.0f) ? hy : -hy);
-        p0 = {center.x - hx * f, y, center.z - hz * f};
-        p1 = {center.x + hx * f, y, center.z - hz * f};
-        p2 = {center.x + hx * f, y, center.z + hz * f};
-        p3 = {center.x - hx * f, y, center.z + hz * f};
-    } else if (std::abs(nx) >= std::abs(ny) && std::abs(nx) >= std::abs(nz)) {
-        float x = center.x + ((nx >= 0.0f) ? hx : -hx);
-        p0 = {x, center.y - hy * f, center.z - hz * f};
-        p1 = {x, center.y - hy * f, center.z + hz * f};
-        p2 = {x, center.y + hy * f, center.z + hz * f};
-        p3 = {x, center.y + hy * f, center.z - hz * f};
-    } else {
-        float z = center.z + ((nz >= 0.0f) ? hz : -hz);
-        p0 = {center.x - hx * f, center.y - hy * f, z};
-        p1 = {center.x + hx * f, center.y - hy * f, z};
-        p2 = {center.x + hx * f, center.y + hy * f, z};
-        p3 = {center.x - hx * f, center.y + hy * f, z};
-    }
-    p0 = bias_pt(p0, cam_pos, 0.016f);
-    p1 = bias_pt(p1, cam_pos, 0.016f);
-    p2 = bias_pt(p2, cam_pos, 0.016f);
-    p3 = bias_pt(p3, cam_pos, 0.016f);
+    struct FaceSpec {
+        Vector3 n;
+        Vector3 p[4];
+    };
+    const FaceSpec faces[6] = {
+        { { 0,  1,  0}, { {center.x - hx, center.y + hy, center.z - hz}, {center.x + hx, center.y + hy, center.z - hz}, {center.x + hx, center.y + hy, center.z + hz}, {center.x - hx, center.y + hy, center.z + hz} } },
+        { { 0, -1,  0}, { {center.x - hx, center.y - hy, center.z + hz}, {center.x + hx, center.y - hy, center.z + hz}, {center.x + hx, center.y - hy, center.z - hz}, {center.x - hx, center.y - hy, center.z - hz} } },
+        { { 1,  0,  0}, { {center.x + hx, center.y - hy, center.z + hz}, {center.x + hx, center.y - hy, center.z - hz}, {center.x + hx, center.y + hy, center.z - hz}, {center.x + hx, center.y + hy, center.z + hz} } },
+        { {-1,  0,  0}, { {center.x - hx, center.y - hy, center.z - hz}, {center.x - hx, center.y - hy, center.z + hz}, {center.x - hx, center.y + hy, center.z + hz}, {center.x - hx, center.y + hy, center.z - hz} } },
+        { { 0,  0,  1}, { {center.x - hx, center.y - hy, center.z + hz}, {center.x + hx, center.y - hy, center.z + hz}, {center.x + hx, center.y + hy, center.z + hz}, {center.x - hx, center.y + hy, center.z + hz} } },
+        { { 0,  0, -1}, { {center.x + hx, center.y - hy, center.z - hz}, {center.x - hx, center.y - hy, center.z - hz}, {center.x - hx, center.y + hy, center.z - hz}, {center.x + hx, center.y + hy, center.z - hz} } }
+    };
 
     rlDrawRenderBatchActive();
     rlDisableDepthTest();
-    rlBegin(RL_LINES);
-    rlColor4ub(col.r, col.g, col.b, col.a);
-    rlVertex3f(p0.x, p0.y, p0.z); rlVertex3f(p1.x, p1.y, p1.z);
-    rlVertex3f(p1.x, p1.y, p1.z); rlVertex3f(p2.x, p2.y, p2.z);
-    rlVertex3f(p2.x, p2.y, p2.z); rlVertex3f(p3.x, p3.y, p3.z);
-    rlVertex3f(p3.x, p3.y, p3.z); rlVertex3f(p0.x, p0.y, p0.z);
+    rlDisableBackfaceCulling();
+    rlEnableColorBlend();
+    if (cs.ready) {
+        BeginShaderMode(cs.shader);
+        Vector3 zero_off = { 0.0f, 0.0f, 0.0f };
+        if (cs.sunDirLoc >= 0) SetShaderValue(cs.shader, cs.sunDirLoc, &sun_dir, SHADER_UNIFORM_VEC3);
+        if (cs.camPosLoc >= 0) SetShaderValue(cs.shader, cs.camPosLoc, &cam_pos, SHADER_UNIFORM_VEC3);
+        if (cs.lightLoc >= 0)  SetShaderValue(cs.shader, cs.lightLoc, &light_intensity, SHADER_UNIFORM_FLOAT);
+        if (cs.originLoc >= 0) SetShaderValue(cs.shader, cs.originLoc, &zero_off, SHADER_UNIFORM_VEC3);
+    }
+    rlSetTexture(ctex.id);
+    rlBegin(RL_QUADS);
+    rlColor4ub(255, 255, 255, 240);
+
+    static const Vector2 uvs[4] = { {0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f} };
+    for (int f = 0; f < 6; ++f) {
+        Vector3 fc = {
+            (faces[f].p[0].x + faces[f].p[2].x) * 0.5f,
+            (faces[f].p[0].y + faces[f].p[2].y) * 0.5f,
+            (faces[f].p[0].z + faces[f].p[2].z) * 0.5f
+        };
+        if (Vector3DotProduct(faces[f].n, Vector3Subtract(cam_pos, fc)) <= 0.0f) continue;
+
+        for (int k = 0; k < 4; ++k) {
+            Vector3 bp = bias_pt(faces[f].p[k], cam_pos, 0.013f);
+            rlTexCoord2f(uvs[k].x, uvs[k].y);
+            rlVertex3f(bp.x, bp.y, bp.z);
+        }
+    }
+
     rlEnd();
     rlDrawRenderBatchActive();
+    rlSetTexture(0);
+    if (cs.ready) EndShaderMode();
+    rlEnableBackfaceCulling();
     rlEnableDepthTest();
 }
 
@@ -265,14 +574,20 @@ static void draw_facing_marker(int bx, int by, int bz, uint8_t rot, Color col, V
 }
 
 static void draw_construction_guide(BlockShape shape, int bx, int by, int bz, uint8_t rot, float mp,
-                                    Color wire_col, Color face_col, Vector3 hit_pt, Vector3 cam_pos, bool is_placing) {
+                                    Color wire_col, Color face_col, Vector3 hit_pt, Vector3 cam_pos, bool is_placing,
+                                    Vector3 sun_dir, float light_intensity) {
     float inflate = is_placing ? 0.002f : 0.008f;
     float bias = is_placing ? 0.004f : 0.012f;
 
     auto draw_part = [&](Vector3 c, Vector3 sz) {
         Vector3 box_sz = {sz.x + inflate, sz.y + inflate, sz.z + inflate};
-        draw_flat_box(c, box_sz, face_col, cam_pos, bias * 0.6f);
+        if (face_col.a > 0) {
+            draw_flat_box(c, box_sz, face_col, cam_pos, bias * 0.6f);
+        }
         draw_box_edges_front(c, box_sz, wire_col, cam_pos, bias);
+        if (!is_placing && mp > 0.02f) {
+            draw_box_crack_overlay(c, box_sz, mp, cam_pos, sun_dir, light_intensity);
+        }
     };
 
     if (shape == SHAPE_CHEST) {
@@ -287,7 +602,6 @@ static void draw_construction_guide(BlockShape shape, int bx, int by, int bz, ui
         else if (f == 2) { latch_c.z -= 0.46875f; }
         else             { latch_c.x += 0.46875f; latch_sz = {0.0625f, 0.1875f, 0.125f}; }
         draw_part(latch_c, latch_sz);
-        if (!is_placing) draw_face_reticle(body_c, body_sz, hit_pt, mp, wire_col, cam_pos);
     } else if (shape == SHAPE_TORCH) {
         Vector3 c = {(float)bx, (float)by - 0.15f, (float)bz};
         Vector3 sz = {0.14f, 0.70f, 0.14f};
@@ -295,8 +609,6 @@ static void draw_construction_guide(BlockShape shape, int bx, int by, int bz, ui
         if (is_placing) {
             draw_footprint_ring((float)bx - 0.46f, (float)by - 0.492f, (float)bz - 0.46f,
                                 (float)bx + 0.46f, (float)bz + 0.46f, shade_color(wire_col, 1.0f, 130), cam_pos, 0.010f);
-        } else {
-            draw_face_reticle(c, sz, hit_pt, mp, wire_col, cam_pos);
         }
     } else if (shape == SHAPE_FENCE) {
         Vector3 c = {(float)bx, (float)by, (float)bz};
@@ -305,8 +617,27 @@ static void draw_construction_guide(BlockShape shape, int bx, int by, int bz, ui
         if (is_placing) {
             draw_footprint_ring((float)bx - 0.48f, (float)by - 0.492f, (float)bz - 0.48f,
                                 (float)bx + 0.48f, (float)bz + 0.48f, shade_color(wire_col, 1.0f, 130), cam_pos, 0.010f);
+        }
+    } else if (shape == SHAPE_FENCE_GATE) {
+        uint8_t facing = rot & 3;
+        bool is_open = !is_placing && ((rot & 4) != 0);
+        bool along_x = ((facing & 1) == 0);
+        if (!is_open) {
+            Vector3 c = {(float)bx, (float)by + 0.08f, (float)bz};
+            Vector3 sz = along_x ? Vector3{1.0f, 0.76f, 0.14f} : Vector3{0.14f, 0.76f, 1.0f};
+            draw_part(c, sz);
+        } else if (along_x) {
+            float cz = (float)bz + ((facing == 0) ? -0.25f : 0.25f);
+            draw_part({(float)bx - 0.435f, (float)by + 0.08f, cz}, {0.13f, 0.76f, 0.38f});
+            draw_part({(float)bx + 0.435f, (float)by + 0.08f, cz}, {0.13f, 0.76f, 0.38f});
         } else {
-            draw_face_reticle(c, sz, hit_pt, mp, wire_col, cam_pos);
+            float cx = (float)bx + ((facing == 3) ? -0.25f : 0.25f);
+            draw_part({cx, (float)by + 0.08f, (float)bz - 0.435f}, {0.38f, 0.76f, 0.13f});
+            draw_part({cx, (float)by + 0.08f, (float)bz + 0.435f}, {0.38f, 0.76f, 0.13f});
+        }
+        if (is_placing) {
+            draw_footprint_ring((float)bx - 0.48f, (float)by - 0.492f, (float)bz - 0.48f,
+                                (float)bx + 0.48f, (float)bz + 0.48f, shade_color(wire_col, 1.0f, 130), cam_pos, 0.010f);
         }
     } else if (shape == SHAPE_DOOR) {
         uint8_t facing = rot & 3;
@@ -333,8 +664,6 @@ static void draw_construction_guide(BlockShape shape, int bx, int by, int bz, ui
         if (is_placing) {
             draw_box_edges_front({(float)bx, (float)by + 0.5f, (float)bz}, {1.004f, 2.004f, 1.004f},
                                  shade_color(wire_col, 0.95f, 115), cam_pos, 0.010f);
-        } else {
-            draw_face_reticle(panel_c, panel_sz, hit_pt, mp, wire_col, cam_pos);
         }
     } else if (shape == SHAPE_STAIRS) {
         uint8_t srot = rot & 3;
@@ -352,18 +681,42 @@ static void draw_construction_guide(BlockShape shape, int bx, int by, int bz, ui
 
         if (is_placing) {
             draw_stair_direction_arrow(bx, by, bz, srot, shade_color(wire_col, 1.08f, 220), cam_pos);
-        } else {
-            draw_face_reticle({(float)bx, (float)by, (float)bz}, {1.0f, 1.0f, 1.0f}, hit_pt, mp, wire_col, cam_pos);
         }
+    } else if (shape == SHAPE_BED) {
+        uint8_t dir = rot & 3;
+        int hdx = 0, hdz = 0;
+        Config::bed_head_offset(dir, hdx, hdz);
+        if (is_placing) {
+            // Vista previa de 2 bloques completos (pies en bx,bz y cabecera en bx+hdx, bz+hdz)
+            float min_x = std::min((float)bx, (float)(bx + hdx)) - 0.5f;
+            float max_x = std::max((float)bx, (float)(bx + hdx)) + 0.5f;
+            float min_z = std::min((float)bz, (float)(bz + hdz)) - 0.5f;
+            float max_z = std::max((float)bz, (float)(bz + hdz)) + 0.5f;
+            Vector3 full_c = { (min_x + max_x) * 0.5f, (float)by - 0.5f + 0.28125f, (min_z + max_z) * 0.5f };
+            Vector3 full_sz = { max_x - min_x, 0.5625f, max_z - min_z };
+            draw_part(full_c, full_sz);
+            // Almohada guia en el extremo de la cabecera para ver la orientacion
+            Vector3 pil_c = { (float)(bx + hdx) - (float)hdx * 0.14f, (float)by - 0.5f + 0.58f, (float)(bz + hdz) - (float)hdz * 0.14f };
+            Vector3 pil_sz = { (hdx == 0) ? 0.68f : 0.44f, 0.06f, (hdz == 0) ? 0.68f : 0.44f };
+            draw_box_edges_front(pil_c, pil_sz, shade_color(wire_col, 1.08f, 210), cam_pos, bias);
+            draw_footprint_ring(min_x, (float)by - 0.492f, min_z, max_x, max_z, shade_color(wire_col, 1.0f, 155), cam_pos, 0.010f);
+        } else {
+            Vector3 half_c = { (float)bx, (float)by - 0.5f + 0.28125f, (float)bz };
+            Vector3 half_sz = { 1.0f, 0.5625f, 1.0f };
+            draw_part(half_c, half_sz);
+        }
+    } else if (shape == SHAPE_PLANT) {
+        Vector3 c = {(float)bx, (float)by - 0.175f, (float)bz};
+        Vector3 sz = {0.52f, 0.65f, 0.52f};
+        draw_part(c, sz);
+        draw_footprint_ring((float)bx - 0.30f, (float)by - 0.492f, (float)bz - 0.30f,
+                            (float)bx + 0.30f, (float)bz + 0.30f, shade_color(wire_col, 1.0f, 145), cam_pos, 0.010f);
     } else {
         Vector3 c = {(float)bx, (float)by, (float)bz};
         Vector3 sz = {1.0f, 1.0f, 1.0f};
         draw_part(c, sz);
         if (is_placing && shape == SHAPE_FURNACE) {
             draw_facing_marker(bx, by, bz, rot & 3, shade_color(wire_col, 1.08f, 225), cam_pos);
-        }
-        if (!is_placing) {
-            draw_face_reticle(c, sz, hit_pt, mp, wire_col, cam_pos);
         }
     }
 }
@@ -390,6 +743,27 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
     rlSetTexture(0);
     rlEnableColorBlend();
     rlSetLineWidth(2.0f);
+
+    if (p.plant_hit && p.plant_hit->hit && p.ui.selected_slot == 0) {
+        const auto& ph = *p.plant_hit;
+        Vector3 pc = { ph.base.x, ph.base.y + ph.height * 0.5f, ph.base.z };
+        Vector3 psz = { ph.half_w * 2.0f, ph.height, ph.half_w * 2.0f };
+        Color wire_c = Color{ 215, 245, 195, 210 };
+        Color face_c = Color{ 195, 240, 175, 28 };
+        draw_flat_box(pc, psz, face_c, p.camera.position, 0.008f);
+        draw_box_edges_front(pc, psz, wire_c, p.camera.position, 0.012f);
+        draw_footprint_ring(ph.base.x - ph.half_w, ph.base.y + 0.01f, ph.base.z - ph.half_w,
+                            ph.base.x + ph.half_w, ph.base.z + ph.half_w, Color{ 225, 250, 205, 170 }, p.camera.position, 0.010f);
+        rlDrawRenderBatchActive();
+        rlSetTexture(0);
+        rlSetLineWidth(1.0f);
+        glDepthFunc(GL_LESS);
+        rlEnableDepthTest();
+        rlEnableDepthMask();
+        rlEnableBackfaceCulling();
+        EndMode3D();
+        return;
+    }
 
     Vector3 target_node = (p.ui.selected_slot == 0) ? p.target_solid : p.target_empty;
 
@@ -421,6 +795,10 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
     uint8_t target_b = (p.ui.selected_slot == 0) ? p.world.get_block(bx, by, bz) : AIR;
     bool is_construction_targeted = (p.ui.selected_slot == 0 && target_b != AIR && target_b != WATER && BLOCKS.count(target_b) && BLOCKS.at(target_b).shape != SHAPE_TERRAIN);
 
+    if (is_hammer && !is_construction_targeted && p.ui.hammer_mode == 0 && p.hammer_flatten_y >= 0) {
+        by = p.hammer_flatten_y;
+    }
+
     uint8_t target_rot = 0;
     if (is_construction_targeted) {
         int cx = std::floor((float)bx / CHUNK_SIZE);
@@ -443,10 +821,35 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
             : ((forward.x > 0.0f) ? 1 : 3);
 
         auto shape = BLOCKS.at(held_b).shape;
-        bool blocked_door = (held_b == DOOR_WOOD && (by + 1 >= GRID_Y || p.world.get_block(bx, by + 1, bz) != AIR));
+        bool blocked_door = (shape == SHAPE_DOOR && (by + 1 >= GRID_Y || p.world.get_block(bx, by + 1, bz) != AIR));
+        bool blocked_bed = false;
+        if (held_b == BED) {
+            int hdx = 0, hdz = 0;
+            bed_head_offset(place_rot, hdx, hdz);
+            int hx = bx + hdx, hz = bz + hdz;
+            auto cell_free = [&](int cx, int cy, int cz) -> bool {
+                if (cy < 1 || cy >= GRID_Y - 1) return false;
+                uint8_t cb = p.world.get_block(cx, cy, cz);
+                return (cb == AIR || is_fluid_block(cb));
+            };
+            bool cells_ok = cell_free(bx, by, bz) && cell_free(hx, by, hz);
+            bool overlap_p = false;
+            auto hits_player = [&](int cx, int cy, int cz) {
+                float p_min_x = p.camera.position.x - 0.28f, p_max_x = p.camera.position.x + 0.28f;
+                float p_min_z = p.camera.position.z - 0.28f, p_max_z = p.camera.position.z + 0.28f;
+                float p_min_y = p.camera.position.y - Config::PLAYER_EYE_HEIGHT;
+                float p_max_y = p.camera.position.y + Config::PLAYER_HEAD_OFFSET;
+                return (p_max_x > cx - 0.5f && p_min_x < cx + 0.5f &&
+                        p_max_y > cy - 0.5f && p_min_y < cy + 0.0625f &&
+                        p_max_z > cz - 0.5f && p_min_z < cz + 0.5f);
+            };
+            overlap_p = hits_player(bx, by, bz) || hits_player(hx, by, hz);
+            blocked_bed = !cells_ok || overlap_p;
+        }
+        bool blocked_place = blocked_door || blocked_bed;
 
-        Color wire_col = blocked_door ? Color{240, 120, 105, 225} : Color{175, 240, 215, 220};
-        Color face_col = blocked_door ? Color{235, 105, 90, 46}   : Color{150, 230, 195, 42};
+        Color wire_col = blocked_place ? Color{240, 120, 105, 225} : Color{175, 240, 215, 220};
+        Color face_col = blocked_place ? Color{235, 105, 90, 46}   : Color{150, 230, 195, 42};
 
         Vector3 diff = Vector3Subtract(p.target_empty, p.target_solid);
         float manh = std::abs(diff.x) + std::abs(diff.y) + std::abs(diff.z);
@@ -454,25 +857,15 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
             draw_cardinal_face_highlight(p.target_solid, diff, Color{205, 248, 228, 36}, p.camera.position, 0.008f);
         }
 
-        draw_construction_guide(shape, bx, by, bz, place_rot, 0.0f, wire_col, face_col, p.hit, p.camera.position, true);
+        draw_construction_guide(shape, bx, by, bz, place_rot, 0.0f, wire_col, face_col, p.hit, p.camera.position, true, p.sun_dir, p.light_intensity);
     } else if (is_construction_targeted) {
         float mp = std::clamp(p.mining_progress, 0.0f, 1.0f);
-        rlSetLineWidth(2.0f + mp * 1.1f);
-        Color wire_col = Color{
-            252,
-            (unsigned char)(230 - (int)(90.0f * mp)),
-            (unsigned char)(200 - (int)(95.0f * mp)),
-            232
-        };
-        Color face_col = Color{
-            250,
-            (unsigned char)(200 - (int)(75.0f * mp)),
-            (unsigned char)(165 - (int)(70.0f * mp)),
-            (unsigned char)(22 + (int)(48.0f * mp))
-        };
+        rlSetLineWidth(2.0f + mp * 0.8f);
+        Color wire_col = Color{ 240, 246, 255, 210 };
+        Color face_col = (mp > 0.01f) ? Color{ 255, 255, 255, 0 } : Color{ 235, 245, 255, 16 };
 
         auto shape = BLOCKS.at(target_b).shape;
-        draw_construction_guide(shape, bx, by, bz, target_rot, mp, wire_col, face_col, p.hit, p.camera.position, false);
+        draw_construction_guide(shape, bx, by, bz, target_rot, mp, wire_col, face_col, p.hit, p.camera.position, false, p.sun_dir, p.light_intensity);
     } else {
         std::vector<float> d_before(size_x * size_y * size_z, -1.0f);
         for (int dx = off_min_x; dx <= off_max_x; dx++) {
@@ -503,7 +896,8 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
                             uint8_t b = p.world.get_block(bx + dx, by + dy, bz + dz);
                             if (b != AIR && b != WATER && BLOCKS.count(b)) {
                                 const auto& bt = BLOCKS.at(b);
-                                if (bt.require_tier == 255 || bt.require_tier <= active_tool->tier) {
+                                if ((bt.shape == SHAPE_TERRAIN || bt.shape == SHAPE_PLANT) &&
+                                    (bt.require_tier == 255 || bt.require_tier <= active_tool->tier)) {
                                     int idx = (dy + 1) * (size_x * size_z) + (dz - off_min_z) * size_x + (dx - off_min_x);
                                     d_after[idx] = -1.0f;
                                 }
@@ -512,6 +906,16 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
                                 d_after[idx] = -1.0f;
                             }
                         }
+                    }
+                    // Base plana en dy = 0 (Y = by + 0.50f)
+                    uint8_t b0 = p.world.get_block(bx + dx, by, bz + dz);
+                    bool solid_base = (b0 != AIR && b0 != WATER && BLOCKS.count(b0) && BLOCKS.at(b0).shape == SHAPE_TERRAIN);
+                    bool fillable_dip = (!solid_base && by > 1 &&
+                        (b0 == AIR || (BLOCKS.count(b0) && BLOCKS.at(b0).shape == SHAPE_PLANT)) &&
+                        p.world.get_density(bx + dx, by - 1, bz + dz) >= Config::ISO_SURFACE);
+                    if (solid_base || fillable_dip) {
+                        int idx0 = 1 * (size_x * size_z) + (dz - off_min_z) * size_x + (dx - off_min_x);
+                        d_after[idx0] = 1.0f;
                     }
                 }
             }
@@ -616,10 +1020,11 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
                 }
             }
         } else if (is_hammer) {
-            float x_min = (float)(h_area.min_dx - off_min_x) - 0.2f;
-            float x_max = (float)(h_area.max_dx - off_min_x) + 1.2f;
-            float z_min = (float)(h_area.min_dz - off_min_z) - 0.2f;
-            float z_max = (float)(h_area.max_dz - off_min_z) + 1.2f;
+            // Vista previa del volumen rebajado en Aplanar / esculpido en Densidad (centrada sobre los bloques)
+            float x_min = (float)(h_area.min_dx - off_min_x) - 0.5f;
+            float x_max = (float)(h_area.max_dx - off_min_x) + 0.5f;
+            float z_min = (float)(h_area.min_dz - off_min_z) - 0.5f;
+            float z_max = (float)(h_area.max_dz - off_min_z) + 0.5f;
 
             for (size_t i = 0; i < g_verts.size(); i += 3) {
                 Vector3 vc = {
@@ -629,7 +1034,6 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
                 };
                 if (vc.x >= x_min && vc.x <= x_max && vc.z >= z_min && vc.z <= z_max) {
                     float old_d = sample_density(d_before, vc.x, vc.y, vc.z);
-                    // Solo el hueco / espacio vacío que deja el minado (antes era sólido > 0.03)
                     if (old_d > 0.03f) {
                         f_verts.push_back(g_verts[i]);
                         f_verts.push_back(g_verts[i+1]);
@@ -874,40 +1278,30 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
         };
 
         std::vector<Vector3> hammer_border_pts;
-        float h_corners_x[4] = {0}, h_corners_y[4] = {0}, h_corners_z[4] = {0};
         if (is_hammer) {
-            float x_min = (float)(h_area.min_dx - off_min_x);
-            float x_max = (float)(h_area.max_dx - off_min_x + 1);
-            float z_min = (float)(h_area.min_dz - off_min_z);
-            float z_max = (float)(h_area.max_dz - off_min_z + 1);
+            float x_min = (float)(h_area.min_dx - off_min_x) - 0.5f;
+            float x_max = (float)(h_area.max_dx - off_min_x) + 0.5f;
+            float z_min = (float)(h_area.min_dz - off_min_z) - 0.5f;
+            float z_max = (float)(h_area.max_dz - off_min_z) + 0.5f;
 
-            float step = 0.25f;
-            for (float x = x_min; x < x_max; x += step) {
-                hammer_border_pts.push_back({ x, get_terrain_height_local(x, z_min) + 0.03f, z_min });
-            }
-            hammer_border_pts.push_back({ x_max, get_terrain_height_local(x_max, z_min) + 0.03f, z_min });
-
-            for (float z = z_min; z < z_max; z += step) {
-                hammer_border_pts.push_back({ x_max, get_terrain_height_local(x_max, z) + 0.03f, z });
-            }
-            hammer_border_pts.push_back({ x_max, get_terrain_height_local(x_max, z_max) + 0.03f, z_max });
-
-            for (float x = x_max; x > x_min; x -= step) {
-                hammer_border_pts.push_back({ x, get_terrain_height_local(x, z_max) + 0.03f, z_max });
-            }
-            hammer_border_pts.push_back({ x_min, get_terrain_height_local(x_min, z_max) + 0.03f, z_max });
-
-            for (float z = z_max; z > z_min; z -= step) {
-                hammer_border_pts.push_back({ x_min, get_terrain_height_local(x_min, z) + 0.03f, z });
-            }
-            hammer_border_pts.push_back({ x_min, get_terrain_height_local(x_min, z_min) + 0.03f, z_min });
-
-            h_corners_x[0] = x_min; h_corners_z[0] = z_min;
-            h_corners_x[1] = x_max; h_corners_z[1] = z_min;
-            h_corners_x[2] = x_max; h_corners_z[2] = z_max;
-            h_corners_x[3] = x_min; h_corners_z[3] = z_max;
-            for (int c = 0; c < 4; ++c) {
-                h_corners_y[c] = get_terrain_height_local(h_corners_x[c], h_corners_z[c]) + 0.03f;
+            if (density_mode) {
+                float step = 0.25f;
+                for (float x = x_min; x < x_max; x += step) {
+                    hammer_border_pts.push_back({ x, get_terrain_height_local(x, z_min) + 0.03f, z_min });
+                }
+                hammer_border_pts.push_back({ x_max, get_terrain_height_local(x_max, z_min) + 0.03f, z_min });
+                for (float z = z_min; z < z_max; z += step) {
+                    hammer_border_pts.push_back({ x_max, get_terrain_height_local(x_max, z) + 0.03f, z });
+                }
+                hammer_border_pts.push_back({ x_max, get_terrain_height_local(x_max, z_max) + 0.03f, z_max });
+                for (float x = x_max; x > x_min; x -= step) {
+                    hammer_border_pts.push_back({ x, get_terrain_height_local(x, z_max) + 0.03f, z_max });
+                }
+                hammer_border_pts.push_back({ x_min, get_terrain_height_local(x_min, z_max) + 0.03f, z_max });
+                for (float z = z_max; z > z_min; z -= step) {
+                    hammer_border_pts.push_back({ x_min, get_terrain_height_local(x_min, z) + 0.03f, z });
+                }
+                hammer_border_pts.push_back({ x_min, get_terrain_height_local(x_min, z_min) + 0.03f, z_min });
             }
         }
 
@@ -1059,12 +1453,12 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
         if (is_hammer) {
             Color surf_col = density_mode
                 ? Color{ 115, 210, 248, (unsigned char)(38 + (int)(36.0f * mp)) }
-                : Color{ 245, 195, 95,  (unsigned char)(38 + (int)(36.0f * mp)) };
-            Color wire_col = density_mode ? Color{ 130, 225, 255, 235 } : Color{ 255, 208, 105, 235 };
+                : Color{ 245, 195, 95,  (unsigned char)(34 + (int)(36.0f * mp)) };
+            Color wire_col = density_mode ? Color{ 130, 225, 255, 235 } : Color{ 255, 212, 102, 240 };
 
             draw_shaded_tris(f_inner_verts, surf_col, 0.007f, false);
 
-            if (!hammer_border_pts.empty()) {
+            if (density_mode && !hammer_border_pts.empty()) {
                 rlDrawRenderBatchActive();
                 rlSetLineWidth(2.6f + mp * 0.8f);
                 rlBegin(RL_LINES);
@@ -1075,180 +1469,125 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
                     rlVertex3f(p0.x, p0.y, p0.z);
                     rlVertex3f(p1.x, p1.y, p1.z);
                 }
-                for (int c = 0; c < 4; ++c) {
-                    Vector3 cb = bias_pt({ h_corners_x[c], h_corners_y[c], h_corners_z[c] }, cam_local, 0.015f);
-                    Vector3 ct = bias_pt({ h_corners_x[c], h_corners_y[c] + 0.22f, h_corners_z[c] }, cam_local, 0.015f);
-                    rlVertex3f(cb.x, cb.y, cb.z);
-                    rlVertex3f(ct.x, ct.y, ct.z);
-                }
                 rlEnd();
+            } else if (!density_mode) {
+                // Plano objetivo plano y horizontal en Y = by + 0.50f (local y = 1.50f)
+                float x_min = (float)(h_area.min_dx - off_min_x) - 0.5f;
+                float x_max = (float)(h_area.max_dx - off_min_x) + 0.5f;
+                float z_min = (float)(h_area.min_dz - off_min_z) - 0.5f;
+                float z_max = (float)(h_area.max_dz - off_min_z) + 0.5f;
+                float py_loc = 1.515f;
+
+                Vector3 q0 = bias_pt({ x_min, py_loc, z_min }, cam_local, 0.008f);
+                Vector3 q1 = bias_pt({ x_max, py_loc, z_min }, cam_local, 0.008f);
+                Vector3 q2 = bias_pt({ x_max, py_loc, z_max }, cam_local, 0.008f);
+                Vector3 q3 = bias_pt({ x_min, py_loc, z_max }, cam_local, 0.008f);
+
+                rlBegin(RL_TRIANGLES);
+                    rlColor4ub(255, 205, 90, (unsigned char)(32 + (int)(30.0f * mp)));
+                    rlVertex3f(q0.x, q0.y, q0.z); rlVertex3f(q2.x, q2.y, q2.z); rlVertex3f(q1.x, q1.y, q1.z);
+                    rlVertex3f(q0.x, q0.y, q0.z); rlVertex3f(q3.x, q3.y, q3.z); rlVertex3f(q2.x, q2.y, q2.z);
+                rlEnd();
+
+                auto draw_flat_grid = [&](Color lc, float width) {
+                    rlDrawRenderBatchActive();
+                    rlSetLineWidth(width);
+                    rlBegin(RL_LINES);
+                    rlColor4ub(lc.r, lc.g, lc.b, lc.a);
+                    rlVertex3f(q0.x, q0.y, q0.z); rlVertex3f(q1.x, q1.y, q1.z);
+                    rlVertex3f(q1.x, q1.y, q1.z); rlVertex3f(q2.x, q2.y, q2.z);
+                    rlVertex3f(q2.x, q2.y, q2.z); rlVertex3f(q3.x, q3.y, q3.z);
+                    rlVertex3f(q3.x, q3.y, q3.z); rlVertex3f(q0.x, q0.y, q0.z);
+                    for (float gx_i = x_min + 1.0f; gx_i < x_max - 0.1f; gx_i += 1.0f) {
+                        Vector3 a = bias_pt({ gx_i, py_loc, z_min }, cam_local, 0.008f);
+                        Vector3 b = bias_pt({ gx_i, py_loc, z_max }, cam_local, 0.008f);
+                        rlVertex3f(a.x, a.y, a.z); rlVertex3f(b.x, b.y, b.z);
+                    }
+                    for (float gz_i = z_min + 1.0f; gz_i < z_max - 0.1f; gz_i += 1.0f) {
+                        Vector3 a = bias_pt({ x_min, py_loc, gz_i }, cam_local, 0.008f);
+                        Vector3 b = bias_pt({ x_max, py_loc, gz_i }, cam_local, 0.008f);
+                        rlVertex3f(a.x, a.y, a.z); rlVertex3f(b.x, b.y, b.z);
+                    }
+                    rlEnd();
+                };
+
+                // Pasada tenue sin depth-test para ver el plano incluso si un montículo lo atraviesa
+                rlDrawRenderBatchActive();
+                rlDisableDepthTest();
+                draw_flat_grid(Color{ 255, 200, 90, 75 }, 1.6f);
+                rlDrawRenderBatchActive();
+                rlEnableDepthTest();
+                draw_flat_grid(wire_col, 2.6f + mp * 0.8f);
             }
         } else if (is_mining) {
-            Color surf_col = Color{
-                252,
-                (unsigned char)(215 - (int)(85.0f * mp)),
-                (unsigned char)(180 - (int)(80.0f * mp)),
-                (unsigned char)(32 + (int)(48.0f * mp))
-            };
-            Color rim_col = Color{
-                255,
-                (unsigned char)(238 - (int)(88.0f * mp)),
-                (unsigned char)(210 - (int)(98.0f * mp)),
-                238
-            };
+            bool active_mine = (mp > 0.01f);
+            Color rim_col = active_mine
+                ? Color{ 240, 246, 255, static_cast<unsigned char>(190 + static_cast<int>(45.0f * mp)) }
+                : Color{ 235, 245, 255, 190 };
 
-            // 1. Iluminación suave y contorno exterior limpio sin líneas internas ni clipping de profundidad
+            // 1. Selección limpia (apuntando) sin oscurecer el bloque mientras se mina
             rlDrawRenderBatchActive();
             rlDisableDepthTest();
             rlSetTexture(0);
-            draw_shaded_tris(f_outer_verts, surf_col, 0.007f, false);
-            draw_edge_group(rim_col, 2.3f + mp * 0.7f, 0.015f, [](const StyledEdge& e) { return e.is_outer && e.is_seam; });
-            rlDrawRenderBatchActive();
-            rlEnableDepthTest();
+            if (!active_mine) {
+                draw_shaded_tris(f_outer_verts, Color{ 255, 255, 255, 14 }, 0.007f, false);
+            }
+            draw_edge_group(rim_col, active_mine ? (2.1f + mp * 0.6f) : 1.9f, 0.015f, [](const StyledEdge& e) { return e.is_outer && e.is_seam; });
 
-            // 2. Progreso de ruptura deslizándose sobre las facetas reales de la superficie hacia el ápice
-            if (mp > 0.02f && !f_outer_verts.empty()) {
-                std::map<std::tuple<int, int, int>, bool> seam_pts;
-                for (const auto& kv : edge_map) {
-                    if (kv.second.outer_count == 1) {
-                        seam_pts[point_to_key(kv.second.v0)] = true;
-                        seam_pts[point_to_key(kv.second.v1)] = true;
-                    }
-                }
-
-                auto coord_ones_local = [](const Vector3& v) -> int {
-                    int wz = 0;
-                    if (std::abs(v.x) < 0.002f || std::abs(v.x - 2.0f) < 0.002f) wz++;
-                    if (std::abs(v.y) < 0.002f || std::abs(v.y - 2.0f) < 0.002f) wz++;
-                    if (std::abs(v.z) < 0.002f || std::abs(v.z - 2.0f) < 0.002f) wz++;
-                    if (wz > 0) return 0;
-
-                    int co = 0;
-                    if (std::abs(v.x - 1.0f) < 0.002f) co++;
-                    if (std::abs(v.y - 1.0f) < 0.002f) co++;
-                    if (std::abs(v.z - 1.0f) < 0.002f) co++;
-                    return (co >= 2) ? 2 : (co >= 1 ? 1 : 0);
-                };
-                auto lerp_pt = [](const Vector3& a, const Vector3& b, float t) -> Vector3 {
-                    return {
-                        a.x + (b.x - a.x) * t,
-                        a.y + (b.y - a.y) * t,
-                        a.z + (b.z - a.z) * t
-                    };
-                };
-
-                float s = std::clamp(mp, 0.0f, 0.98f);
-                Color core_base = Color{
-                    255,
-                    (unsigned char)(215 - (int)(95.0f * mp)),
-                    (unsigned char)(155 - (int)(95.0f * mp)),
-                    (unsigned char)(32 + (int)(78.0f * mp))
-                };
-                Color pulse_col = Color{ 255, 245, 225, (unsigned char)(160 + (int)(90.0f * mp)) };
-
-                struct ProgTri { Vector3 a, b, c; Color col; };
-                std::vector<ProgTri> prog_tris;
-                std::vector<Vector3> prog_lines;
-                prog_tris.reserve(f_outer_verts.size() / 2 + 4);
-                prog_lines.reserve(f_outer_verts.size() + 4);
-
-                for (size_t i = 0; i + 2 < f_outer_verts.size(); i += 3) {
-                    Vector3 tv[3] = { f_outer_verts[i], f_outer_verts[i + 1], f_outer_verts[i + 2] };
-                    Vector3 n = compute_tri_normal(tv[0], tv[1], tv[2]);
-                    Vector3 vc = { (tv[0].x + tv[1].x + tv[2].x) / 3.0f,
-                                   (tv[0].y + tv[1].y + tv[2].y) / 3.0f,
-                                   (tv[0].z + tv[1].z + tv[2].z) / 3.0f };
-
-                    float shade = 0.80f + 0.20f * std::clamp(n.y, -1.0f, 1.0f);
-                    Color tc = shade_color(core_base, shade, core_base.a);
-
-                    float u[3] = {
-                        seam_pts.count(point_to_key(tv[0])) ? 0.0f : 1.0f,
-                        seam_pts.count(point_to_key(tv[1])) ? 0.0f : 1.0f,
-                        seam_pts.count(point_to_key(tv[2])) ? 0.0f : 1.0f
-                    };
-                    int ones = (u[0] > 0.5f ? 1 : 0) + (u[1] > 0.5f ? 1 : 0) + (u[2] > 0.5f ? 1 : 0);
-
-                    if (ones == 0) {
-                        int co[3] = { coord_ones_local(tv[0]), coord_ones_local(tv[1]), coord_ones_local(tv[2]) };
-                        int max_co = std::max({ co[0], co[1], co[2] });
-                        int min_co = std::min({ co[0], co[1], co[2] });
-                        if (max_co > min_co) {
-                            for (int k = 0; k < 3; ++k) {
-                                u[k] = (co[k] == max_co) ? 1.0f : 0.0f;
-                            }
-                            ones = (u[0] > 0.5f ? 1 : 0) + (u[1] > 0.5f ? 1 : 0) + (u[2] > 0.5f ? 1 : 0);
-                        } else {
-                            Vector3 q0 = lerp_pt(tv[0], vc, s);
-                            Vector3 q1 = lerp_pt(tv[1], vc, s);
-                            Vector3 q2 = lerp_pt(tv[2], vc, s);
-                            prog_tris.push_back({ q0, q1, q2, tc });
-                            prog_lines.push_back(q0); prog_lines.push_back(q1);
-                            prog_lines.push_back(q1); prog_lines.push_back(q2);
-                            prog_lines.push_back(q2); prog_lines.push_back(q0);
-                            continue;
-                        }
-                    }
-
-                    if (ones == 3) {
-                        prog_tris.push_back({ tv[0], tv[1], tv[2], tc });
-                    } else if (ones == 1) {
-                        int apex = (u[0] > 0.5f) ? 0 : ((u[1] > 0.5f) ? 1 : 2);
-                        int r0 = (apex + 1) % 3;
-                        int r1 = (apex + 2) % 3;
-                        Vector3 q0 = lerp_pt(tv[r0], tv[apex], s);
-                        Vector3 q1 = lerp_pt(tv[r1], tv[apex], s);
-                        prog_tris.push_back({ q0, q1, tv[apex], tc });
-                        prog_lines.push_back(q0);
-                        prog_lines.push_back(q1);
-                    } else { // ones == 2
-                        int rim = (u[0] < 0.5f) ? 0 : ((u[1] < 0.5f) ? 1 : 2);
-                        int a1 = (rim + 1) % 3;
-                        int a2 = (rim + 2) % 3;
-                        Vector3 q0 = lerp_pt(tv[rim], tv[a1], s);
-                        Vector3 q1 = lerp_pt(tv[rim], tv[a2], s);
-                        prog_tris.push_back({ q0, tv[a1], tv[a2], tc });
-                        prog_tris.push_back({ q0, tv[a2], q1, tc });
-                        prog_lines.push_back(q0);
-                        prog_lines.push_back(q1);
-                    }
-                }
+            // 2. Grietas de fractura 3D con mapa de normales + parallax sin oscurecer el bloque
+            if (active_mine && !f_outer_verts.empty()) {
+                int stage = std::clamp(static_cast<int>(mp * 10.0f), 0, 9);
+                Texture2D ctex = get_block_crack_tex(stage);
+                CrackShaderState& cs = get_crack_shader();
 
                 rlDrawRenderBatchActive();
                 rlDisableDepthTest();
-                rlSetTexture(0);
-
-                if (!prog_tris.empty()) {
-                    rlBegin(RL_TRIANGLES);
-                    for (const auto& pt : prog_tris) {
-                        rlColor4ub(pt.col.r, pt.col.g, pt.col.b, pt.col.a);
-                        Vector3 a = bias_pt(pt.a, cam_local, 0.017f);
-                        Vector3 b = bias_pt(pt.b, cam_local, 0.017f);
-                        Vector3 c = bias_pt(pt.c, cam_local, 0.017f);
-                        rlVertex3f(a.x, a.y, a.z);
-                        rlVertex3f(b.x, b.y, b.z);
-                        rlVertex3f(c.x, c.y, c.z);
-                    }
-                    rlEnd();
+                rlDisableBackfaceCulling();
+                rlEnableColorBlend();
+                if (cs.ready) {
+                    BeginShaderMode(cs.shader);
+                    if (cs.sunDirLoc >= 0) SetShaderValue(cs.shader, cs.sunDirLoc, &p.sun_dir, SHADER_UNIFORM_VEC3);
+                    if (cs.camPosLoc >= 0) SetShaderValue(cs.shader, cs.camPosLoc, &p.camera.position, SHADER_UNIFORM_VEC3);
+                    if (cs.lightLoc >= 0)  SetShaderValue(cs.shader, cs.lightLoc, &p.light_intensity, SHADER_UNIFORM_FLOAT);
+                    if (cs.originLoc >= 0) SetShaderValue(cs.shader, cs.originLoc, &origin_world, SHADER_UNIFORM_VEC3);
                 }
+                rlSetTexture(ctex.id);
+                rlBegin(RL_TRIANGLES);
+                rlColor4ub(255, 255, 255, 242);
+                for (size_t i = 0; i + 2 < f_outer_verts.size(); i += 3) {
+                    const Vector3& a = f_outer_verts[i];
+                    const Vector3& b = f_outer_verts[i + 1];
+                    const Vector3& c = f_outer_verts[i + 2];
+                    Vector3 tri_n = compute_tri_normal(a, b, c);
+                    Vector3 vc = { (a.x + b.x + c.x) / 3.0f, (a.y + b.y + c.y) / 3.0f, (a.z + b.z + c.z) / 3.0f };
+                    if (Vector3DotProduct(tri_n, Vector3Subtract(cam_local, vc)) <= -0.15f) continue;
 
-                if (!prog_lines.empty()) {
-                    rlDrawRenderBatchActive();
-                    rlSetLineWidth(2.0f + mp * 0.6f);
-                    rlBegin(RL_LINES);
-                    rlColor4ub(pulse_col.r, pulse_col.g, pulse_col.b, pulse_col.a);
-                    for (size_t i = 0; i + 1 < prog_lines.size(); i += 2) {
-                        Vector3 q0 = bias_pt(prog_lines[i], cam_local, 0.019f);
-                        Vector3 q1 = bias_pt(prog_lines[i + 1], cam_local, 0.019f);
-                        rlVertex3f(q0.x, q0.y, q0.z);
-                        rlVertex3f(q1.x, q1.y, q1.z);
+                    float ax = std::abs(tri_n.x), ay = std::abs(tri_n.y), az = std::abs(tri_n.z);
+                    const Vector3 verts[3] = { a, b, c };
+                    for (int k = 0; k < 3; ++k) {
+                        float u, tv;
+                        if (ay >= ax && ay >= az) {
+                            u = (verts[k].x - 1.0f) * 0.55f + 0.5f;
+                            tv = (verts[k].z - 1.0f) * 0.55f + 0.5f;
+                        } else if (ax >= ay && ax >= az) {
+                            u = (verts[k].z - 1.0f) * 0.55f + 0.5f;
+                            tv = (1.0f - verts[k].y) * 0.55f + 0.5f;
+                        } else {
+                            u = (verts[k].x - 1.0f) * 0.55f + 0.5f;
+                            tv = (1.0f - verts[k].y) * 0.55f + 0.5f;
+                        }
+                        Vector3 bp = bias_pt(verts[k], cam_local, 0.013f);
+                        rlTexCoord2f(u, tv);
+                        rlVertex3f(bp.x, bp.y, bp.z);
                     }
-                    rlEnd();
                 }
-
+                rlEnd();
                 rlDrawRenderBatchActive();
-                rlEnableDepthTest();
+                rlSetTexture(0);
+                if (cs.ready) EndShaderMode();
+                rlEnableBackfaceCulling();
             }
+            rlEnableDepthTest();
         } else {
             // Colocar terreno suave: fantasma volumétrico limpio + anillo brillante donde se une al suelo
             Color ghost_col = Color{ 160, 238, 208, 52 };

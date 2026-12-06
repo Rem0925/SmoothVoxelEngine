@@ -165,7 +165,7 @@ void unload_textures() {
     }
 }
 
-void load_textures() {
+void load_textures(const std::string& pack_path) {
     if (!IsWindowReady()) return;
     for (auto& d : g_defs) {
         if (d.has_texture && d.texture.id > 0) {
@@ -173,8 +173,18 @@ void load_textures() {
         }
         d.texture = { 0 };
         d.has_texture = false;
-        if (!d.texture_path.empty() && fs::exists(d.texture_path)) {
-            Texture2D tex = LoadTexture(d.texture_path.c_str());
+        std::string load_path;
+        if (!d.texture_path.empty()) {
+            if (!pack_path.empty()) {
+                std::string pack_candidate = pack_path + "/" + d.texture_path;
+                if (fs::exists(pack_candidate)) load_path = pack_candidate;
+            }
+            if (load_path.empty() && fs::exists(d.texture_path)) {
+                load_path = d.texture_path;
+            }
+        }
+        if (!load_path.empty()) {
+            Texture2D tex = LoadTexture(load_path.c_str());
             if (tex.id > 0) {
                 SetTextureFilter(tex, TEXTURE_FILTER_POINT);
                 d.texture = tex;
@@ -374,6 +384,10 @@ bool load_all(const std::string& mobs_dir) {
                                 part.rings = std::max(2, pj.value("rings", 3));
                                 part.segs = std::max(3, pj.value("segs", 6));
                                 part.alpha = static_cast<unsigned char>(std::clamp(pj.value("alpha", 255), 0, 255));
+                                if (pj.contains("uv") && pj["uv"].is_array() && pj["uv"].size() >= 4) {
+                                    part.uv_min = { pj["uv"][0].get<float>(), pj["uv"][1].get<float>() };
+                                    part.uv_max = { pj["uv"][2].get<float>(), pj["uv"][3].get<float>() };
+                                }
                                 part.emissive = pj.value("emissive", false);
                                 part.no_hurt_tint = pj.value("no_hurt_tint", false);
                                 part.p0_graze_y = pj.value("p0_graze_y", 1.0f);

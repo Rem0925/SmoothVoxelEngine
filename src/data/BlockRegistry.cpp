@@ -41,6 +41,9 @@ static Config::BlockShape parse_block_shape(const std::string& str) {
     if (str == "crafting_table") return Config::SHAPE_CRAFTING_TABLE;
     if (str == "glass") return Config::SHAPE_GLASS;
     if (str == "fluid") return Config::SHAPE_FLUID;
+    if (str == "plant") return Config::SHAPE_PLANT;
+    if (str == "bed") return Config::SHAPE_BED;
+    if (str == "fence_gate") return Config::SHAPE_FENCE_GATE;
     return Config::SHAPE_CUBE;
 }
 
@@ -204,9 +207,40 @@ bool load_blocks(const std::string& blocks_dir) {
                 if (block_texture_names.count("front")) {
                     bt.texture_front_mc = block_texture_names["front"];
                 }
+                if (block_textures.count("back")) {
+                    bt.tex_back_x = block_textures["back"].first;
+                    bt.tex_back_y = block_textures["back"].second;
+                }
+                if (block_texture_names.count("back")) {
+                    bt.texture_back_mc = block_texture_names["back"];
+                }
+                if (block_textures.count("head_top")) {
+                    bt.tex_head_top_x = block_textures["head_top"].first;
+                    bt.tex_head_top_y = block_textures["head_top"].second;
+                }
+                if (block_texture_names.count("head_top")) {
+                    bt.texture_head_top_mc = block_texture_names["head_top"];
+                }
+                if (block_textures.count("side_foot")) {
+                    bt.tex_side_foot_x = block_textures["side_foot"].first;
+                    bt.tex_side_foot_y = block_textures["side_foot"].second;
+                }
+                if (block_texture_names.count("side_foot")) {
+                    bt.texture_side_foot_mc = block_texture_names["side_foot"];
+                }
+                if (block_textures.count("side_head")) {
+                    bt.tex_side_head_x = block_textures["side_head"].first;
+                    bt.tex_side_head_y = block_textures["side_head"].second;
+                }
+                if (block_texture_names.count("side_head")) {
+                    bt.texture_side_head_mc = block_texture_names["side_head"];
+                }
                 if (block_textures.count("latch")) {
                     bt.tex_latch_x = block_textures["latch"].first;
                     bt.tex_latch_y = block_textures["latch"].second;
+                }
+                if (block_texture_names.count("latch")) {
+                    bt.texture_latch_mc = block_texture_names["latch"];
                 }
             }
 
@@ -516,6 +550,7 @@ bool load_recipes(const std::string& recipes_dir) {
                     ing.is_item = (type == "item");
                     ing.id = ing_j.value("id", (uint8_t)0);
                     ing.count = ing_j.value("count", 1);
+                    ing.any_planks = ing_j.value("any_planks", false);
                     rec.ingredients.push_back(ing);
                 }
             }
@@ -525,9 +560,12 @@ bool load_recipes(const std::string& recipes_dir) {
                 req_table = true;
             } else if (rec.result_is_block) {
                 if (rec.result_id == Config::CHEST || rec.result_id == Config::FURNACE || 
-                    rec.result_id == Config::DOOR_WOOD || rec.result_id == Config::STAIRS_WOOD || 
-                    rec.result_id == Config::STAIRS_STONE || rec.result_id == Config::FENCE_WOOD || 
-                    rec.result_id == Config::STONE_BRICK) {
+                    rec.result_id == Config::DOOR_WOOD || rec.result_id == Config::DOOR_BIRCH ||
+                    rec.result_id == Config::STAIRS_WOOD || rec.result_id == Config::STAIRS_BIRCH ||
+                    rec.result_id == Config::STAIRS_STONE || rec.result_id == Config::FENCE_WOOD ||
+                    rec.result_id == Config::FENCE_BIRCH || rec.result_id == Config::FENCE_GATE_WOOD ||
+                    rec.result_id == Config::FENCE_GATE_BIRCH || rec.result_id == Config::STONE_BRICK ||
+                    rec.result_id == Config::BED) {
                     req_table = true;
                 }
             }

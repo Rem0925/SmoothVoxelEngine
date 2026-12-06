@@ -45,6 +45,9 @@ struct MobModelPart {
     Color resolved_secondary_color = BLACK;
     unsigned char alpha = 255;
 
+    Vector2 uv_min = { 0.0f, 0.0f };
+    Vector2 uv_max = { 1.0f, 1.0f };
+
     bool emissive = false;
     bool no_hurt_tint = false;
     float p0_graze_y = 1.0f;
@@ -149,7 +152,7 @@ struct MobDefinition {
 
 namespace MobRegistry {
     bool load_all(const std::string& mobs_dir = "assets/data/mobs");
-    void load_textures();
+    void load_textures(const std::string& pack_path = "");
     void unload_textures();
 
     int find(const std::string& id_or_alias);

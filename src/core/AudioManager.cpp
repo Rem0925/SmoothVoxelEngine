@@ -2,6 +2,7 @@
 #include <iostream>
 #include <filesystem>
 #include <algorithm>
+#include <cmath>
 
 AudioManager& AudioManager::get() {
     static AudioManager instance;
@@ -10,13 +11,36 @@ AudioManager& AudioManager::get() {
 
 void AudioManager::load_sound(SoundType type, const std::string& filepath) {
     if (std::filesystem::exists(filepath)) {
-        Sound snd = LoadSound(filepath.c_str());
-        if (snd.frameCount > 0) {
-            sounds[type] = snd;
+        Sound base = LoadSound(filepath.c_str());
+        if (base.frameCount > 0) {
+            SoundPool pool;
+            pool.base = base;
+            for (int i = 0; i < ALIAS_COUNT; ++i) {
+                pool.aliases[i] = LoadSoundAlias(pool.base);
+            }
+            pool.valid = true;
+            sounds[type] = pool;
             return;
         }
     }
     std::cout << "[Audio] Aviso: No se pudo cargar el audio: " << filepath << std::endl;
+}
+
+void AudioManager::load_sound_prefer(SoundType type, const std::string& preferred_path, const std::string& fallback_path) {
+    if (std::filesystem::exists(preferred_path)) {
+        Sound base = LoadSound(preferred_path.c_str());
+        if (base.frameCount > 0) {
+            SoundPool pool;
+            pool.base = base;
+            for (int i = 0; i < ALIAS_COUNT; ++i) {
+                pool.aliases[i] = LoadSoundAlias(pool.base);
+            }
+            pool.valid = true;
+            sounds[type] = pool;
+            return;
+        }
+    }
+    load_sound(type, fallback_path);
 }
 
 void AudioManager::init() {
@@ -31,28 +55,27 @@ void AudioManager::init() {
     initialized = true;
     SetMasterVolume(master_volume);
 
-    // Cargar sonidos placeholder sintetizados
-    load_sound(SoundType::STEP_GRASS,  "assets/audio/step_grass.wav");
-    load_sound(SoundType::STEP_DIRT,   "assets/audio/step_dirt.wav");
-    load_sound(SoundType::STEP_STONE,  "assets/audio/step_stone.wav");
-    load_sound(SoundType::STEP_WOOD,   "assets/audio/step_wood.wav");
-    load_sound(SoundType::STEP_WATER,  "assets/audio/step_water.wav");
+    load_sound_prefer(SoundType::STEP_GRASS,  "assets/audio/step_grass.ogg",  "assets/audio/step_grass.wav");
+    load_sound_prefer(SoundType::STEP_DIRT,   "assets/audio/step_dirt.ogg",   "assets/audio/step_dirt.wav");
+    load_sound_prefer(SoundType::STEP_STONE,  "assets/audio/step_stone.ogg",  "assets/audio/step_stone.wav");
+    load_sound_prefer(SoundType::STEP_WOOD,   "assets/audio/step_wood.ogg",   "assets/audio/step_wood.wav");
+    load_sound(SoundType::STEP_WATER,         "assets/audio/step_water.wav");
 
     load_sound(SoundType::HIT_DIRT,    "assets/audio/hit_dirt.wav");
     load_sound(SoundType::HIT_STONE,   "assets/audio/hit_stone.wav");
-    load_sound(SoundType::HIT_WOOD,    "assets/audio/hit_wood.wav");
+    load_sound_prefer(SoundType::HIT_WOOD,    "assets/audio/hit_wood.ogg",    "assets/audio/hit_wood.wav");
 
     load_sound(SoundType::BREAK_DIRT,  "assets/audio/break_dirt.wav");
     load_sound(SoundType::BREAK_STONE, "assets/audio/break_stone.wav");
-    load_sound(SoundType::BREAK_WOOD,  "assets/audio/break_wood.wav");
+    load_sound_prefer(SoundType::BREAK_WOOD,  "assets/audio/break_wood.ogg",  "assets/audio/break_wood.wav");
 
-    load_sound(SoundType::PLACE_BLOCK, "assets/audio/place.wav");
+    load_sound_prefer(SoundType::PLACE_BLOCK, "assets/audio/place.ogg",       "assets/audio/place.wav");
     load_sound(SoundType::PICKUP_ITEM, "assets/audio/pop.wav");
 
-    load_sound(SoundType::DOOR_OPEN,   "assets/audio/door_open.wav");
-    load_sound(SoundType::DOOR_CLOSE,  "assets/audio/door_close.wav");
-    load_sound(SoundType::CHEST_OPEN,  "assets/audio/chest_open.wav");
-    load_sound(SoundType::CHEST_CLOSE, "assets/audio/chest_close.wav");
+    load_sound_prefer(SoundType::DOOR_OPEN,   "assets/audio/door_open.ogg",   "assets/audio/door_open.wav");
+    load_sound_prefer(SoundType::DOOR_CLOSE,  "assets/audio/door_close.ogg",  "assets/audio/door_close.wav");
+    load_sound_prefer(SoundType::CHEST_OPEN,  "assets/audio/chest_open.ogg",  "assets/audio/chest_open.wav");
+    load_sound_prefer(SoundType::CHEST_CLOSE, "assets/audio/chest_close.ogg", "assets/audio/chest_close.wav");
 
     load_sound(SoundType::PLAYER_HURT, "assets/audio/hurt.wav");
     load_sound(SoundType::PLAYER_EAT,  "assets/audio/eat.wav");
@@ -64,15 +87,65 @@ void AudioManager::init() {
     load_sound(SoundType::MOB_ANIMAL_HURT,  "assets/audio/mob_animal_hurt.wav");
     load_sound(SoundType::MOB_ANIMAL_DEATH, "assets/audio/mob_animal_death.wav");
 
-    std::cout << "[Audio] Sistema de audio inicializado con exito (" << sounds.size() << " sonidos cargados)." << std::endl;
+    load_sound(SoundType::UI_CLICK, "assets/audio/ui_click.wav");
+    load_sound_prefer(SoundType::UI_OPEN,  "assets/audio/ui_open.ogg",  "assets/audio/ui_open.wav");
+    load_sound_prefer(SoundType::UI_CLOSE, "assets/audio/ui_close.ogg", "assets/audio/ui_close.wav");
+    load_sound(SoundType::UI_CRAFT, "assets/audio/ui_craft.wav");
+
+    const char* rain_path = std::filesystem::exists("assets/audio/rain_loop.ogg")
+        ? "assets/audio/rain_loop.ogg"
+        : "assets/audio/rain_loop.wav";
+    if (std::filesystem::exists(rain_path)) {
+        rain_music = LoadMusicStream(rain_path);
+        rain_music.looping = true;
+        rain_music_loaded = (rain_music.stream.buffer != nullptr);
+    }
+    const char* rain_indoor_path = "assets/audio/rain_indoor_loop.wav";
+    if (std::filesystem::exists(rain_indoor_path)) {
+        rain_indoor_music = LoadMusicStream(rain_indoor_path);
+        rain_indoor_music.looping = true;
+        rain_indoor_loaded = (rain_indoor_music.stream.buffer != nullptr);
+    }
+
+    rescan_music_tracks();
+    bg_music_wait = Config::rand_float(7.0f, 13.0f);
+
+    std::cout << "[Audio] Sistema de audio inicializado con exito (" << sounds.size()
+              << " sonidos, " << music_tracks.size() << " pistas musicales)." << std::endl;
 }
 
 void AudioManager::cleanup() {
     if (!initialized) return;
 
-    for (auto& [type, snd] : sounds) {
-        if (snd.frameCount > 0) {
-            UnloadSound(snd);
+    if (bg_music_loaded) {
+        if (bg_music_playing) StopMusicStream(bg_music);
+        UnloadMusicStream(bg_music);
+        bg_music_loaded = false;
+        bg_music_playing = false;
+    }
+
+    if (rain_music_loaded) {
+        if (rain_music_playing) StopMusicStream(rain_music);
+        UnloadMusicStream(rain_music);
+        rain_music_loaded = false;
+    }
+    if (rain_indoor_loaded) {
+        if (rain_music_playing) StopMusicStream(rain_indoor_music);
+        UnloadMusicStream(rain_indoor_music);
+        rain_indoor_loaded = false;
+    }
+    rain_music_playing = false;
+
+    for (auto& [type, pool] : sounds) {
+        if (pool.valid) {
+            for (int i = 0; i < ALIAS_COUNT; ++i) {
+                if (pool.aliases[i].frameCount > 0) {
+                    UnloadSoundAlias(pool.aliases[i]);
+                }
+            }
+            if (pool.base.frameCount > 0) {
+                UnloadSound(pool.base);
+            }
         }
     }
     sounds.clear();
@@ -89,15 +162,76 @@ void AudioManager::set_master_volume(float vol) {
     }
 }
 
+void AudioManager::set_music_volume(float vol) {
+    music_volume = std::clamp(vol, 0.0f, 1.0f);
+}
+
+void AudioManager::set_sfx_volume(float vol) {
+    sfx_volume = std::clamp(vol, 0.0f, 1.0f);
+}
+
+void AudioManager::set_ambient_volume(float vol) {
+    ambient_volume = std::clamp(vol, 0.0f, 1.0f);
+}
+
+void AudioManager::set_listener(Vector3 pos, Vector3 forward, Vector3 up) {
+    listener_pos = pos;
+    Vector3 f = Vector3Normalize(forward);
+    Vector3 r = Vector3CrossProduct(f, up);
+    float rlen2 = Vector3LengthSqr(r);
+    if (rlen2 > 1e-6f) {
+        listener_right = Vector3Scale(r, 1.0f / std::sqrt(rlen2));
+    } else {
+        listener_right = { 1.0f, 0.0f, 0.0f };
+    }
+}
+
 void AudioManager::play(SoundType type, float volume, float pitch_var, float base_pitch) {
     if (!initialized) return;
     auto it = sounds.find(type);
-    if (it == sounds.end() || it->second.frameCount == 0) return;
+    if (it == sounds.end() || !it->second.valid) return;
 
-    Sound& snd = it->second;
+    SoundPool& pool = it->second;
+    Sound& snd = pool.aliases[pool.next_idx];
+    pool.next_idx = (pool.next_idx + 1) % ALIAS_COUNT;
+    if (snd.frameCount == 0) return;
+
     float pitch = std::clamp(base_pitch + Config::rand_float(-pitch_var, pitch_var), 0.35f, 2.5f);
+    SetSoundPan(snd, 0.0f);
     SetSoundPitch(snd, pitch);
-    SetSoundVolume(snd, std::clamp(volume, 0.0f, 1.0f));
+    SetSoundVolume(snd, std::clamp(volume * sfx_volume, 0.0f, 1.0f));
+    PlaySound(snd);
+}
+
+void AudioManager::play_at(SoundType type, Vector3 world_pos, float volume, float max_dist, float pitch_var, float base_pitch) {
+    if (!initialized || sfx_volume <= 0.005f) return;
+    auto it = sounds.find(type);
+    if (it == sounds.end() || !it->second.valid) return;
+
+    Vector3 delta = Vector3Subtract(world_pos, listener_pos);
+    float dist = Vector3Length(delta);
+    if (dist >= max_dist) return;
+
+    float norm = 1.0f - (dist / std::max(0.1f, max_dist));
+    float atten = norm * norm;
+    float final_vol = volume * atten * sfx_volume;
+    if (final_vol < 0.015f) return;
+
+    float pan = 0.0f;
+    if (dist > 0.35f) {
+        Vector3 dir = Vector3Scale(delta, 1.0f / dist);
+        pan = std::clamp(Vector3DotProduct(dir, listener_right), -0.85f, 0.85f);
+    }
+
+    SoundPool& pool = it->second;
+    Sound& snd = pool.aliases[pool.next_idx];
+    pool.next_idx = (pool.next_idx + 1) % ALIAS_COUNT;
+    if (snd.frameCount == 0) return;
+
+    float pitch = std::clamp(base_pitch + Config::rand_float(-pitch_var, pitch_var), 0.35f, 2.5f);
+    SetSoundPan(snd, pan);
+    SetSoundPitch(snd, pitch);
+    SetSoundVolume(snd, std::clamp(final_vol, 0.0f, 1.0f));
     PlaySound(snd);
 }
 
@@ -106,6 +240,7 @@ MaterialCategory AudioManager::get_block_material(uint8_t block_id) const {
     switch (block_id) {
         case GRASS:
         case TALL_GRASS:
+        case FIREFLY_GRASS:
         case LEAVES:
         case RED_MUSHROOM:
         case BROWN_MUSHROOM:
@@ -135,9 +270,15 @@ MaterialCategory AudioManager::get_block_material(uint8_t block_id) const {
         case WOOD:
         case BIRCH_WOOD:
         case PLANKS_CUBE:
+        case BIRCH_PLANKS:
         case STAIRS_WOOD:
+        case STAIRS_BIRCH:
         case FENCE_WOOD:
+        case FENCE_BIRCH:
+        case FENCE_GATE_WOOD:
+        case FENCE_GATE_BIRCH:
         case DOOR_WOOD:
+        case DOOR_BIRCH:
         case CHEST:
         case CRAFTING_TABLE:
             return MaterialCategory::WOOD;
@@ -152,24 +293,24 @@ MaterialCategory AudioManager::get_block_material(uint8_t block_id) const {
 
 void AudioManager::play_step(uint8_t block_id, bool in_water) {
     if (in_water) {
-        play(SoundType::STEP_WATER, 0.65f, 0.15f);
+        play(SoundType::STEP_WATER, 0.40f, 0.15f);
         return;
     }
 
     MaterialCategory mat = get_block_material(block_id);
     switch (mat) {
         case MaterialCategory::PLANT:
-            play(SoundType::STEP_GRASS, 0.45f, 0.15f);
+            play(SoundType::STEP_GRASS, 0.26f, 0.15f);
             break;
         case MaterialCategory::STONE:
-            play(SoundType::STEP_STONE, 0.48f, 0.12f);
+            play(SoundType::STEP_STONE, 0.28f, 0.12f);
             break;
         case MaterialCategory::WOOD:
-            play(SoundType::STEP_WOOD, 0.48f, 0.12f);
+            play(SoundType::STEP_WOOD, 0.28f, 0.12f);
             break;
         case MaterialCategory::DIRT:
         default:
-            play(SoundType::STEP_DIRT, 0.50f, 0.15f);
+            play(SoundType::STEP_DIRT, 0.30f, 0.15f);
             break;
     }
 }
@@ -213,6 +354,45 @@ void AudioManager::play_place(uint8_t block_id) {
     play(SoundType::PLACE_BLOCK, 0.75f, 0.15f);
 }
 
+void AudioManager::play_hit_at(uint8_t block_id, Vector3 world_pos) {
+    MaterialCategory mat = get_block_material(block_id);
+    switch (mat) {
+        case MaterialCategory::STONE:
+            play_at(SoundType::HIT_STONE, world_pos, 0.75f, 18.0f, 0.12f);
+            break;
+        case MaterialCategory::WOOD:
+            play_at(SoundType::HIT_WOOD, world_pos, 0.70f, 18.0f, 0.12f);
+            break;
+        case MaterialCategory::PLANT:
+        case MaterialCategory::DIRT:
+        default:
+            play_at(SoundType::HIT_DIRT, world_pos, 0.65f, 18.0f, 0.14f);
+            break;
+    }
+}
+
+void AudioManager::play_break_at(uint8_t block_id, Vector3 world_pos) {
+    MaterialCategory mat = get_block_material(block_id);
+    switch (mat) {
+        case MaterialCategory::STONE:
+            play_at(SoundType::BREAK_STONE, world_pos, 0.85f, 20.0f, 0.12f);
+            break;
+        case MaterialCategory::WOOD:
+            play_at(SoundType::BREAK_WOOD, world_pos, 0.85f, 20.0f, 0.12f);
+            break;
+        case MaterialCategory::PLANT:
+        case MaterialCategory::DIRT:
+        default:
+            play_at(SoundType::BREAK_DIRT, world_pos, 0.80f, 20.0f, 0.14f);
+            break;
+    }
+}
+
+void AudioManager::play_place_at(uint8_t block_id, Vector3 world_pos) {
+    (void)block_id;
+    play_at(SoundType::PLACE_BLOCK, world_pos, 0.75f, 18.0f, 0.15f);
+}
+
 void AudioManager::update_footsteps(float dt, bool is_grounded, bool in_water, float speed, uint8_t block_below) {
     if ((!is_grounded && !in_water) || speed < 0.35f) {
         // Reducir acumulador para que el primer paso no se dispare de inmediato al aterrizar
@@ -227,5 +407,149 @@ void AudioManager::update_footsteps(float dt, bool is_grounded, bool in_water, f
     if (step_accumulator >= step_distance) {
         step_accumulator -= step_distance;
         play_step(block_below, in_water);
+    }
+}
+
+void AudioManager::update_rain_ambient(float dt, float target_rain, float target_shelter) {
+    if (!initialized || !rain_music_loaded) return;
+    float cdt = std::clamp(dt, 0.0f, 0.1f);
+    float tr = std::clamp(target_rain, 0.0f, 1.0f) * ambient_volume;
+    float ts = std::clamp(target_shelter, 0.0f, 1.0f);
+
+    rain_vol_smooth += (tr - rain_vol_smooth) * (1.0f - std::exp(-cdt * 2.2f));
+    rain_shelter_smooth += (ts - rain_shelter_smooth) * (1.0f - std::exp(-cdt * 2.0f));
+
+    if (rain_vol_smooth > 0.004f) {
+        if (!rain_music_playing) {
+            PlayMusicStream(rain_music);
+            if (rain_indoor_loaded) PlayMusicStream(rain_indoor_music);
+            rain_music_playing = true;
+        }
+        float s = std::clamp(rain_shelter_smooth, 0.0f, 1.0f);
+        float sc = s * s * (3.0f - 2.0f * s);
+        if (rain_indoor_loaded) {
+            float outdoor_vol = rain_vol_smooth * std::cos(sc * PI * 0.5f) * 0.34f;
+            float indoor_vol  = rain_vol_smooth * std::sin(sc * PI * 0.5f) * 0.22f;
+            SetMusicVolume(rain_music, outdoor_vol);
+            UpdateMusicStream(rain_music);
+            SetMusicVolume(rain_indoor_music, indoor_vol);
+            UpdateMusicStream(rain_indoor_music);
+        } else {
+            float fb_vol = rain_vol_smooth * (0.34f + (0.11f - 0.34f) * sc);
+            SetMusicVolume(rain_music, fb_vol);
+            UpdateMusicStream(rain_music);
+        }
+    } else if (rain_music_playing) {
+        StopMusicStream(rain_music);
+        if (rain_indoor_loaded) StopMusicStream(rain_indoor_music);
+        rain_music_playing = false;
+    }
+}
+
+void AudioManager::rescan_music_tracks() {
+    music_tracks.clear();
+    std::error_code ec;
+    std::filesystem::create_directories("assets/audio/music", ec);
+    if (!std::filesystem::exists("assets/audio/music", ec)) return;
+
+    for (const auto& entry : std::filesystem::recursive_directory_iterator("assets/audio/music", ec)) {
+        if (!entry.is_regular_file()) continue;
+        std::string ext = entry.path().extension().string();
+        std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (ext == ".ogg" || ext == ".mp3" || ext == ".wav" || ext == ".flac") {
+            music_tracks.push_back(entry.path().string());
+        }
+    }
+    std::sort(music_tracks.begin(), music_tracks.end());
+}
+
+std::string AudioManager::get_current_track_name() const {
+    if (!bg_music_playing || bg_track_idx < 0 || bg_track_idx >= static_cast<int>(music_tracks.size())) {
+        return "";
+    }
+    return std::filesystem::path(music_tracks[bg_track_idx]).stem().string();
+}
+
+bool AudioManager::skip_music_track() {
+    if (!initialized || music_tracks.empty()) return false;
+    if (bg_music_loaded) {
+        if (bg_music_playing) StopMusicStream(bg_music);
+        UnloadMusicStream(bg_music);
+        bg_music_loaded = false;
+        bg_music_playing = false;
+    }
+    bg_fading_out = false;
+    bg_music_fade = 0.0f;
+    bg_music_wait = 0.05f;
+    return true;
+}
+
+void AudioManager::update_ambient_music(float dt, bool in_world, bool is_paused) {
+    if (!initialized || music_tracks.empty()) return;
+    float cdt = std::clamp(dt, 0.0f, 0.1f);
+    (void)in_world;
+
+    if (music_volume <= 0.005f) {
+        if (bg_music_loaded) {
+            if (bg_music_playing) StopMusicStream(bg_music);
+            UnloadMusicStream(bg_music);
+            bg_music_loaded = false;
+            bg_music_playing = false;
+        }
+        return;
+    }
+
+    if (!bg_music_playing) {
+        bg_music_wait -= cdt;
+        if (bg_music_wait <= 0.0f) {
+            int n = static_cast<int>(music_tracks.size());
+            int next_idx = 0;
+            if (n > 1) {
+                do {
+                    next_idx = Config::rand_int(0, n - 1);
+                } while (next_idx == bg_track_idx);
+            }
+            bg_music = LoadMusicStream(music_tracks[next_idx].c_str());
+            bg_music.looping = false;
+            if (bg_music.stream.buffer != nullptr) {
+                bg_track_idx = next_idx;
+                bg_music_loaded = true;
+                bg_music_playing = true;
+                bg_fading_out = false;
+                bg_music_fade = 0.0f;
+                SetMusicVolume(bg_music, 0.0f);
+                PlayMusicStream(bg_music);
+                std::cout << "[Music] Reproduciendo pista ambiental: " << get_current_track_name() << std::endl;
+            } else {
+                bg_music_wait = 30.0f;
+            }
+        }
+        return;
+    }
+
+    float len = GetMusicTimeLength(bg_music);
+    float played = GetMusicTimePlayed(bg_music);
+    if (len > 4.0f && played >= len - 3.5f) {
+        bg_fading_out = true;
+    }
+
+    if (bg_fading_out) {
+        bg_music_fade = std::max(0.0f, bg_music_fade - cdt / 3.5f);
+    } else {
+        bg_music_fade = std::min(1.0f, bg_music_fade + cdt / 3.5f);
+    }
+
+    float pause_mul = is_paused ? 0.50f : 1.0f;
+    SetMusicVolume(bg_music, std::clamp(music_volume * 0.42f * bg_music_fade * pause_mul, 0.0f, 1.0f));
+    UpdateMusicStream(bg_music);
+
+    if (!IsMusicStreamPlaying(bg_music) || (bg_fading_out && bg_music_fade <= 0.002f) || (len > 0.5f && played >= len - 0.05f)) {
+        StopMusicStream(bg_music);
+        UnloadMusicStream(bg_music);
+        bg_music_loaded = false;
+        bg_music_playing = false;
+        bg_fading_out = false;
+        bg_music_fade = 0.0f;
+        bg_music_wait = Config::rand_float(35.0f, 75.0f);
     }
 }

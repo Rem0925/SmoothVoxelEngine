@@ -1,5 +1,7 @@
 #include "data/ResourcePackManager.hpp"
 #include "data/BlockRegistry.hpp"
+#include "data/MobRegistry.hpp"
+#include "rendering/Viewmodel.hpp"
 #include "core/Config.hpp"
 #include "gameplay/ItemModel3D.hpp"
 #include "generation/Biome.hpp"
@@ -65,6 +67,12 @@ std::pair<int, int> ResourcePackManager::get_tile_coord(const std::string& mc_na
             if (it != tile_map.end()) return it->second;
         }
     }
+    if (norm == "block/silver_ore") {
+        for (const auto& s_name : {"block/silver_ore", "block/copper_ore"}) {
+            it = tile_map.find(s_name);
+            if (it != tile_map.end()) return it->second;
+        }
+    }
 
     return { -1, -1 };
 }
@@ -107,12 +115,18 @@ std::pair<int, int> ResourcePackManager::get_item_coord(const std::string& mc_na
         {"item/gold_sword", {"item/golden_sword"}},
         {"item/golden_hoe", {"item/gold_hoe", "item/golden_pickaxe", "item/gold_pickaxe"}},
         {"item/gold_hoe", {"item/golden_hoe", "item/golden_pickaxe"}},
-        {"item/netherite_pickaxe", {"item/iron_pickaxe", "item/diamond_pickaxe"}},
-        {"item/netherite_axe", {"item/iron_axe", "item/diamond_axe"}},
-        {"item/netherite_shovel", {"item/iron_shovel", "item/diamond_shovel"}},
-        {"item/netherite_sword", {"item/iron_sword", "item/diamond_sword"}},
-        {"item/netherite_hoe", {"item/iron_hoe", "item/diamond_hoe", "item/iron_pickaxe"}},
-        {"item/netherite_ingot", {"item/iron_ingot", "item/gold_ingot"}},
+        {"item/silver_pickaxe", {"item/netherite_pickaxe", "item/iron_pickaxe"}},
+        {"item/silver_axe", {"item/netherite_axe", "item/iron_axe"}},
+        {"item/silver_shovel", {"item/netherite_shovel", "item/iron_shovel"}},
+        {"item/silver_sword", {"item/netherite_sword", "item/iron_sword"}},
+        {"item/silver_hammer", {"item/silver_hoe", "item/netherite_hoe", "item/iron_hoe"}},
+        {"item/silver_ingot", {"item/netherite_ingot", "item/iron_ingot"}},
+        {"item/netherite_pickaxe", {"item/silver_pickaxe", "item/iron_pickaxe", "item/diamond_pickaxe"}},
+        {"item/netherite_axe", {"item/silver_axe", "item/iron_axe", "item/diamond_axe"}},
+        {"item/netherite_shovel", {"item/silver_shovel", "item/iron_shovel", "item/diamond_shovel"}},
+        {"item/netherite_sword", {"item/silver_sword", "item/iron_sword", "item/diamond_sword"}},
+        {"item/netherite_hoe", {"item/silver_hammer", "item/iron_hoe", "item/diamond_hoe"}},
+        {"item/netherite_ingot", {"item/silver_ingot", "item/iron_ingot", "item/gold_ingot"}},
         {"item/stick", {"item/wood_stick"}}
     };
 
@@ -340,10 +354,40 @@ void ResourcePackManager::apply_block_texture_mapping() {
             bt.tex_front_y = front.second;
         }
 
+        if (!bt.texture_back_mc.empty()) {
+            auto back = resolve_tex(*this, bt.texture_back_mc);
+            bt.tex_back_x = back.first;
+            bt.tex_back_y = back.second;
+        }
+
+        if (!bt.texture_head_top_mc.empty()) {
+            auto ht = resolve_tex(*this, bt.texture_head_top_mc);
+            bt.tex_head_top_x = ht.first;
+            bt.tex_head_top_y = ht.second;
+        }
+
+        if (!bt.texture_side_foot_mc.empty()) {
+            auto sf = resolve_tex(*this, bt.texture_side_foot_mc);
+            bt.tex_side_foot_x = sf.first;
+            bt.tex_side_foot_y = sf.second;
+        }
+
+        if (!bt.texture_side_head_mc.empty()) {
+            auto sh = resolve_tex(*this, bt.texture_side_head_mc);
+            bt.tex_side_head_x = sh.first;
+            bt.tex_side_head_y = sh.second;
+        }
+
         if (!bt.texture_icon_mc.empty()) {
             auto icon = resolve_tex(*this, bt.texture_icon_mc);
             bt.tex_icon_x = icon.first;
             bt.tex_icon_y = icon.second;
+        }
+
+        if (!bt.texture_latch_mc.empty()) {
+            auto lt = resolve_tex(*this, bt.texture_latch_mc);
+            bt.tex_latch_x = lt.first;
+            bt.tex_latch_y = lt.second;
         }
 
         for (auto& elem : bt.elements) {
@@ -463,6 +507,9 @@ bool ResourcePackManager::apply_pack(const std::string& pack_path) {
     try_load_env("skybox_top.png", tex_sky_top, default_sky_top);
     try_load_env("skybox_bottom.png", tex_sky_bottom, default_sky_bottom);
 
+    MobRegistry::load_textures(pack_path);
+    ReloadPlayerSkinTexture(pack_path);
+
     active_pack_path = pack_path;
     is_active = true;
     Config::USING_RESOURCE_PACK = true;
@@ -570,6 +617,8 @@ void ResourcePackManager::clear_pack() {
     if (default_item_image.data != nullptr) {
         ItemModel3D::get().rebuild(default_item_image, default_items_atlas);
     }
+    MobRegistry::load_textures("");
+    ReloadPlayerSkinTexture("");
 }
 
 void ResourcePackManager::cleanup() {

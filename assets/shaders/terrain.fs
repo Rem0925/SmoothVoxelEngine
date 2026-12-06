@@ -9,6 +9,9 @@ in vec3 fragCamRelPos;
 in float viewDist;
 in vec2 outFoliageFlags;
 in vec3 fragLightAO;
+in float outFlameCore;
+in float outFlameHalo;
+in float outFlamePulse;
 
 // Uniforms
 uniform sampler2D texture0;
@@ -18,32 +21,36 @@ uniform float fogStart;
 uniform float fogEnd;
 uniform vec3 sunDir;
 uniform vec3 cameraPos;
+uniform float rainFactor;
+uniform vec3 dynLightPos;
+uniform vec3 dynLightColor;
+uniform float dynLightRadius;
 
 // Color de salida
 out vec4 finalColor;
 
-// 1. Hash Ajustado (Para evitar picos extraños y salvajes)
-float hash(vec2 p) {
-    vec2 p2 = fract(p * vec2(0.3183099, 0.3678794));
-    p2 += dot(p2, p2.yx + 19.19);
-    return mix(0.2, 0.8, fract((p2.x + p2.y) * p2.x));
+// 1. Hash 3D sin ramas en espacio de mundo
+float hash3(vec3 p) {
+    vec3 p3 = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yxz + 33.33);
+    return mix(0.2, 0.8, fract((p3.x + p3.y) * p3.z));
 }
 
-// 2. Interpolación lineal estricta para formar triángulos geométricos
-float geometricNoise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    
-    float a = hash(i);
-    float b = hash(i + vec2(1.0, 0.0));
-    float c = hash(i + vec2(0.0, 1.0));
-    float d = hash(i + vec2(1.0, 1.0));
-    
-    if (f.x > f.y) {
-        return a + (b - a) * f.x + (d - b) * f.y;
-    } else {
-        return a + (d - c) * f.x + (c - a) * f.y;
-    }
+// 2. Ruido trilineal 3D continuo en el rango [0.2, 0.8]
+float geometricNoise3D(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    float n000 = hash3(i);
+    float n100 = hash3(i + vec3(1.0, 0.0, 0.0));
+    float n010 = hash3(i + vec3(0.0, 1.0, 0.0));
+    float n110 = hash3(i + vec3(1.0, 1.0, 0.0));
+    float n001 = hash3(i + vec3(0.0, 0.0, 1.0));
+    float n101 = hash3(i + vec3(1.0, 0.0, 1.0));
+    float n011 = hash3(i + vec3(0.0, 1.0, 1.0));
+    float n111 = hash3(i + vec3(1.0, 1.0, 1.0));
+    vec4 nz = mix(vec4(n000, n100, n010, n110), vec4(n001, n101, n011, n111), f.z);
+    vec2 ny = mix(nz.xy, nz.zw, f.y);
+    return mix(ny.x, ny.y, f.x);
 }
 
 void main()
@@ -76,14 +83,7 @@ void main()
         vec4 texPrimary = texture(texture0, fragTexCoord);
         vec4 texSecondary = texture(texture0, fragTexCoord2);
 
-        vec3 normal = abs(surfNormal);
-        vec2 projCoord;
-        if (normal.x >= normal.y && normal.x >= normal.z) projCoord = fragPosition.yz;
-        else if (normal.y >= normal.x && normal.y >= normal.z) projCoord = fragPosition.xz;
-        else projCoord = fragPosition.xy;
-
-        float geoScale = 3.5;
-        float noise = geometricNoise(projCoord * geoScale);
+        float noise = geometricNoise3D(fragPosition * 3.5);
         float noiseOffset = (noise - 0.5) * 0.6;
 
         if (baseWeight + noiseOffset > 0.5) {
@@ -97,11 +97,13 @@ void main()
 
     // EARLY DISCARD: Si el texel resultante es transparente, descartar inmediatamente antes de calcular luces, AO y niebla
     if (blendedTex.a * colDiffuse.a < 0.5) discard;
+    if (outFlameHalo > 0.5 && !gl_FrontFacing) discard;
 
+    float rf = clamp(rainFactor, 0.0, 1.0);
     if (viewDist >= fogEnd) {
         vec3 viewDir = normalize(fragPosition - cameraPos);
         float sunsetFactor = clamp(1.0 - abs(sunDir.y - 0.05) * 6.0, 0.0, 1.0);
-        float sunsetDirectional = smoothstep(0.5, 1.0, dot(viewDir, sunDir)) * sunsetFactor;
+        float sunsetDirectional = smoothstep(0.5, 1.0, dot(viewDir, sunDir)) * sunsetFactor * (1.0 - rf * 0.90);
         finalColor = vec4(fogColor + vec3(1.0, 0.4, 0.1) * sunsetDirectional, 1.0);
         return;
     }
@@ -113,17 +115,24 @@ void main()
     float backFill = max(dot(surfNormal, -lightDir), 0.0) * 0.38;
     float hemi = surfNormal.y * 0.5 + 0.5;
     float facetShade = 0.72 + 0.28 * max(diff, backFill * 0.55 + hemi * 0.35);
+    facetShade = mix(facetShade, 0.78 + 0.14 * hemi, rf * 0.75);
     
     // 1. Luz Solar modulada por el ciclo día/noche con respuesta perceptual suave
-    float sunAltitude = clamp(sunDir.y * 1.2 + 0.3, 0.05, 1.0);
+    float sunAltitude = clamp(sunDir.y * 1.2 + 0.3, 0.05, 1.0) * (1.0 - rf * 0.45);
     float sunLight = (fragLightAO.y * (0.85 + 0.15 * fragLightAO.y)) * sunAltitude;
 
-    // 2. Luz de Antorchas / Bloques (brillante y cálida)
+    // 2. Luz de Antorchas / Bloques + Luz Dinámica de Mano (brillante y cálida)
     float blockLight = (fragLightAO.z * (0.85 + 0.15 * fragLightAO.z)) * 1.3;
+    float dynLight = 0.0;
+    if (dynLightRadius > 0.1) {
+        float dAtt = clamp(1.0 - length(fragPosition - dynLightPos) / dynLightRadius, 0.0, 1.0);
+        dynLight = dAtt * dAtt;
+    }
+    float totalBlockLight = max(blockLight, dynLight * 1.18);
 
     // 3. Luz Total Combinada (con rebote hemisférico en cuevas y contraluz para evitar siluetas negras planas)
     float ambientCave = 0.13 + 0.05 * hemi + 0.03 * backFill;
-    float voxelLight = clamp(max(max(sunLight, blockLight), ambientCave), 0.0, 1.0);
+    float voxelLight = clamp(max(max(sunLight, totalBlockLight), ambientCave), 0.0, 1.0);
 
     // 4. Oclusión Ambiental
     float ao = (fragLightAO.x > 0.01) ? fragLightAO.x : 1.0;
@@ -131,14 +140,20 @@ void main()
     // 5. Iluminación final modulada
     float lighting = facetShade * mix(0.65, 1.0, ao) * voxelLight;
 
-    // Tinte cálido para antorchas y ligero rebote azulado de cielo en sombras a contraluz
-    vec3 torchWarmth = vec3(1.0, 0.95, 0.85);
-    vec3 shadowSkyBounce = mix(vec3(0.88, 0.94, 1.04), vec3(1.0), clamp(sunLight * 1.8 + blockLight, 0.0, 1.0));
-    vec3 finalTint = mix(blockColor * shadowSkyBounce, blockColor * torchWarmth, clamp(blockLight, 0.0, 0.5));
+    // Tinte cálido para antorchas, rebote de cielo y tinte nublado en lluvia
+    vec3 torchWarmth = mix(vec3(1.0, 0.95, 0.85), dynLightColor, clamp(dynLight * 1.35, 0.0, 1.0));
+    vec3 shadowSkyBounce = mix(vec3(0.88, 0.94, 1.04), vec3(1.0), clamp(sunLight * 1.8 + totalBlockLight, 0.0, 1.0));
+    vec3 rainTint = mix(vec3(1.0), vec3(0.84, 0.90, 0.98), rf * 0.65);
+    vec3 finalTint = mix(blockColor * shadowSkyBounce * rainTint, blockColor * torchWarmth, clamp(totalBlockLight, 0.0, 0.55));
 
     // Apply vertex color, lighting, and diffuse
-    vec4 colorNoAlpha = vec4(finalTint * lighting, 1.0);
-    finalColor = blendedTex * colorNoAlpha * colDiffuse;
+    if (outFlameHalo > 0.5 || outFlameCore > 0.5) {
+        vec3 flameTint = ((outFlameHalo > 0.5) ? vec3(1.10, 0.70, 0.28) : vec3(1.16, 1.06, 0.88)) * outFlamePulse;
+        finalColor = vec4(blendedTex.rgb * flameTint, blendedTex.a) * colDiffuse;
+    } else {
+        vec4 colorNoAlpha = vec4(finalTint * lighting, 1.0);
+        finalColor = blendedTex * colorNoAlpha * colDiffuse;
+    }
     
     // --- NIEBLA DE PROFUNDIDAD Y ATARDECER DIRECCIONAL ---
     float fogFactor = clamp((viewDist - fogStart) / (fogEnd - fogStart), 0.0, 1.0);
@@ -150,7 +165,7 @@ void main()
         // Matemática del atardecer idéntica al skybox
         float sunsetFactor = clamp(1.0 - abs(sunHeight - 0.05) * 6.0, 0.0, 1.0);
         float sunDot = dot(viewDir, sun);
-        float sunsetDirectional = smoothstep(0.5, 1.0, sunDot) * sunsetFactor;
+        float sunsetDirectional = smoothstep(0.5, 1.0, sunDot) * sunsetFactor * (1.0 - rf * 0.90);
         
         vec3 sunsetColor = vec3(1.0, 0.4, 0.1) * sunsetDirectional;
         vec3 dynamicFogColor = fogColor + sunsetColor;

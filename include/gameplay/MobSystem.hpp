@@ -80,6 +80,7 @@ public:
     void on_definitions_reloaded();
 
     MobHitResult raycast(Vector3 origin, Vector3 dir, float max_dist) const;
+    const MobEntity* find_mob(int mob_id) const;
 
     bool damage_mob(int mob_id,
                     int amount,
@@ -100,6 +101,11 @@ public:
                 const std::function<void(int, const std::string&)>& damage_player_cb,
                 std::vector<Vector3>* out_death_poofs = nullptr);
 
-    void draw(const Camera3D& camera, World& world, float day_light_intensity, float partial_ticks) const;
+    bool has_nearby_hostile(Vector3 pos, float radius) const;
+
+    void draw(const Camera3D& camera, World& world, float day_light_intensity, float partial_ticks,
+              Vector3 dyn_light_pos = { 0.0f, 0.0f, 0.0f },
+              Vector3 dyn_light_col = { 1.0f, 0.85f, 0.55f },
+              float dyn_light_radius = 0.0f) const;
     void draw_health_bars(const Camera3D& camera) const;
 };

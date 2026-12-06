@@ -58,6 +58,7 @@ public:
     int selected_tool_idx = 0;               // indice en tool_inventory para slot 0
     int hammer_mode = 0;                     // Martillo: 0 = Aplanar, 1 = Densidad / Suavizar
     bool is_open = false;
+    bool hide_crosshair = false;
     UIMode mode = UI_MODE_CLOSED;
     Vector3 active_container_pos = {0, 0, 0};
     
@@ -81,13 +82,40 @@ public:
     int craft_scroll_offset = 0;             // scroll para panel de crafting
     std::string tooltip_text = "";
 
+    struct PickupToast {
+        bool is_tool = false;
+        bool is_item = false;
+        uint8_t id = 0;
+        Config::ToolType tool_type = Config::TOOL_PICKAXE;
+        Config::ToolTier tool_tier = Config::TIER_WOOD;
+        std::string label;
+        int count = 0;
+        float timer = 0.0f;
+        float max_timer = 2.8f;
+        float pop_anim = 0.0f;
+    };
+    std::vector<PickupToast> pickup_toasts;
+
     UI(Texture2D sheet, Texture2D items_sheet);
     ~UI();
 
     void update();
     void tick_furnaces();                    // Ejecutado en cada tick de 20 TPS
     void draw();
-    void draw_survival_hud(int health, int max_health, float air_supply, float max_air, bool in_water, float hurt_flash_timer);
+    void draw_survival_hud(int health, int max_health, float air_supply, float max_air, bool in_water, float hurt_flash_timer,
+                           float stamina = 100.0f, float max_stamina = 100.0f, bool stamina_exhausted = false, float stamina_alpha = 0.0f);
+
+    // Helpers de stats, comida y toasts QoL
+    int get_slot_heal_amount(const InventorySlot& s) const;
+    static int get_tool_melee_damage(Config::ToolType type, Config::ToolTier tier);
+    static float get_tool_attack_speed(Config::ToolType type, Config::ToolTier tier);
+    float get_tool_mining_speed(Config::ToolType type, Config::ToolTier tier) const;
+    std::string build_tool_tooltip(Config::ToolType type, Config::ToolTier tier, int cur_dur, int max_dur) const;
+    std::string build_slot_tooltip(const InventorySlot& s) const;
+    void push_pickup_toast_block(uint8_t block_id, int count);
+    void push_pickup_toast_item(uint8_t item_id, int count);
+    void push_pickup_toast_tool(Config::ToolType type, Config::ToolTier tier);
+    void update_and_draw_pickup_toasts(float dt);
     
     void toggle_inventory();
     void open_crafting_table(Vector3 pos);
@@ -122,6 +150,10 @@ public:
     // Cancelar arrastre de forma segura
     void cancel_drag();
 
+    void draw_block_icon(uint8_t block_id, int x, int y, int size);
+    void draw_tool_icon(Config::ToolType type, Config::ToolTier tier, int x, int y, int size);
+    void draw_item_icon(uint8_t item_id, int x, int y, int size);
+
 private:
     void draw_hotbar();
     void draw_tool_hud();
@@ -130,8 +162,4 @@ private:
     void draw_chest_panel();
     void draw_furnace_panel();
     void draw_player_inventory_section(int px, int py, int mouse_x, int mouse_y, bool is_l_click, bool is_r_click, bool is_shift, bool show_tools = true);
-
-    void draw_block_icon(uint8_t block_id, int x, int y, int size);
-    void draw_tool_icon(Config::ToolType type, Config::ToolTier tier, int x, int y, int size);
-    void draw_item_icon(uint8_t item_id, int x, int y, int size);
 };

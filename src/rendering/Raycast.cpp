@@ -8,7 +8,9 @@
 #include <memory>
 
 bool VoxelRaycastSmooth(World& world, Vector3 origin, Vector3 dir, float max_dist,
-                        Vector3& out_hit, Vector3& out_solid, Vector3& out_empty) {
+                        Vector3& out_hit, Vector3& out_solid, Vector3& out_empty,
+                        bool include_plants, PlantHitResult* out_plant) {
+    if (out_plant) *out_plant = PlantHitResult{};
     Ray ray = { origin, dir };
 
     RayCollision closest_hit = { 0 };
@@ -16,6 +18,8 @@ bool VoxelRaycastSmooth(World& world, Vector3 origin, Vector3 dir, float max_dis
     closest_hit.hit = false;
 
     bool hit_is_build = false;
+    bool hit_is_plant = false;
+    PlantHitResult best_plant;
 
     // Consultar solo el vecindario local (3x3 chunks alrededor del origen) sin copiar el mapa entero
     int min_cx = static_cast<int>(std::floor((origin.x - max_dist - 1.0f) / Config::CHUNK_SIZE));
@@ -68,6 +72,7 @@ bool VoxelRaycastSmooth(World& world, Vector3 origin, Vector3 dir, float max_dis
                 if (mesh_hit.hit && mesh_hit.distance < closest_hit.distance) {
                     closest_hit = mesh_hit;
                     hit_is_build = false;
+                    hit_is_plant = false;
                 }
             }
 
@@ -76,6 +81,7 @@ bool VoxelRaycastSmooth(World& world, Vector3 origin, Vector3 dir, float max_dis
                 if (build_hit.hit && build_hit.distance < closest_hit.distance) {
                     closest_hit = build_hit;
                     hit_is_build = true;
+                    hit_is_plant = false;
                 }
             }
 
@@ -83,6 +89,7 @@ bool VoxelRaycastSmooth(World& world, Vector3 origin, Vector3 dir, float max_dis
                 RayCollision trans_hit = GetRayCollisionMesh(ray, sc.trans_mesh, MatrixIdentity());
                 if (trans_hit.hit && trans_hit.distance < closest_hit.distance) {
                     closest_hit = trans_hit;
+                    hit_is_plant = false;
 
                     int bx = std::round(trans_hit.point.x - trans_hit.normal.x * 0.02f);
                     int by = std::round(trans_hit.point.y - trans_hit.normal.y * 0.02f);
@@ -101,11 +108,43 @@ bool VoxelRaycastSmooth(World& world, Vector3 origin, Vector3 dir, float max_dis
                     }
                 }
             }
+
+            if (include_plants && !sc.plant_hitboxes.empty()) {
+                for (const auto& ph : sc.plant_hitboxes) {
+                    BoundingBox pbox = {
+                        { ph.base.x - ph.half_w, ph.base.y, ph.base.z - ph.half_w },
+                        { ph.base.x + ph.half_w, ph.base.y + ph.height, ph.base.z + ph.half_w }
+                    };
+                    RayCollision phit = GetRayCollisionBox(ray, pbox);
+                    if (phit.hit && phit.distance < closest_hit.distance) {
+                        closest_hit = phit;
+                        hit_is_plant = true;
+                        hit_is_build = false;
+                        best_plant.hit = true;
+                        best_plant.plant_id = ph.plant_id;
+                        best_plant.base = ph.base;
+                        best_plant.half_w = ph.half_w;
+                        best_plant.height = ph.height;
+                        best_plant.vx = ph.vx;
+                        best_plant.vy = ph.vy;
+                        best_plant.vz = ph.vz;
+                        best_plant.is_placed = ph.is_placed;
+                        best_plant.dist = phit.distance;
+                    }
+                }
+            }
         }
     }
 
     if (closest_hit.hit) {
         out_hit = closest_hit.point;
+
+        if (hit_is_plant) {
+            if (out_plant) *out_plant = best_plant;
+            out_solid = { static_cast<float>(best_plant.vx), static_cast<float>(best_plant.vy), static_cast<float>(best_plant.vz) };
+            out_empty = out_solid;
+            return true;
+        }
 
         if (hit_is_build) {
             int bx = std::round(out_hit.x - closest_hit.normal.x * 0.02f);

@@ -7,4 +7,5 @@ void DrawCelestialScene(Camera3D camera, float day_time, float light_intensity,
                         Shader skyboxShader, int skyboxSunDirLoc, int skyboxViewRotLoc, int skyboxCamPosLoc,
                         Material mat_solid, int solidSunDirLoc,
                         Material mat_plants, int plantsSunDirLoc,
-                        Material mat_water, int waterSunDirLoc);
+                        Material mat_water, int waterSunDirLoc,
+                        float rain_intensity = 0.0f);

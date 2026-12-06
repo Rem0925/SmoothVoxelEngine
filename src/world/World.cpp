@@ -873,6 +873,8 @@ void World::set_block(int wx, int wy, int wz, uint8_t type, uint8_t rotation) {
             Chunk* c = get_chunk(cx + dx, cz + dz);
             if (c) {
                 c->dirty_subchunks_mask.fetch_or(sub_mask);
+                c->water_only_rebuild.store(false, std::memory_order_relaxed);
+                c->urgent_upload.store(true, std::memory_order_relaxed);
                 c->is_dirty = true;
             }
         }
@@ -894,11 +896,11 @@ HammerArea get_hammer_area(int tier, Vector3 hit, int bx, int bz) {
         // 1x1
         area.min_dx = 0; area.max_dx = 0;
         area.min_dz = 0; area.max_dz = 0;
-        area.max_h = 1;
+        area.max_h = 2;
     } else if (tier == TIER_IRON || tier == TIER_SILVER || tier == TIER_GOLD) {
         // 2x2 orientado según cuadrante del cursor
-        int off_x = (hit.x >= (float)bx + 0.5f) ? 0 : -1;
-        int off_z = (hit.z >= (float)bz + 0.5f) ? 0 : -1;
+        int off_x = (hit.x >= (float)bx) ? 0 : -1;
+        int off_z = (hit.z >= (float)bz) ? 0 : -1;
         area.min_dx = off_x; area.max_dx = off_x + 1;
         area.min_dz = off_z; area.max_dz = off_z + 1;
         area.max_h = 2;
@@ -906,7 +908,7 @@ HammerArea get_hammer_area(int tier, Vector3 hit, int bx, int bz) {
         // 3x3 para diamante
         area.min_dx = -1; area.max_dx = 1;
         area.min_dz = -1; area.max_dz = 1;
-        area.max_h = 2;
+        area.max_h = 3;
     }
     return area;
 }
@@ -929,7 +931,8 @@ float World::get_hammer_mining_hardness(int wx, int wy, int wz, const HammerArea
                 uint8_t b = get_block(bx, by, bz);
                 if (b != AIR && b != WATER && BLOCKS.count(b)) {
                     const auto& bt = BLOCKS.at(b);
-                    if (bt.require_tier != 255 && bt.require_tier <= tool_tier) {
+                    if ((bt.shape == SHAPE_TERRAIN || bt.shape == SHAPE_PLANT) &&
+                        bt.require_tier != 255 && bt.require_tier <= tool_tier) {
                         extra_hardness += bt.hardness * 0.75f;
                     }
                 }
@@ -940,28 +943,49 @@ float World::get_hammer_mining_hardness(int wx, int wy, int wz, const HammerArea
 }
 
 int World::flatten_terrain(int wx, int wy, int wz, const HammerArea& area, int tool_tier, ItemDropManager* item_drops) {
-    // Aplana el terreno tomando wy como piso plano de referencia.
-    // 1. Desbasta y recolecta las elevaciones por encima de wy hasta area.max_h.
-    // 2. Nivela la base en wy a una superficie 100% plana con su bloque natural SOLO si ya es sólida.
+    // Aplana el terreno tomando Y = wy + 0.50f como plano horizontal exacto de referencia.
+    // 1. Rebaja y recolecta elevaciones de terreno/vegetación por encima de wy (sin destruir muebles).
+    // 2. Nivela el piso en wy a densidad +1.0f (y rellena hundimientos poco profundos de 1 bloque sobre terreno sólido).
     int broken_count = 0;
-    
+
+    uint8_t anchor_b = get_block(wx, wy, wz);
+    uint8_t fill_mat = Config::GRASS;
+    if (anchor_b != AIR && anchor_b != WATER && BLOCKS.count(anchor_b) && BLOCKS.at(anchor_b).shape == SHAPE_TERRAIN) {
+        fill_mat = anchor_b;
+    } else {
+        // Buscar material de terreno vecino al nivel wy
+        for (int dx = area.min_dx; dx <= area.max_dx; ++dx) {
+            for (int dz = area.min_dz; dz <= area.max_dz; ++dz) {
+                uint8_t nb = get_block(wx + dx, wy, wz + dz);
+                if (nb != AIR && nb != WATER && BLOCKS.count(nb) && BLOCKS.at(nb).shape == SHAPE_TERRAIN) {
+                    fill_mat = nb;
+                    break;
+                }
+            }
+        }
+    }
+
     for (int dx = area.min_dx; dx <= area.max_dx; dx++) {
         for (int dz = area.min_dz; dz <= area.max_dz; dz++) {
             int bx = wx + dx;
             int bz = wz + dz;
+            bool cleared_above = false;
 
-            // 1. Limpiar elevaciones superiores
+            // 1. Limpiar elevaciones superiores (terreno o vegetación)
             for (int dy = area.max_h; dy >= 1; dy--) {
                 int by = wy + dy;
                 if (by < 0 || by >= GRID_Y) continue;
-                
+
                 uint8_t b = get_block(bx, by, bz);
                 if (b != AIR && b != WATER && BLOCKS.count(b)) {
                     const auto& bt = BLOCKS.at(b);
+                    if (bt.shape != SHAPE_TERRAIN && bt.shape != SHAPE_PLANT) {
+                        continue; // Proteger construcciones del jugador (vallas, camas, cofres, puertas)
+                    }
                     if (bt.require_tier != 255 && bt.require_tier > tool_tier) {
                         continue;
                     }
-                    
+
                     if (item_drops && bt.drop_id != 255) {
                         Vector3 drop_pos = { (float)bx + 0.5f, (float)by + 0.5f, (float)bz + 0.5f };
                         Vector3 drop_vel = {
@@ -972,19 +996,45 @@ int World::flatten_terrain(int wx, int wy, int wz, const HammerArea& area, int t
                         item_drops->spawn(drop_pos, bt.drop_id, bt.drop_is_item, 1, drop_vel, 0.1f);
                     }
                     set_block(bx, by, bz, AIR);
+                    cleared_above = true;
                     broken_count++;
-                } else {
-                    // Asegurar que cualquier residuo de rampa en alturas superiores quede en aire puro (-1.0)
+                } else if (get_density(bx, by, bz) > -0.99f) {
                     set_block(bx, by, bz, AIR);
+                    cleared_above = true;
                 }
             }
-            
-            // 2. Nivelar la base en wy SOLO si ya es sólida (sin inventar material de la nada)
-            int by = wy;
-            if (by >= 0 && by < GRID_Y) {
-                uint8_t b = get_block(bx, by, bz);
-                if (b != AIR && b != WATER) {
-                    set_block(bx, by, bz, b);
+
+            // 2. Nivelar exactamente la capa base en wy (plano Y = wy + 0.50f)
+            if (wy >= 1 && wy < GRID_Y - 1) {
+                uint8_t b = get_block(bx, wy, bz);
+                float cur_d = get_density(bx, wy, bz);
+                if (b != AIR && b != WATER && BLOCKS.count(b)) {
+                    const auto& bt = BLOCKS.at(b);
+                    if (bt.shape == SHAPE_TERRAIN && (cur_d < 0.99f || cleared_above)) {
+                        set_block(bx, wy, bz, b);
+                        if (cur_d < 0.99f) broken_count++;
+                    } else if (bt.shape == SHAPE_PLANT) {
+                        if (wy > 1) {
+                            uint8_t below = get_block(bx, wy - 1, bz);
+                            if (below != AIR && BLOCKS.count(below) && BLOCKS.at(below).shape == SHAPE_TERRAIN &&
+                                get_density(bx, wy - 1, bz) >= ISO_SURFACE) {
+                                if (item_drops && bt.drop_id != 255) {
+                                    item_drops->spawn({ (float)bx, (float)wy + 0.2f, (float)bz }, bt.drop_id, bt.drop_is_item, 1,
+                                                      { Config::rand_float(-0.6f, 0.6f), 2.0f, Config::rand_float(-0.6f, 0.6f) }, 0.08f);
+                                }
+                                set_block(bx, wy, bz, fill_mat);
+                                broken_count++;
+                            }
+                        }
+                    }
+                } else if (b == AIR && wy > 1) {
+                    // Rellenar hundimiento de 1 bloque solo si hay terreno sólido debajo (sin crear puentes en el aire)
+                    uint8_t below = get_block(bx, wy - 1, bz);
+                    if (below != AIR && BLOCKS.count(below) && BLOCKS.at(below).shape == SHAPE_TERRAIN &&
+                        get_density(bx, wy - 1, bz) >= ISO_SURFACE) {
+                        set_block(bx, wy, bz, fill_mat);
+                        broken_count++;
+                    }
                 }
             }
         }
@@ -1048,6 +1098,8 @@ bool World::set_density(int wx, int wy, int wz, float density, uint8_t new_solid
             Chunk* c = get_chunk(cx + dx, cz + dz);
             if (c) {
                 c->dirty_subchunks_mask.fetch_or(sub_mask);
+                c->water_only_rebuild.store(false, std::memory_order_relaxed);
+                c->urgent_upload.store(true, std::memory_order_relaxed);
                 c->is_dirty = true;
             }
         }

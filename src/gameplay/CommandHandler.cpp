@@ -1,12 +1,13 @@
 #include "gameplay/CommandHandler.hpp"
 #include "gameplay/MobSystem.hpp"
+#include "rendering/CozyParticles.hpp"
 #include "data/MobRegistry.hpp"
 #include "ui/MenuOptions.hpp"
 #include <cstdio>
 #include <sstream>
 
 namespace CommandHandler {
-    void process(Chat& chat, float& day_time, Camera3D& camera, bool& spectator_mode, float& player_vel_y, UI& ui, bool& show_chunks, MobSystem* mobs) {
+    void process(Chat& chat, float& day_time, Camera3D& camera, bool& spectator_mode, float& player_vel_y, UI& ui, bool& show_chunks, MobSystem* mobs, CozySystem* cozy) {
         std::string cmd = chat.get_pending_command();
         if (cmd.empty()) return;
 
@@ -94,6 +95,38 @@ namespace CommandHandler {
                 chat.add_message("Uso: /rd <" + std::to_string(Config::MIN_RENDER_DISTANCE) + "-" + std::to_string(Config::MAX_RENDER_DISTANCE) + ">");
             }
         }
+        else if (cmd.find("/sim ") == 0 || cmd.find("/simdistance ") == 0) {
+            int sd = Config::SIMULATION_DISTANCE;
+            int parsed = (cmd.find("/sim ") == 0)
+                ? sscanf(cmd.c_str(), "/sim %d", &sd)
+                : sscanf(cmd.c_str(), "/simdistance %d", &sd);
+            if (parsed == 1) {
+                Config::set_simulation_distance(sd);
+                MenuOptions::save_settings();
+                chat.add_message("Distancia de simulacion: " + std::to_string(Config::SIMULATION_DISTANCE) +
+                                 " chunks (efectiva: " + std::to_string(Config::get_simulation_distance()) + ")");
+            } else {
+                chat.add_message("Uso: /sim <" + std::to_string(Config::MIN_SIMULATION_DISTANCE) + "-" + std::to_string(Config::MAX_SIMULATION_DISTANCE) + ">");
+            }
+        }
+        else if (cmd.find("/music ") == 0 || cmd == "/music") {
+            std::string arg = (cmd.size() > 7) ? cmd.substr(7) : "";
+            if (arg == "skip" || arg == "next") {
+                if (AudioManager::get().skip_music_track()) {
+                    chat.add_message("Cambiando a la siguiente pista ambiental...");
+                } else {
+                    chat.add_message("No hay pistas cargadas en assets/audio/music/.");
+                }
+            } else if (arg == "rescan") {
+                AudioManager::get().rescan_music_tracks();
+                chat.add_message("Pistas detectadas en assets/audio/music/: " + std::to_string(AudioManager::get().get_music_track_count()));
+            } else {
+                std::string cur = AudioManager::get().get_current_track_name();
+                chat.add_message(cur.empty()
+                    ? ("Pistas en assets/audio/music/: " + std::to_string(AudioManager::get().get_music_track_count()) + " (uso: /music <skip|rescan>)")
+                    : ("Reproduciendo: " + cur));
+            }
+        }
         else if (cmd.find("/summon ") == 0) {
             std::string arg = cmd.substr(8);
             if (!mobs) {
@@ -141,8 +174,27 @@ namespace CommandHandler {
                 chat.add_message("Mobs eliminados: " + std::to_string(removed));
             }
         }
+        else if (cmd.find("/weather ") == 0 || cmd == "/weather") {
+            if (!cozy) {
+                chat.add_message("Sistema de clima no disponible.");
+            } else {
+                std::string arg = (cmd.size() > 9) ? cmd.substr(9) : "";
+                if (arg == "rain") {
+                    cozy->set_raining(true);
+                    chat.add_message("Clima cambiado a lluvia.");
+                } else if (arg == "clear") {
+                    cozy->set_raining(false);
+                    chat.add_message("Clima cambiado a despejado.");
+                } else if (arg == "toggle" || arg.empty()) {
+                    cozy->toggle_weather();
+                    chat.add_message(cozy->get_is_raining() ? "Clima cambiado a lluvia." : "Clima cambiado a despejado.");
+                } else {
+                    chat.add_message("Uso: /weather <clear|rain|toggle>");
+                }
+            }
+        }
         else if (cmd == "/help") {
-            chat.add_message("Comandos: /time set <day|night>, /tp <x> <y> <z>, /give <id>, /give item <id> [cant], /give tool <tipo> <tier>, /summon <mob> [tam], /reloadmobs, /killmobs, /spectator, /chunks, /rd <2-24>");
+            chat.add_message("Comandos: /time set <day|night>, /weather <clear|rain|toggle>, /tp <x> <y> <z>, /give <id>, /give item <id> [cant], /give tool <tipo> <tier>, /summon <mob> [tam], /reloadmobs, /killmobs, /spectator, /chunks, /rd <2-24>");
         }
         else {
             chat.add_message("Comando desconocido: " + cmd);

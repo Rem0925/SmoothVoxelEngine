@@ -42,20 +42,19 @@
     { "type": "block", "block": "torch", "min": 1, "max": 1, "chance": 0.22 }
   ],
   "model": {
-    "texture": "",
+    "texture": "assets/minecraft/textures/entity/zombie.png",
     "scale_by_half_width": false,
     "squash_stretch": false,
     "palette": {
-      "skin": [86, 134, 76, 255],
-      "skin_dark": [54, 88, 48, 255],
-      "moss": [68, 122, 46, 255],
-      "eye_glow": [196, 238, 98, 255],
-      "rag": [52, 112, 114, 255],
-      "shawl": [68, 76, 86, 255],
-      "pants": [44, 52, 92, 255],
-      "boot": [36, 34, 38, 255],
-      "flame_orange": [255, 115, 20, 255],
-      "flame_yellow": [255, 205, 45, 255]
+      "skin": [255, 255, 255, 255],
+      "skin_dark": [224, 240, 224, 255],
+      "moss": [235, 255, 236, 255],
+      "hair": [46, 56, 54, 255],
+      "eye_glow": [236, 255, 138, 255],
+      "rag": [255, 255, 255, 255],
+      "shawl": [224, 206, 188, 255],
+      "pants": [255, 255, 255, 255],
+      "boot": [158, 106, 58, 255]
     },
     "groups": [
       {
@@ -65,9 +64,9 @@
         "phase_sign": 1.0,
         "amp": 32.0,
         "parts": [
-          { "type": "taper", "base": [0.0, 0.0, 0.0], "top": [0.0, -0.40, 0.0], "r_bot": [0.115, 0.115], "r_top": [0.095, 0.095], "segs": 6, "color": "pants" },
-          { "type": "taper", "base": [0.0, -0.40, 0.0], "top": [0.0, -0.74, 0.0], "r_bot": [0.092, 0.092], "r_top": [0.078, 0.085], "segs": 6, "color": "skin_dark" },
-          { "type": "ellipsoid", "center": [0.0, -0.77, 0.03], "radii": [0.09, 0.06, 0.13], "rings": 3, "segs": 6, "color": "boot" }
+          { "type": "taper", "base": [0.0, 0.0, 0.0], "top": [0.0, -0.40, 0.0], "r_bot": [0.115, 0.115], "r_top": [0.095, 0.095], "segs": 6, "color": "pants", "uv": [0.008, 0.508, 0.492, 0.992] },
+          { "type": "taper", "base": [0.0, -0.40, 0.0], "top": [0.0, -0.74, 0.0], "r_bot": [0.092, 0.092], "r_top": [0.078, 0.085], "segs": 6, "color": "skin_dark", "uv": [0.008, 0.008, 0.492, 0.492] },
+          { "type": "ellipsoid", "center": [0.0, -0.77, 0.03], "radii": [0.09, 0.06, 0.13], "rings": 3, "segs": 6, "color": "boot", "uv": [0.508, 0.508, 0.992, 0.992] }
         ]
       },
       {
@@ -77,24 +76,24 @@
         "phase_sign": -1.0,
         "amp": 32.0,
         "parts": [
-          { "type": "taper", "base": [0.0, 0.0, 0.0], "top": [0.0, -0.40, 0.0], "r_bot": [0.115, 0.115], "r_top": [0.095, 0.095], "segs": 6, "color": "pants" },
-          { "type": "taper", "base": [0.0, -0.40, 0.0], "top": [0.0, -0.74, 0.0], "r_bot": [0.092, 0.092], "r_top": [0.078, 0.085], "segs": 6, "color": "skin_dark" },
-          { "type": "ellipsoid", "center": [0.0, -0.77, 0.03], "radii": [0.09, 0.06, 0.13], "rings": 3, "segs": 6, "color": "boot" }
+          { "type": "taper", "base": [0.0, 0.0, 0.0], "top": [0.0, -0.40, 0.0], "r_bot": [0.115, 0.115], "r_top": [0.095, 0.095], "segs": 6, "color": "pants", "uv": [0.008, 0.508, 0.492, 0.992] },
+          { "type": "taper", "base": [0.0, -0.40, 0.0], "top": [0.0, -0.74, 0.0], "r_bot": [0.092, 0.092], "r_top": [0.078, 0.085], "segs": 6, "color": "skin_dark", "uv": [0.008, 0.008, 0.492, 0.492] },
+          { "type": "ellipsoid", "center": [0.0, -0.77, 0.03], "radii": [0.09, 0.06, 0.13], "rings": 3, "segs": 6, "color": "boot", "uv": [0.508, 0.508, 0.992, 0.992] }
         ]
       },
       {
         "name": "torso_and_head",
         "anim": "none",
         "parts": [
-          { "type": "taper", "base": [0.0, 0.76, -0.02], "top": [0.0, 1.42, 0.06], "r_bot": [0.19, 0.12], "r_top": [0.25, 0.14], "segs": 8, "color": "rag" },
-          { "type": "ellipsoid", "center": [0.0, 1.38, 0.05], "radii": [0.27, 0.11, 0.17], "rings": 3, "segs": 8, "color": "shawl" },
-          { "type": "ellipsoid", "center": [-0.17, 1.44, 0.02], "radii": [0.11, 0.08, 0.10], "rings": 3, "segs": 6, "color": "moss" },
-          { "type": "cone", "base": [-0.19, 1.49, 0.02], "tip": [-0.26, 1.62, -0.02], "radius": 0.045, "segs": 5, "color": "moss" },
-          { "type": "taper", "base": [0.0, 1.38, 0.06], "top": [0.0, 1.56, 0.11], "r_bot": [0.115, 0.105], "r_top": [0.10, 0.095], "segs": 6, "color": "skin_dark" },
-          { "type": "ellipsoid", "center": [0.0, 1.70, 0.12], "radii": [0.21, 0.23, 0.23], "rings": 4, "segs": 8, "color": "skin" },
-          { "type": "ellipsoid", "center": [0.0, 1.78, 0.28], "radii": [0.17, 0.04, 0.06], "rings": 2, "segs": 6, "color": "skin_dark" },
-          { "type": "ellipsoid", "center": [-0.09, 1.71, 0.32], "radii": [0.042, 0.030, 0.028], "rings": 2, "segs": 6, "color": "eye_glow", "emissive": true },
-          { "type": "ellipsoid", "center": [0.09, 1.71, 0.32], "radii": [0.042, 0.030, 0.028], "rings": 2, "segs": 6, "color": "eye_glow", "emissive": true }
+          { "type": "taper", "base": [0.0, 0.76, -0.02], "top": [0.0, 1.42, 0.06], "r_bot": [0.19, 0.12], "r_top": [0.25, 0.14], "segs": 8, "color": "rag", "uv": [0.508, 0.008, 0.992, 0.492] },
+          { "type": "ellipsoid", "center": [0.0, 1.38, 0.05], "radii": [0.27, 0.11, 0.17], "rings": 3, "segs": 8, "color": "shawl", "uv": [0.508, 0.008, 0.992, 0.492] },
+          { "type": "ellipsoid", "center": [-0.17, 1.44, 0.02], "radii": [0.11, 0.08, 0.10], "rings": 3, "segs": 6, "color": "moss", "uv": [0.008, 0.008, 0.492, 0.492] },
+          { "type": "cone", "base": [-0.19, 1.49, 0.02], "tip": [-0.26, 1.62, -0.02], "radius": 0.045, "segs": 5, "color": "moss", "uv": [0.008, 0.008, 0.492, 0.492] },
+          { "type": "taper", "base": [0.0, 1.38, 0.06], "top": [0.0, 1.56, 0.11], "r_bot": [0.115, 0.105], "r_top": [0.10, 0.095], "segs": 6, "color": "skin_dark", "uv": [0.008, 0.008, 0.492, 0.492] },
+          { "type": "ellipsoid", "center": [0.0, 1.70, 0.12], "radii": [0.21, 0.23, 0.23], "rings": 4, "segs": 8, "color": "skin", "uv": [0.008, 0.008, 0.492, 0.492] },
+          { "type": "ellipsoid", "center": [0.0, 1.78, 0.28], "radii": [0.17, 0.04, 0.06], "rings": 2, "segs": 6, "color": "hair", "uv": [0.508, 0.508, 0.992, 0.992] },
+          { "type": "ellipsoid", "center": [-0.09, 1.71, 0.32], "radii": [0.042, 0.030, 0.028], "rings": 2, "segs": 6, "color": "eye_glow", "emissive": true, "uv": [0.508, 0.508, 0.992, 0.992] },
+          { "type": "ellipsoid", "center": [0.09, 1.71, 0.32], "radii": [0.042, 0.030, 0.028], "rings": 2, "segs": 6, "color": "eye_glow", "emissive": true, "uv": [0.508, 0.508, 0.992, 0.992] }
         ]
       },
       {
@@ -106,9 +105,9 @@
         "phase_sign": 1.0,
         "amp": 6.0,
         "parts": [
-          { "type": "taper", "base": [0.0, 0.0, 0.0], "top": [0.0, -0.34, 0.0], "r_bot": [0.095, 0.095], "r_top": [0.078, 0.078], "segs": 6, "color": "rag" },
-          { "type": "taper", "base": [0.0, -0.34, 0.0], "top": [0.0, -0.64, 0.03], "r_bot": [0.075, 0.075], "r_top": [0.058, 0.068], "segs": 6, "color": "skin" },
-          { "type": "cone", "base": [0.0, -0.63, 0.03], "tip": [0.0, -0.74, 0.07], "radius": 0.05, "segs": 5, "color": "skin_dark" }
+          { "type": "taper", "base": [0.0, 0.0, 0.0], "top": [0.0, -0.34, 0.0], "r_bot": [0.095, 0.095], "r_top": [0.078, 0.078], "segs": 6, "color": "rag", "uv": [0.508, 0.008, 0.992, 0.492] },
+          { "type": "taper", "base": [0.0, -0.34, 0.0], "top": [0.0, -0.64, 0.03], "r_bot": [0.075, 0.075], "r_top": [0.058, 0.068], "segs": 6, "color": "skin", "uv": [0.008, 0.008, 0.492, 0.492] },
+          { "type": "cone", "base": [0.0, -0.63, 0.03], "tip": [0.0, -0.74, 0.07], "radius": 0.05, "segs": 5, "color": "skin_dark", "uv": [0.008, 0.008, 0.492, 0.492] }
         ]
       },
       {
@@ -120,17 +119,9 @@
         "phase_sign": -1.0,
         "amp": 6.0,
         "parts": [
-          { "type": "taper", "base": [0.0, 0.0, 0.0], "top": [0.0, -0.34, 0.0], "r_bot": [0.095, 0.095], "r_top": [0.078, 0.078], "segs": 6, "color": "rag" },
-          { "type": "taper", "base": [0.0, -0.34, 0.0], "top": [0.0, -0.64, 0.03], "r_bot": [0.075, 0.075], "r_top": [0.058, 0.068], "segs": 6, "color": "skin" },
-          { "type": "cone", "base": [0.0, -0.63, 0.03], "tip": [0.0, -0.74, 0.07], "radius": 0.05, "segs": 5, "color": "skin_dark" }
-        ]
-      },
-      {
-        "name": "burn_flames",
-        "anim": "burn_only",
-        "parts": [
-          { "type": "cone", "base": [-0.14, 0.90, 0.14], "tip": [-0.18, 1.50, 0.16], "radius": 0.11, "segs": 5, "color": "flame_orange", "emissive": true, "no_hurt_tint": true, "tip_flicker_y": 0.07 },
-          { "type": "cone", "base": [0.15, 0.96, -0.10], "tip": [0.17, 1.58, -0.12], "radius": 0.10, "segs": 5, "color": "flame_yellow", "emissive": true, "no_hurt_tint": true, "tip_flicker_y": -0.07 }
+          { "type": "taper", "base": [0.0, 0.0, 0.0], "top": [0.0, -0.34, 0.0], "r_bot": [0.095, 0.095], "r_top": [0.078, 0.078], "segs": 6, "color": "rag", "uv": [0.508, 0.008, 0.992, 0.492] },
+          { "type": "taper", "base": [0.0, -0.34, 0.0], "top": [0.0, -0.64, 0.03], "r_bot": [0.075, 0.075], "r_top": [0.058, 0.068], "segs": 6, "color": "skin", "uv": [0.008, 0.008, 0.492, 0.492] },
+          { "type": "cone", "base": [0.0, -0.63, 0.03], "tip": [0.0, -0.74, 0.07], "radius": 0.05, "segs": 5, "color": "skin_dark", "uv": [0.008, 0.008, 0.492, 0.492] }
         ]
       }
     ]

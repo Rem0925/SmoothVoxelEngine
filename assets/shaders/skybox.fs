@@ -5,6 +5,7 @@ out vec4 finalColor;
 uniform vec3 sunDir;
 uniform vec3 cameraPos;
 uniform sampler2D texture0;
+uniform float rainFactor;
 
 void main() {
     vec4 texColor = texture(texture0, fragTexCoord);
@@ -13,10 +14,13 @@ void main() {
     
     float sunHeight = sun.y;
     
-    // 1. Oscurecimiento del cielo original (Día a Noche)
+    // 1. Oscurecimiento del cielo original (Día a Noche) y atmosfera nublada en lluvia
     float dayFactor = clamp(sunHeight * 2.0 + 0.2, 0.0, 1.0);
     vec3 nightSky = vec3(0.01, 0.02, 0.05);
     vec3 baseSky = mix(nightSky, texColor.rgb, dayFactor);
+    float rf = clamp(rainFactor, 0.0, 1.0);
+    vec3 rainSky = mix(vec3(0.02, 0.03, 0.05), vec3(0.32, 0.38, 0.46), dayFactor);
+    baseSky = mix(baseSky, rainSky, rf * 0.88);
     
     // 2. Resplandor del atardecer (Dura menos y solo en el horizonte)
     // Cuando sunHeight está entre -0.1 y 0.2, sunsetFactor es > 0.
@@ -27,7 +31,7 @@ void main() {
     float sunDot = dot(viewDir, sun);
     float sunsetDirectional = smoothstep(0.5, 1.0, sunDot) * sunsetFactor;
     
-    vec3 sunsetColor = vec3(1.0, 0.4, 0.1) * sunsetDirectional;
+    vec3 sunsetColor = vec3(1.0, 0.4, 0.1) * sunsetDirectional * (1.0 - rf * 0.90);
     
     finalColor = vec4(baseSky + sunsetColor, 1.0);
 }

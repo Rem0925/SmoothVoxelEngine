@@ -16,10 +16,12 @@ struct PlayerPhysicsState {
     bool head_in_water = false;
     bool in_lava = false;
     bool head_in_lava = false;
+    bool is_crouching = false;
 };
 
 // pre_move_pos = position before WASD (for collision fallback)
 // post_move_pos = position after WASD, before physics (for target compensation)
 void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& state,
                          Vector3 pre_move_pos, Vector3 post_move_pos,
-                         float dt, bool jump_pressed, bool jump_held);
+                         float dt, bool jump_pressed, bool jump_held,
+                         bool crouch_held = false);

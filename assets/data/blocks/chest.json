@@ -14,76 +14,39 @@
     "id": 28,
     "is_item": false
   },
-  "icon": "block/oak_planks",
+  "icon": "block/chest_icon",
   "textures": {
-    "default": "block/oak_planks",
-    "latch": "block/iron_block"
+    "default": "block/chest_side",
+    "top": "block/chest_top",
+    "bottom": "block/chest_top",
+    "front": "block/chest_front",
+    "latch": "block/chest_latch"
   },
   "elements": [
     {
       "name": "body",
-      "from": [
-        1.0,
-        0.0,
-        1.0
-      ],
-      "to": [
-        15.0,
-        14.0,
-        15.0
-      ],
+      "from": [1.0, 0.0, 1.0],
+      "to": [15.0, 14.0, 15.0],
       "faces": {
-        "down": {
-          "texture": "#default"
-        },
-        "up": {
-          "texture": "#default"
-        },
-        "north": {
-          "texture": "#default"
-        },
-        "south": {
-          "texture": "#default"
-        },
-        "west": {
-          "texture": "#default"
-        },
-        "east": {
-          "texture": "#default"
-        }
+        "down": { "texture": "#bottom" },
+        "up": { "texture": "#top" },
+        "north": { "texture": "#default" },
+        "south": { "texture": "#front" },
+        "west": { "texture": "#default" },
+        "east": { "texture": "#default" }
       }
     },
     {
       "name": "latch",
-      "from": [
-        7.0,
-        7.0,
-        15.0
-      ],
-      "to": [
-        9.0,
-        10.0,
-        16.0
-      ],
+      "from": [7.0, 7.0, 15.0],
+      "to": [9.0, 10.5, 16.0],
       "faces": {
-        "down": {
-          "texture": "#latch"
-        },
-        "up": {
-          "texture": "#latch"
-        },
-        "north": {
-          "texture": "#latch"
-        },
-        "south": {
-          "texture": "#latch"
-        },
-        "west": {
-          "texture": "#latch"
-        },
-        "east": {
-          "texture": "#latch"
-        }
+        "down": { "texture": "#latch" },
+        "up": { "texture": "#latch" },
+        "north": { "texture": "#latch" },
+        "south": { "texture": "#latch" },
+        "west": { "texture": "#latch" },
+        "east": { "texture": "#latch" }
       }
     }
   ]

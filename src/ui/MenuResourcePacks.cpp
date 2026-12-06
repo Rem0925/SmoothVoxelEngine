@@ -1,12 +1,15 @@
 #include "ui/MenuResourcePacks.hpp"
 #include "ui/MenuManager.hpp"
 #include "ui/MenuTheme.hpp"
+#include "ui/KenneyUI.hpp"
+#include "core/AudioManager.hpp"
 #include <raylib.h>
 #include <filesystem>
 #include <string>
 #include <vector>
 #include <fstream>
 #include <iostream>
+#include <algorithm>
 #include "core/json.hpp"
 
 namespace fs = std::filesystem;
@@ -91,22 +94,24 @@ void save_selected() {
     fs::remove(SELECTED_FILE);
 }
 
-bool draw_button_at(const char* text, int x, int y, int w, int h, bool active = false) {
+bool draw_button_at(const char* text, int x, int y, int w, int h, bool active = false, int font_size = 16) {
     Vector2 mouse = GetMousePosition();
-    bool hovered = CheckCollisionPointRec(mouse, { (float)x, (float)y, (float)w, (float)h });
+    Rectangle rect = { (float)x, (float)y, (float)w, (float)h };
+    bool hovered = CheckCollisionPointRec(mouse, rect);
 
-    Color bg = active ? MenuTheme::col_btn_active : (hovered ? MenuTheme::col_btn_hover : MenuTheme::col_btn);
-    Color border = active ? MenuTheme::col_btn_active_line : MenuTheme::col_btn_line;
+    KenneyUI::draw_button(rect, hovered, active, false);
 
-    DrawRectangleRounded({ (float)x, (float)y, (float)w, (float)h }, 0.3f, 6, bg);
-    DrawRectangleRoundedLines({ (float)x, (float)y, (float)w, (float)h }, 0.3f, 6, border);
-
-    int tw = MeasureText(text, 16);
+    int tw = MeasureText(text, font_size);
     int tx = x + (w - tw) / 2;
-    int ty = y + (h - 16) / 2;
-    DrawText(text, tx, ty, 16, WHITE);
+    int ty = y + (h - font_size) / 2 - 1;
+    DrawText(text, tx + 1, ty + 2, font_size, Fade(BLACK, 0.72f));
+    DrawText(text, tx, ty, font_size, WHITE);
 
-    return hovered && IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
+    if (hovered && IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
+        AudioManager::get().play(SoundType::UI_CLICK, 0.45f, 0.05f);
+        return true;
+    }
+    return false;
 }
 
 } // namespace
@@ -167,8 +172,8 @@ void MenuResourcePacks::draw(MenuManager& manager) {
 
     MenuTheme::draw_overlay(sw, sh);
 
-    int panel_w = 500;
-    int panel_h = 420;
+    int panel_w = 520;
+    int panel_h = 430;
     int px = (sw - panel_w) / 2;
     int py = (sh - panel_h) / 2;
 
@@ -176,59 +181,79 @@ void MenuResourcePacks::draw(MenuManager& manager) {
 
     const char* title = "Paquetes de Recursos";
     int title_w = MeasureText(title, 26);
+    DrawText(title, px + (panel_w - title_w) / 2 + 1, py + 20, 26, Fade(BLACK, 0.65f));
     DrawText(title, px + (panel_w - title_w) / 2, py + 18, 26, MenuTheme::col_title);
 
     if (packs.empty()) {
+        int box_x = px + 28;
+        int box_y = py + 76;
+        int box_w = panel_w - 56;
+        int box_h = panel_h - 148;
+        KenneyUI::draw_panel_light({ (float)box_x, (float)box_y, (float)box_w, (float)box_h }, false, Color{ 168, 182, 202, 240 });
+
         const char* empty_msg = "No se encontraron paquetes en 'resourcepacks/'";
         int msg_w = MeasureText(empty_msg, 16);
-        DrawText(empty_msg, px + (panel_w - msg_w) / 2, py + 80, 16, MenuTheme::col_desc);
+        DrawText(empty_msg, px + (panel_w - msg_w) / 2, py + 145, 16, WHITE);
 
-        const char* hint = "Coloca una carpeta de paquete en la carpeta resourcepacks/";
-        int hint_w = MeasureText(hint, 14);
-        DrawText(hint, px + (panel_w - hint_w) / 2, py + 110, 14, Fade(MenuTheme::col_desc, 0.6f));
+        const char* hint = "Coloca una carpeta con pack.mcmeta dentro de resourcepacks/";
+        int hint_w = MeasureText(hint, 13);
+        DrawText(hint, px + (panel_w - hint_w) / 2, py + 178, 13, MenuTheme::col_desc);
     } else {
-        int list_x = px + 12;
-        int list_y = py + 58;
-        int list_w = panel_w - 24;
-        int list_h = panel_h - 115;
-        int item_h = 72;
+        int list_x = px + 18;
+        int list_y = py + 60;
+        int list_w = panel_w - 36;
+        int list_h = panel_h - 122;
+        int item_h = 74;
         int icon_size = 48;
-        int icon_pad = 10;
+        int icon_pad = 12;
 
         BeginScissorMode(list_x, list_y, list_w, list_h);
         for (int i = 0; i < (int)packs.size(); ++i) {
-            int iy = list_y + i * (item_h + 6) - scroll_offset;
+            int iy = list_y + i * (item_h + 8) - scroll_offset;
             if (iy + item_h < list_y || iy > list_y + list_h) continue;
 
             auto& p = packs[i];
             Vector2 mouse = GetMousePosition();
             bool hovered = CheckCollisionPointRec(mouse, { (float)list_x, (float)iy, (float)list_w, (float)item_h });
-            Color bg = hovered ? MenuTheme::col_pack_hover : MenuTheme::col_pack_bg;
-            DrawRectangleRounded({ (float)list_x, (float)iy, (float)list_w, (float)item_h }, 0.15f, 4, bg);
-            DrawRectangleRoundedLines({ (float)list_x, (float)iy, (float)list_w, (float)item_h }, 0.15f, 4,
-                p.selected ? MenuTheme::col_btn_active_line : Color{ 60, 70, 85, 255 });
+            Color card_tint = p.selected
+                ? Color{ 195, 232, 200, 250 }
+                : (hovered ? Color{ 198, 214, 236, 250 } : Color{ 160, 174, 194, 244 });
+            KenneyUI::draw_panel_light({ (float)list_x, (float)iy, (float)list_w, (float)item_h }, false, card_tint);
 
             int ix = list_x + icon_pad;
             int iy_icon = iy + (item_h - icon_size) / 2;
+            KenneyUI::draw_slot({ (float)(ix - 3), (float)(iy_icon - 3), (float)(icon_size + 6), (float)(icon_size + 6) }, hovered, p.selected, false, false);
             if (p.icon.id != 0) {
                 DrawTexturePro(p.icon,
                     { 0, 0, (float)p.icon.width, (float)p.icon.height },
                     { (float)ix, (float)iy_icon, (float)icon_size, (float)icon_size },
                     { 0, 0 }, 0.0f, WHITE);
             } else {
-                DrawRectangle(ix, iy_icon, icon_size, icon_size, Color{ 50, 55, 65, 255 });
                 DrawText("?", ix + icon_size / 2 - 5, iy_icon + icon_size / 2 - 9, 18, MenuTheme::col_desc);
             }
 
-            int text_x = ix + icon_size + 12;
-            DrawText(p.display_name.c_str(), text_x, iy + 12, 16, WHITE);
+            int btn_w = 92;
+            int btn_h = 34;
+            int btn_x_pack = list_x + list_w - btn_w - 12;
+            int text_x = ix + icon_size + 14;
+            int max_text_w = btn_x_pack - text_x - 10;
+
+            DrawText(p.display_name.c_str(), text_x + 1, iy + 14, 17, Fade(BLACK, 0.65f));
+            DrawText(p.display_name.c_str(), text_x, iy + 13, 17, WHITE);
 
             if (!p.description.empty()) {
-                DrawText(p.description.c_str(), text_x, iy + 34, 12, MenuTheme::col_desc);
+                std::string desc_fit = p.description;
+                while (desc_fit.size() > 3 && MeasureText(desc_fit.c_str(), 12) > max_text_w) {
+                    desc_fit.pop_back();
+                }
+                if (desc_fit.size() < p.description.size() && desc_fit.size() > 3) {
+                    desc_fit.replace(desc_fit.size() - 3, 3, "...");
+                }
+                DrawText(desc_fit.c_str(), text_x, iy + 38, 12, Color{ 230, 238, 248, 235 });
             }
 
             const char* btn_text = p.selected ? "Activo" : "Activar";
-            bool btn_clicked = draw_button_at(btn_text, list_x + list_w - 86, iy + (item_h - 28) / 2, 74, 28, p.selected);
+            bool btn_clicked = draw_button_at(btn_text, btn_x_pack, iy + (item_h - btn_h) / 2, btn_w, btn_h, p.selected, 15);
             if (btn_clicked) {
                 if (p.selected) {
                     p.selected = false;
@@ -236,30 +261,32 @@ void MenuResourcePacks::draw(MenuManager& manager) {
                     for (auto& pack : packs) pack.selected = false;
                     p.selected = true;
                 }
+                save_selected();
             }
         }
         EndScissorMode();
 
-        if (list_h < (int)packs.size() * (item_h + 6)) {
-            int total_h = (int)packs.size() * (item_h + 6);
-            int bar_h = (int)((float)list_h / total_h * list_h);
-            int bar_y = list_y + (int)((float)scroll_offset / total_h * list_h);
-            DrawRectangle(px + panel_w - 18, list_y, 4, list_h, Fade(BLACK, 0.3f));
-            DrawRectangle(px + panel_w - 19, bar_y, 6, bar_h, Fade(WHITE, 0.4f));
+        int total_h = (int)packs.size() * (item_h + 8);
+        if (list_h < total_h) {
+            int bar_h = std::max(24, (int)((float)list_h / total_h * list_h));
+            int max_scroll = std::max(1, total_h - list_h);
+            int bar_y = list_y + (int)((float)scroll_offset / max_scroll * (list_h - bar_h));
+            DrawRectangleRounded({ (float)(px + panel_w - 14), (float)list_y, 6.0f, (float)list_h }, 0.5f, 4, Fade(BLACK, 0.28f));
+            DrawRectangleRounded({ (float)(px + panel_w - 14), (float)bar_y, 6.0f, (float)bar_h }, 0.5f, 4, Color{ 165, 190, 222, 220 });
         }
     }
 
     float wheel = GetMouseWheelMove();
-    if (wheel != 0.0f && packs.size() > 0) {
-        int total_h = (int)packs.size() * 78;
-        int list_h = panel_h - 115;
+    if (wheel != 0.0f && !packs.empty()) {
+        int total_h = (int)packs.size() * 82;
+        int list_h = panel_h - 122;
         scroll_offset -= (int)(wheel * 30);
         scroll_offset = std::clamp(scroll_offset, 0, std::max(0, total_h - list_h));
     }
 
-    int btn_x = px + (panel_w - 180) / 2;
-    int btn_y = py + panel_h - 48;
-    if (draw_button_at("Volver", btn_x, btn_y, 180, 36, false)) {
+    int btn_x = px + (panel_w - 200) / 2;
+    int btn_y = py + panel_h - 52;
+    if (draw_button_at("Volver", btn_x, btn_y, 200, 38, false, 18)) {
         save_selected();
         manager.go_back();
     }

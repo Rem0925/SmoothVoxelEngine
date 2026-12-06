@@ -1,7 +1,7 @@
 {
   "id": 10,
   "name": "Seta Marron",
-  "shape": "terrain",
+  "shape": "plant",
   "hardness": 0.0,
   "transparent": true,
   "is_waving": false,

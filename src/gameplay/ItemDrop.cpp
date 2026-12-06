@@ -1,5 +1,6 @@
 #include "gameplay/ItemDrop.hpp"
 #include "gameplay/ItemModel3D.hpp"
+#include "rendering/Viewmodel.hpp"
 #include "world/World.hpp"
 #include "core/AudioManager.hpp"
 #include <rlgl.h>
@@ -195,10 +196,13 @@ void ItemDropManager::update(float dt, World& world, Vector3 player_pos, UI& ui)
         if (dist < 0.6f && d.pickup_delay <= 0.0f) {
             if (d.is_tool) {
                 ui.add_tool(d.tool_type, d.tool_tier, d.durability);
+                ui.push_pickup_toast_tool(d.tool_type, d.tool_tier);
             } else if (d.is_item) {
                 for (int c = 0; c < d.count; ++c) ui.add_item(d.id);
+                ui.push_pickup_toast_item(d.id, d.count);
             } else {
                 for (int c = 0; c < d.count; ++c) ui.add_resource(d.id);
+                ui.push_pickup_toast_block(d.id, d.count);
             }
             AudioManager::get().play(SoundType::PICKUP_ITEM, 0.75f, 0.15f);
             drops.erase(drops.begin() + i);
@@ -311,7 +315,11 @@ void ItemDropManager::draw(Texture2D spritesheet_tiles, float light, float alpha
                 int front_tx = (bt.tex_front_x >= 0) ? bt.tex_front_x : def_tx;
                 int front_ty = (bt.tex_front_y >= 0) ? bt.tex_front_y : def_ty;
 
-                if (!bt.elements.empty()) {
+                if (bt.shape == Config::SHAPE_TORCH) {
+                    rlTranslatef(0.0f, -0.10f, 0.0f);
+                    unsigned char vc = (unsigned char)std::clamp((int)(255.0f * light), 0, 255);
+                    DrawTorchMini3D(spritesheet_tiles, bt, 0.34f, static_cast<float>(GetTime()), Color{ vc, vc, vc, 255 });
+                } else if (!bt.elements.empty()) {
                     float unit = 0.20f / 16.0f;
                     for (const auto& elem : bt.elements) {
                         float x0 = (elem.from.x - 8.0f) * unit;
@@ -447,15 +455,24 @@ void ItemDropManager::draw(Texture2D spritesheet_tiles, float light, float alpha
                 } else if (bt.shape == Config::SHAPE_TORCH) {
                     draw_tex_box(-0.03f, -0.15f, -0.03f, 0.03f, 0.15f, 0.03f, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty);
                 } else if (bt.shape == Config::SHAPE_CHEST) {
-                    float cs = 0.10f;
-                    int latch_tx = bt.tex_latch_x >= 0 ? bt.tex_latch_x : 0;
-                    int latch_ty = bt.tex_latch_y >= 0 ? bt.tex_latch_y : 8;
-                    draw_tex_box(-0.02f, -0.02f, cs, 0.02f, 0.04f, cs + 0.02f, latch_tx, latch_ty, latch_tx, latch_ty, latch_tx, latch_ty, latch_tx, latch_ty, latch_tx, latch_ty, latch_tx, latch_ty);
-                    draw_tex_box(-cs, -cs, -cs, cs, cs, cs, top_tx, top_ty, bot_tx, bot_ty, front_tx, front_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty);
+                    unsigned char vc = (unsigned char)std::clamp((int)(255.0f * light), 0, 255);
+                    DrawChestMini3D(spritesheet_tiles, bt, 0.22f, Color{ vc, vc, vc, 255 });
+                } else if (bt.shape == Config::SHAPE_DOOR) {
+                    unsigned char vc = (unsigned char)std::clamp((int)(255.0f * light), 0, 255);
+                    DrawDoorMini3D(spritesheet_tiles, bt, 0.16f, Color{ vc, vc, vc, 255 });
                 } else if (bt.shape == Config::SHAPE_STAIRS) {
                     float cs = 0.10f;
                     draw_tex_box(-cs, -cs, -cs, cs, 0.0f, cs, top_tx, top_ty, bot_tx, bot_ty, front_tx, front_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty);
                     draw_tex_box(-cs, 0.0f, 0.0f, cs, cs, cs, top_tx, top_ty, bot_tx, bot_ty, front_tx, front_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty);
+                } else if (bt.shape == Config::SHAPE_BED) {
+                    unsigned char vc = (unsigned char)std::clamp((int)(255.0f * light), 0, 255);
+                    DrawBedMini3D(spritesheet_tiles, bt, 0.080f, Color{ vc, vc, vc, 255 });
+                } else if (bt.shape == Config::SHAPE_FENCE) {
+                    unsigned char vc = (unsigned char)std::clamp((int)(255.0f * light), 0, 255);
+                    DrawFenceMini3D(spritesheet_tiles, bt, 0.22f, Color{ vc, vc, vc, 255 });
+                } else if (bt.shape == Config::SHAPE_FENCE_GATE) {
+                    unsigned char vc = (unsigned char)std::clamp((int)(255.0f * light), 0, 255);
+                    DrawFenceGateMini3D(spritesheet_tiles, bt, 0.22f, Color{ vc, vc, vc, 255 });
                 } else {
                     float cs = 0.10f;
                     draw_tex_box(-cs, -cs, -cs, cs, cs, cs, top_tx, top_ty, bot_tx, bot_ty, front_tx, front_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty);

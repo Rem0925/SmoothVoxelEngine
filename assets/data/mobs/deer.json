@@ -32,14 +32,14 @@
     { "type": "item", "item": "leather", "min": 1, "max": 1, "chance": 0.75 }
   ],
   "model": {
-    "texture": "",
+    "texture": "assets/minecraft/textures/entity/deer.png",
     "palette": {
-      "coat": [156, 98, 56, 255],
-      "belly": [226, 206, 174, 255],
-      "tail": [244, 240, 232, 255],
-      "hoof": [44, 34, 28, 255],
-      "nose": [38, 28, 24, 255],
-      "antler": [218, 198, 152, 255]
+      "coat": [255, 255, 255, 255],
+      "belly": [255, 255, 255, 255],
+      "tail": [255, 255, 255, 255],
+      "hoof": [61, 50, 43, 255],
+      "nose": [46, 38, 34, 255],
+      "antler": [224, 198, 142, 255]
     },
     "groups": [
       {
@@ -48,8 +48,8 @@
         "phase_sign": 1.0,
         "amp": 24.0,
         "parts": [
-          { "type": "quad_leg", "hip": [-0.14, 0.76, 0.30], "length": 0.76, "r_top": 0.075, "r_bot": 0.048, "hoof_h": 0.08, "color": "coat", "hoof_color": "hoof" },
-          { "type": "quad_leg", "hip": [0.14, 0.76, -0.30], "length": 0.76, "r_top": 0.082, "r_bot": 0.048, "hoof_h": 0.08, "color": "coat", "hoof_color": "hoof" }
+          { "type": "quad_leg", "hip": [-0.14, 0.76, 0.30], "length": 0.76, "r_top": 0.075, "r_bot": 0.048, "hoof_h": 0.08, "color": "coat", "hoof_color": "hoof", "uv": [0.508, 0.008, 0.992, 0.492] },
+          { "type": "quad_leg", "hip": [0.14, 0.76, -0.30], "length": 0.76, "r_top": 0.082, "r_bot": 0.048, "hoof_h": 0.08, "color": "coat", "hoof_color": "hoof", "uv": [0.508, 0.008, 0.992, 0.492] }
         ]
       },
       {
@@ -58,17 +58,17 @@
         "phase_sign": -1.0,
         "amp": 24.0,
         "parts": [
-          { "type": "quad_leg", "hip": [0.14, 0.76, 0.30], "length": 0.76, "r_top": 0.075, "r_bot": 0.048, "hoof_h": 0.08, "color": "coat", "hoof_color": "hoof" },
-          { "type": "quad_leg", "hip": [-0.14, 0.76, -0.30], "length": 0.76, "r_top": 0.082, "r_bot": 0.048, "hoof_h": 0.08, "color": "coat", "hoof_color": "hoof" }
+          { "type": "quad_leg", "hip": [0.14, 0.76, 0.30], "length": 0.76, "r_top": 0.075, "r_bot": 0.048, "hoof_h": 0.08, "color": "coat", "hoof_color": "hoof", "uv": [0.508, 0.008, 0.992, 0.492] },
+          { "type": "quad_leg", "hip": [-0.14, 0.76, -0.30], "length": 0.76, "r_top": 0.082, "r_bot": 0.048, "hoof_h": 0.08, "color": "coat", "hoof_color": "hoof", "uv": [0.508, 0.008, 0.992, 0.492] }
         ]
       },
       {
         "name": "body",
         "anim": "none",
         "parts": [
-          { "type": "ellipsoid", "center": [0.0, 0.80, 0.0], "radii": [0.25, 0.24, 0.50], "rings": 4, "segs": 8, "color": "coat" },
-          { "type": "ellipsoid", "center": [0.0, 0.69, 0.08], "radii": [0.18, 0.14, 0.34], "rings": 3, "segs": 7, "color": "belly" },
-          { "type": "cone", "base": [0.0, 0.86, -0.46], "tip": [0.0, 1.02, -0.62], "radius": 0.075, "segs": 6, "color": "tail" }
+          { "type": "ellipsoid", "center": [0.0, 0.80, 0.0], "radii": [0.25, 0.24, 0.50], "rings": 4, "segs": 8, "color": "coat", "uv": [0.008, 0.008, 0.492, 0.492] },
+          { "type": "ellipsoid", "center": [0.0, 0.69, 0.08], "radii": [0.18, 0.14, 0.34], "rings": 3, "segs": 7, "color": "belly", "uv": [0.008, 0.508, 0.492, 0.992] },
+          { "type": "cone", "base": [0.0, 0.86, -0.46], "tip": [0.0, 1.02, -0.62], "radius": 0.075, "segs": 6, "color": "tail", "uv": [0.008, 0.508, 0.492, 0.992] }
         ]
       },
       {
@@ -78,20 +78,20 @@
         "pause_bias": -0.18,
         "walk_amp": 0.03,
         "parts": [
-          { "type": "taper", "base": [0.0, 0.88, 0.32], "top": [0.0, 1.24, 0.45], "r_bot": [0.15, 0.16], "r_top": [0.10, 0.11], "segs": 7, "color": "coat", "p0_graze_y": 0.0, "p1_graze_y": 1.0 },
-          { "type": "ellipsoid", "center": [0.0, 1.26, 0.50], "radii": [0.125, 0.12, 0.16], "rings": 3, "segs": 7, "color": "coat" },
-          { "type": "taper", "base": [0.0, 1.25, 0.58], "top": [0.0, 1.20, 0.76], "r_bot": [0.09, 0.085], "r_top": [0.055, 0.05], "segs": 6, "color": "belly" },
-          { "type": "ellipsoid", "center": [0.0, 1.21, 0.76], "radii": [0.045, 0.036, 0.036], "rings": 2, "segs": 5, "color": "nose" },
-          { "type": "ellipsoid", "center": [-0.095, 1.29, 0.56], "radii": [0.025, 0.028, 0.025], "rings": 2, "segs": 5, "color": "nose", "emissive": true },
-          { "type": "ellipsoid", "center": [0.095, 1.29, 0.56], "radii": [0.025, 0.028, 0.025], "rings": 2, "segs": 5, "color": "nose", "emissive": true },
-          { "type": "cone", "base": [-0.10, 1.34, 0.45], "tip": [-0.22, 1.46, 0.40], "radius": 0.05, "segs": 5, "color": "coat" },
-          { "type": "cone", "base": [0.10, 1.34, 0.45], "tip": [0.22, 1.46, 0.40], "radius": 0.05, "segs": 5, "color": "coat" },
-          { "type": "taper", "base": [-0.06, 1.36, 0.48], "top": [-0.16, 1.62, 0.43], "r_bot": [0.024, 0.024], "r_top": [0.016, 0.016], "segs": 5, "color": "antler" },
-          { "type": "cone", "base": [-0.12, 1.50, 0.45], "tip": [-0.24, 1.65, 0.52], "radius": 0.018, "segs": 4, "color": "antler" },
-          { "type": "cone", "base": [-0.15, 1.58, 0.44], "tip": [-0.11, 1.74, 0.38], "radius": 0.015, "segs": 4, "color": "antler" },
-          { "type": "taper", "base": [0.06, 1.36, 0.48], "top": [0.16, 1.62, 0.43], "r_bot": [0.024, 0.024], "r_top": [0.016, 0.016], "segs": 5, "color": "antler" },
-          { "type": "cone", "base": [0.12, 1.50, 0.45], "tip": [0.24, 1.65, 0.52], "radius": 0.018, "segs": 4, "color": "antler" },
-          { "type": "cone", "base": [0.15, 1.58, 0.44], "tip": [0.11, 1.74, 0.38], "radius": 0.015, "segs": 4, "color": "antler" }
+          { "type": "taper", "base": [0.0, 0.88, 0.32], "top": [0.0, 1.24, 0.45], "r_bot": [0.15, 0.16], "r_top": [0.10, 0.11], "segs": 7, "color": "coat", "p0_graze_y": 0.0, "p1_graze_y": 1.0, "uv": [0.508, 0.008, 0.992, 0.492] },
+          { "type": "ellipsoid", "center": [0.0, 1.26, 0.50], "radii": [0.125, 0.12, 0.16], "rings": 3, "segs": 7, "color": "coat", "uv": [0.508, 0.008, 0.992, 0.492] },
+          { "type": "taper", "base": [0.0, 1.25, 0.58], "top": [0.0, 1.20, 0.76], "r_bot": [0.09, 0.085], "r_top": [0.055, 0.05], "segs": 6, "color": "belly", "uv": [0.008, 0.508, 0.492, 0.992] },
+          { "type": "ellipsoid", "center": [0.0, 1.21, 0.76], "radii": [0.045, 0.036, 0.036], "rings": 2, "segs": 5, "color": "nose", "uv": [0.508, 0.508, 0.992, 0.992] },
+          { "type": "ellipsoid", "center": [-0.095, 1.29, 0.56], "radii": [0.025, 0.028, 0.025], "rings": 2, "segs": 5, "color": "nose", "emissive": true, "uv": [0.508, 0.508, 0.992, 0.992] },
+          { "type": "ellipsoid", "center": [0.095, 1.29, 0.56], "radii": [0.025, 0.028, 0.025], "rings": 2, "segs": 5, "color": "nose", "emissive": true, "uv": [0.508, 0.508, 0.992, 0.992] },
+          { "type": "cone", "base": [-0.10, 1.34, 0.45], "tip": [-0.22, 1.46, 0.40], "radius": 0.05, "segs": 5, "color": "coat", "uv": [0.508, 0.008, 0.992, 0.492] },
+          { "type": "cone", "base": [0.10, 1.34, 0.45], "tip": [0.22, 1.46, 0.40], "radius": 0.05, "segs": 5, "color": "coat", "uv": [0.508, 0.008, 0.992, 0.492] },
+          { "type": "taper", "base": [-0.06, 1.36, 0.48], "top": [-0.16, 1.62, 0.43], "r_bot": [0.024, 0.024], "r_top": [0.016, 0.016], "segs": 5, "color": "antler", "uv": [0.508, 0.508, 0.992, 0.992] },
+          { "type": "cone", "base": [-0.12, 1.50, 0.45], "tip": [-0.24, 1.65, 0.52], "radius": 0.018, "segs": 4, "color": "antler", "uv": [0.508, 0.508, 0.992, 0.992] },
+          { "type": "cone", "base": [-0.15, 1.58, 0.44], "tip": [-0.11, 1.74, 0.38], "radius": 0.015, "segs": 4, "color": "antler", "uv": [0.508, 0.508, 0.992, 0.992] },
+          { "type": "taper", "base": [0.06, 1.36, 0.48], "top": [0.16, 1.62, 0.43], "r_bot": [0.024, 0.024], "r_top": [0.016, 0.016], "segs": 5, "color": "antler", "uv": [0.508, 0.508, 0.992, 0.992] },
+          { "type": "cone", "base": [0.12, 1.50, 0.45], "tip": [0.24, 1.65, 0.52], "radius": 0.018, "segs": 4, "color": "antler", "uv": [0.508, 0.508, 0.992, 0.992] },
+          { "type": "cone", "base": [0.15, 1.58, 0.44], "tip": [0.11, 1.74, 0.38], "radius": 0.015, "segs": 4, "color": "antler", "uv": [0.508, 0.508, 0.992, 0.992] }
         ]
       }
     ]

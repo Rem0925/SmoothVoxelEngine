@@ -1,5 +1,6 @@
 #pragma once
 #include <raylib.h>
+#include "rendering/Raycast.hpp"
 
 class World;
 class UI;
@@ -14,6 +15,10 @@ struct BlockHighlightParams {
     Vector3 hit;
     Texture2D spritesheet;
     float mining_progress = 0.0f;
+    const PlantHitResult* plant_hit = nullptr;
+    Vector3 sun_dir = { 0.45f, 0.85f, 0.25f };
+    float light_intensity = 1.0f;
+    int hammer_flatten_y = -1;
 };
 
 void DrawBlockHighlight(const BlockHighlightParams& params);

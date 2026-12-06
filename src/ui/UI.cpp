@@ -21,6 +21,7 @@ void UI::toggle_inventory() {
         mode = UI_MODE_INVENTORY;
         is_open = true;
         EnableCursor();
+        AudioManager::get().play(SoundType::UI_OPEN, 0.48f, 0.06f);
     }
 }
 
@@ -30,6 +31,7 @@ void UI::open_crafting_table(Vector3 pos) {
     active_container_pos = pos;
     is_open = true;
     EnableCursor();
+    AudioManager::get().play(SoundType::UI_OPEN, 0.52f, 0.06f);
 }
 
 void UI::open_chest(Vector3 pos) {
@@ -54,11 +56,14 @@ void UI::open_furnace(Vector3 pos) {
     }
     is_open = true;
     EnableCursor();
+    AudioManager::get().play(SoundType::UI_OPEN, 0.52f, 0.06f);
 }
 
 void UI::close_ui() {
     if (mode == UI_MODE_CHEST) {
         AudioManager::get().play(SoundType::CHEST_CLOSE);
+    } else if (is_open) {
+        AudioManager::get().play(SoundType::UI_CLOSE, 0.45f, 0.06f);
     }
     cancel_drag();
     mode = UI_MODE_CLOSED;
@@ -82,6 +87,7 @@ void UI::reset_for_world() {
     craft_category = 0;
     craft_scroll_offset = 0;
     tooltip_text.clear();
+    pickup_toasts.clear();
 }
 
 void UI::select_slot(int index) {

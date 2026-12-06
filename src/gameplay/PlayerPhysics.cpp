@@ -8,7 +8,8 @@
 
 void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& state,
                          Vector3 pre_move_pos, Vector3 post_move_pos,
-                         float dt, bool jump_pressed, bool jump_held) {
+                         float dt, bool jump_pressed, bool jump_held,
+                         bool crouch_held) {
     if (!state.spectator_mode) {
         int cx = std::floor(camera.position.x / Config::CHUNK_SIZE);
         int cz = std::floor(camera.position.z / Config::CHUNK_SIZE);
@@ -16,6 +17,20 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
 
         if (current_chunk && current_chunk->is_ready) {
             float r = 0.28f;
+
+            auto is_in_closed_door = [&](int bx, int by, int bz, float x, float z) -> bool {
+                uint8_t rot = world.get_rotation(bx, by, bz);
+                if (rot & 4) return false; // Abierta: transitable
+                uint8_t facing = rot & 3;
+                const float T = 0.1875f;
+                float x0 = (float)bx - 0.5f, x1 = (float)bx + 0.5f;
+                float z0 = (float)bz - 0.5f, z1 = (float)bz + 0.5f;
+                if (facing == 0) z1 = z0 + T;
+                else if (facing == 1) x0 = x1 - T;
+                else if (facing == 2) z0 = z1 - T;
+                else x1 = x0 + T;
+                return (x >= x0 && x <= x1 && z >= z0 && z <= z1);
+            };
 
             auto is_solid = [&](float x, float y, float z) -> bool {
                 int bx = (int)std::floor(x + 0.5f);
@@ -25,11 +40,31 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
                 if (b != Config::AIR && !Config::is_fluid_block(b) && Config::BLOCKS.count(b)) {
                     const auto& bt = Config::BLOCKS.at(b);
                     if (bt.shape != Config::SHAPE_TERRAIN) {
+                        if (bt.shape == Config::SHAPE_TORCH || bt.shape == Config::SHAPE_PLANT || bt.shape == Config::SHAPE_FLUID) {
+                            return false;
+                        }
                         if (bt.shape == Config::SHAPE_DOOR) {
+                            return is_in_closed_door(bx, by, bz, x, z);
+                        }
+                        if (bt.shape == Config::SHAPE_FENCE_GATE) {
                             uint8_t rot = world.get_rotation(bx, by, bz);
                             if (rot & 4) return false;
                         }
+                        if (bt.shape == Config::SHAPE_BED) {
+                            return y <= (float)by + 0.04f;
+                        }
                         return true;
+                    }
+                }
+                if (by > 0) {
+                    uint8_t below = world.get_block(bx, by - 1, bz);
+                    if (below != Config::AIR && Config::BLOCKS.count(below)) {
+                        const auto& bbt = Config::BLOCKS.at(below);
+                        bool fence_barrier = (bbt.shape == Config::SHAPE_FENCE) ||
+                                             (bbt.shape == Config::SHAPE_FENCE_GATE && !(world.get_rotation(bx, by - 1, bz) & 4));
+                        if (fence_barrier && y <= (float)(by - 1) + 1.0f) {
+                            return true;
+                        }
                     }
                 }
                 return world.sample_density_trilinear(x, y, z) >= Config::ISO_SURFACE;
@@ -89,9 +124,10 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
                     uint8_t b = world.get_block(bx, by, bz);
                     if (b != Config::AIR && !Config::is_fluid_block(b) && Config::BLOCKS.count(b)) {
                         const auto& bt = Config::BLOCKS.at(b);
-                        if (bt.shape != Config::SHAPE_TERRAIN && bt.shape != Config::SHAPE_TORCH && bt.shape != Config::SHAPE_FLUID) {
-                            if (b == Config::DOOR_WOOD && (world.get_rotation(bx, by, bz) & 4)) continue;
-                            float block_top = (float)by + 0.5f;
+                        if (bt.shape != Config::SHAPE_TERRAIN && bt.shape != Config::SHAPE_TORCH && bt.shape != Config::SHAPE_PLANT && bt.shape != Config::SHAPE_FLUID) {
+                            if (bt.shape == Config::SHAPE_DOOR && !is_in_closed_door(bx, by, bz, px, pz)) continue;
+                            if (bt.shape == Config::SHAPE_FENCE_GATE && (world.get_rotation(bx, by, bz) & 4)) continue;
+                            float block_top = (bt.shape == Config::SHAPE_BED) ? ((float)by + 0.0625f) : ((float)by + 0.5f);
                             if (block_top > ground_y && block_top <= ref_feet_y + 0.80f) {
                                 ground_y = block_top;
                             }
@@ -118,23 +154,43 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
 
             float eye_y = camera.position.y;
             float feet_bottom = eye_y - Config::PLAYER_EYE_HEIGHT;
+
+            // Verificar si hay espacio libre arriba para poder ponerse de pie
+            float stand_head_y = feet_bottom + Config::PLAYER_HEIGHT - 0.04f;
+            bool has_stand_headroom = !check_wall(camera.position.x, camera.position.z, stand_head_y) &&
+                                      !check_wall(pre_move_pos.x, pre_move_pos.z, stand_head_y);
+            state.is_crouching = crouch_held || (state.is_crouching && !has_stand_headroom);
+
+            float active_height = state.is_crouching ? Config::PLAYER_CROUCH_HEIGHT : Config::PLAYER_HEIGHT;
             float step_height = 0.55f;
             float feet_test_y = feet_bottom + step_height;
-            float waist_y = eye_y - 0.75f;
-            float head_y = eye_y + Config::PLAYER_HEAD_OFFSET - 0.06f;
+            float waist_y = feet_bottom + 0.85f;
+            float head_y = feet_bottom + active_height - 0.06f;
 
             float new_x = camera.position.x;
             float old_x = pre_move_pos.x;
             float new_z = camera.position.z;
             float old_z = pre_move_pos.z;
 
+            auto has_ledge_support = [&](float px, float pz) -> bool {
+                float gy = get_surface_height(px, pz, feet_bottom);
+                return (gy > -900.0f && (feet_bottom - gy) <= 0.60f);
+            };
+            bool safe_sneak_ledge = state.is_crouching && state.is_grounded && has_ledge_support(old_x, old_z);
+
             bool blocked_x = check_wall(new_x, old_z, feet_test_y) || check_wall(new_x, old_z, waist_y) || check_wall(new_x, old_z, head_y);
+            if (!blocked_x && safe_sneak_ledge && !has_ledge_support(new_x, old_z)) {
+                blocked_x = true;
+            }
             if (blocked_x) {
                 camera.position.x = old_x;
                 new_x = old_x;
             }
 
             bool blocked_z = check_wall(new_x, new_z, feet_test_y) || check_wall(new_x, new_z, waist_y) || check_wall(new_x, new_z, head_y);
+            if (!blocked_z && safe_sneak_ledge && !has_ledge_support(new_x, new_z)) {
+                blocked_z = true;
+            }
             if (blocked_z) {
                 camera.position.z = old_z;
             }
@@ -173,7 +229,7 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
                 state.fall_distance = 0.0f;
             }
 
-            float head_top = camera.position.y + Config::PLAYER_HEAD_OFFSET;
+            float head_top = (camera.position.y - Config::PLAYER_EYE_HEIGHT) + active_height;
             if (state.player_vel_y > 0 && check_wall(camera.position.x, camera.position.z, head_top)) {
                 camera.position.y = pre_move_pos.y;
                 state.player_vel_y = 0.0f;

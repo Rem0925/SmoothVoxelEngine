@@ -4,5 +4,5 @@
   "name": "Espada de Plata",
   "durability": 225,
   "mining_speed": 1.5,
-  "texture": "item/netherite_sword"
+  "texture": "item/silver_sword"
 }

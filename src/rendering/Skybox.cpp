@@ -12,8 +12,8 @@ void DrawSkybox(Camera3D camera, Texture2D side, Texture2D top,
     rlPushMatrix();
         rlTranslatef(camera.position.x, camera.position.y, camera.position.z);
         float s = std::max(500.0f, Config::get_fog_end() * 1.15f) * 1.01f;
-        float u0 = 0.005f;
-        float u1 = 0.995f;
+        float u0 = 0.008f;
+        float u1 = 0.992f;
 
         rlSetTexture(top.id);
         rlBegin(RL_QUADS);
@@ -72,6 +72,7 @@ void DrawSkybox(Camera3D camera, Texture2D side, Texture2D top,
         rlSetTexture(0);
     rlPopMatrix();
 
+    rlDrawRenderBatchActive();
     rlEnableDepthTest();
     rlEnableDepthMask();
 }

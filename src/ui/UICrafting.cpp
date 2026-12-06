@@ -1,4 +1,5 @@
 #include "ui/UI.hpp"
+#include "core/AudioManager.hpp"
 #include <algorithm>
 
 using namespace Config;
@@ -27,7 +28,8 @@ void UI::tick_furnaces() {
         if (f_id == 254 && (name == "Carbon" || name == "Carbón")) return 1600;
         if (f_id == Config::ITEM_COAL) return 1600;
         if (f_id == Config::COAL_ORE || name == "Mineral de Carbon" || name == "Mineral de Carbón") return 1600;
-        if (f_id == Config::WOOD || f_id == Config::BIRCH_WOOD || f_id == Config::PLANKS_CUBE || name == "Madera Roble" || name == "Madera Abedul" || name == "Tablas de Madera") return 300;
+        if (f_id == Config::WOOD || f_id == Config::BIRCH_WOOD || f_id == Config::PLANKS_CUBE || f_id == Config::BIRCH_PLANKS ||
+            name == "Madera Roble" || name == "Madera Abedul" || name == "Tablas de Madera" || name == "Tablas de Abedul") return 300;
         if (f_id == 254 && (name == "Palo" || name == "Palos")) return 100;
         if (f_id == Config::ITEM_STICK) return 100;
         return 0;
@@ -101,6 +103,9 @@ bool UI::can_craft(int recipe_index) const {
     for (const auto& ing : rec.ingredients) {
         if (ing.is_item) {
             if (!has_item(ing.id, ing.count)) return false;
+        } else if (ing.any_planks) {
+            int total_planks = count_block(Config::PLANKS_CUBE) + count_block(Config::BIRCH_PLANKS);
+            if (total_planks < ing.count) return false;
         } else {
             if (count_block(ing.id) < ing.count) return false;
         }
@@ -111,12 +116,19 @@ bool UI::can_craft(int recipe_index) const {
 void UI::craft(int recipe_index, int times) {
     if (!can_craft(recipe_index)) return;
     const auto& rec = Config::RECIPES[recipe_index];
+    int crafted = 0;
     
     for (int t = 0; t < times; t++) {
         if (!can_craft(recipe_index)) break;
         for (const auto& ing : rec.ingredients) {
             if (ing.is_item) {
                 remove_item(ing.id, ing.count);
+            } else if (ing.any_planks) {
+                int oak_cnt = count_block(Config::PLANKS_CUBE);
+                int take_oak = std::min(oak_cnt, ing.count);
+                if (take_oak > 0) remove_block(Config::PLANKS_CUBE, take_oak);
+                int rem = ing.count - take_oak;
+                if (rem > 0) remove_block(Config::BIRCH_PLANKS, rem);
             } else {
                 remove_block(ing.id, ing.count);
             }
@@ -128,5 +140,9 @@ void UI::craft(int recipe_index, int times) {
         } else {
             add_item(rec.result_id, rec.result_count);
         }
+        crafted++;
+    }
+    if (crafted > 0) {
+        AudioManager::get().play(SoundType::UI_CRAFT, 0.60f, 0.05f);
     }
 }

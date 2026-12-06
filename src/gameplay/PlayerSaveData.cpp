@@ -8,7 +8,8 @@
 
 using json = nlohmann::json;
 
-void load_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, float& day_time, int& health) {
+void load_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, float& day_time, int& health,
+                      bool* has_bed_spawn, float* bed_x, float* bed_y, float* bed_z) {
     std::ifstream file(save_dir + "/player.json");
     if (file.is_open()) {
         try {
@@ -23,6 +24,10 @@ void load_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, flo
 
             day_time = pj.value("day_time", 1.5f);
             health = pj.value("health", 20);
+            if (has_bed_spawn) *has_bed_spawn = pj.value("has_bed_spawn", false);
+            if (bed_x) *bed_x = pj.value("bed_spawn_x", 0.5f);
+            if (bed_y) *bed_y = pj.value("bed_spawn_y", 80.0f);
+            if (bed_z) *bed_z = pj.value("bed_spawn_z", 0.5f);
 
             for (size_t i = 0; i < ui.slots.size(); i++) {
                 std::string k_id = "slot_" + std::to_string(i) + "_id";
@@ -82,7 +87,8 @@ void load_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, flo
     }
 }
 
-void save_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, float day_time, int health) {
+void save_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, float day_time, int health,
+                      bool has_bed_spawn, float bed_x, float bed_y, float bed_z) {
     std::ofstream out(save_dir + "/player.json");
     if (out.is_open()) {
         json pj;
@@ -94,6 +100,10 @@ void save_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, flo
         pj["target_z"] = camera.target.z;
         pj["day_time"] = day_time;
         pj["health"] = health;
+        pj["has_bed_spawn"] = has_bed_spawn;
+        pj["bed_spawn_x"] = bed_x;
+        pj["bed_spawn_y"] = bed_y;
+        pj["bed_spawn_z"] = bed_z;
 
         for (size_t i = 0; i < ui.slots.size(); i++) {
             pj["slot_" + std::to_string(i) + "_id"] = (int)ui.slots[i].id;

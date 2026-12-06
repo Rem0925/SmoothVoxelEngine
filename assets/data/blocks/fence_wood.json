@@ -3,8 +3,9 @@
   "name": "Valla de Madera",
   "shape": "fence",
   "hardness": 2.0,
-  "transparent": false,
+  "transparent": true,
   "is_waving": false,
+  "light_filter": 1,
   "tool": {
     "ideal": "axe",
     "required_tool": "none",
@@ -14,8 +15,11 @@
     "id": 26,
     "is_item": false
   },
-  "icon": "block/oak_planks",
+  "icon": "block/oak_fence_icon",
   "textures": {
-    "default": "block/oak_planks"
+    "default": "block/oak_fence_post",
+    "top": "block/oak_fence_post_top",
+    "bottom": "block/oak_fence_post_top",
+    "front": "block/oak_fence_rail"
   }
 }

@@ -285,3 +285,184 @@ void UI::consume_held_item() {
         }
     }
 }
+
+int UI::get_slot_heal_amount(const InventorySlot& s) const {
+    if (s.count <= 0) return 0;
+    if (s.id != 254) {
+        if (s.id == Config::RED_MUSHROOM || s.id == Config::BROWN_MUSHROOM) return 2;
+        return 0;
+    }
+    int iid = resolve_item_id(s);
+    if (iid == Config::ITEM_APPLE || s.name == "Manzana" || s.name == "Apple") return 4;
+    if (iid == Config::ITEM_RAW_MEAT || s.name == "Carne Cruda") return 3;
+    if (iid == Config::ITEM_COOKED_MEAT || s.name == "Carne Asada") return 8;
+    return 0;
+}
+
+int UI::get_tool_melee_damage(Config::ToolType type, Config::ToolTier tier) {
+    if (type == TOOL_SWORD) {
+        if (tier == TIER_WOOD) return 4;
+        if (tier == TIER_STONE) return 5;
+        if (tier == TIER_IRON || tier == TIER_SILVER) return 6;
+        if (tier == TIER_DIAMOND) return 7;
+        return 4;
+    }
+    if (type == TOOL_AXE || type == TOOL_HAMMER) {
+        if (tier == TIER_DIAMOND) return 5;
+        if (tier == TIER_IRON || tier == TIER_SILVER) return 4;
+        return 3;
+    }
+    return (tier >= TIER_IRON && tier != TIER_GOLD) ? 3 : 2;
+}
+
+float UI::get_tool_attack_speed(Config::ToolType type, Config::ToolTier tier) {
+    if (type == TOOL_SWORD) return 1.60f;
+    if (type == TOOL_PICKAXE) return 1.20f;
+    if (type == TOOL_SHOVEL) return 1.00f;
+    if (type == TOOL_AXE) {
+        if (tier == TIER_WOOD || tier == TIER_STONE) return 0.85f;
+        if (tier == TIER_GOLD || tier == TIER_DIAMOND) return 1.00f;
+        return 0.90f;
+    }
+    if (type == TOOL_HAMMER) return 0.80f;
+    return 1.00f;
+}
+
+float UI::get_tool_mining_speed(Config::ToolType type, Config::ToolTier tier) const {
+    for (const auto& t : Config::TOOLS) {
+        if (t.type == type && t.tier == tier) return t.mining_speed;
+    }
+    return 1.0f;
+}
+
+std::string UI::build_tool_tooltip(Config::ToolType type, Config::ToolTier tier, int cur_dur, int max_dur) const {
+    std::string title;
+    for (const auto& t : Config::TOOLS) {
+        if (t.type == type && t.tier == tier) {
+            title = t.name;
+            break;
+        }
+    }
+    if (title.empty()) {
+        int ti = std::clamp((int)type, 0, (int)TOOL_COUNT - 1);
+        int tr = std::clamp((int)tier, 0, (int)TIER_COUNT - 1);
+        title = std::string(Config::TOOL_TYPE_NAMES[ti]) + " de " + Config::TIER_NAMES[tr];
+    }
+
+    int dmg = get_tool_melee_damage(type, tier);
+    float atk_spd = get_tool_attack_speed(type, tier);
+    float mine_spd = get_tool_mining_speed(type, tier);
+    int pct = (max_dur > 0) ? (int)std::round(((float)cur_dur / (float)max_dur) * 100.0f) : 100;
+
+    std::string out = title;
+    out += TextFormat("\nDaño: %d  |  Vel. Ataque: %.2f/s", dmg, atk_spd);
+    if (type != TOOL_SWORD) {
+        out += TextFormat("\nEficiencia de minado: x%.1f", mine_spd);
+        if (type == TOOL_HAMMER) {
+            out += "  |  Modos: Aplanar / Densidad";
+        }
+    }
+    out += TextFormat("\nDurabilidad: %d / %d (%d%%)", cur_dur, max_dur, pct);
+    return out;
+}
+
+std::string UI::build_slot_tooltip(const InventorySlot& s) const {
+    if (s.count <= 0) return "";
+    std::string out = s.name + " (x" + std::to_string(s.count) + ")";
+    int heal = get_slot_heal_amount(s);
+    if (heal > 0) {
+        if (heal % 2 == 0) {
+            out += TextFormat("\nRestaura: +%d Vida (%d corazones)", heal, heal / 2);
+        } else {
+            out += TextFormat("\nRestaura: +%d Vida (%.1f corazones)", heal, heal * 0.5f);
+        }
+    }
+    if (s.id != 254 && Config::BLOCKS.count(s.id)) {
+        const auto& b = Config::BLOCKS.at(s.id);
+        if (b.light_emission > 0) {
+            out += TextFormat("\nLuz emitida: %d", (int)b.light_emission);
+        }
+    }
+    return out;
+}
+
+void UI::push_pickup_toast_block(uint8_t block_id, int count) {
+    if (block_id == Config::AIR || count <= 0) return;
+    std::string name = Config::BLOCKS.count(block_id) ? Config::BLOCKS.at(block_id).name : "Bloque";
+    for (size_t i = 0; i < pickup_toasts.size(); ++i) {
+        if (!pickup_toasts[i].is_tool && !pickup_toasts[i].is_item && pickup_toasts[i].id == block_id) {
+            pickup_toasts[i].count += count;
+            pickup_toasts[i].timer = 2.8f;
+            pickup_toasts[i].pop_anim = 1.0f;
+            PickupToast updated = pickup_toasts[i];
+            pickup_toasts.erase(pickup_toasts.begin() + i);
+            pickup_toasts.push_back(updated);
+            return;
+        }
+    }
+    PickupToast t;
+    t.is_tool = false;
+    t.is_item = false;
+    t.id = block_id;
+    t.label = name;
+    t.count = count;
+    t.timer = 2.8f;
+    t.max_timer = 2.8f;
+    t.pop_anim = 1.0f;
+    pickup_toasts.push_back(t);
+    if (pickup_toasts.size() > 5) pickup_toasts.erase(pickup_toasts.begin());
+}
+
+void UI::push_pickup_toast_item(uint8_t item_id, int count) {
+    if (count <= 0) return;
+    std::string name = Config::ITEMS.count(item_id) ? Config::ITEMS.at(item_id).name : "Objeto";
+    for (size_t i = 0; i < pickup_toasts.size(); ++i) {
+        if (!pickup_toasts[i].is_tool && pickup_toasts[i].is_item && pickup_toasts[i].id == item_id) {
+            pickup_toasts[i].count += count;
+            pickup_toasts[i].timer = 2.8f;
+            pickup_toasts[i].pop_anim = 1.0f;
+            PickupToast updated = pickup_toasts[i];
+            pickup_toasts.erase(pickup_toasts.begin() + i);
+            pickup_toasts.push_back(updated);
+            return;
+        }
+    }
+    PickupToast t;
+    t.is_tool = false;
+    t.is_item = true;
+    t.id = item_id;
+    t.label = name;
+    t.count = count;
+    t.timer = 2.8f;
+    t.max_timer = 2.8f;
+    t.pop_anim = 1.0f;
+    pickup_toasts.push_back(t);
+    if (pickup_toasts.size() > 5) pickup_toasts.erase(pickup_toasts.begin());
+}
+
+void UI::push_pickup_toast_tool(Config::ToolType type, Config::ToolTier tier) {
+    std::string name;
+    for (const auto& tool : Config::TOOLS) {
+        if (tool.type == type && tool.tier == tier) {
+            name = tool.name;
+            break;
+        }
+    }
+    if (name.empty()) {
+        int ti = std::clamp((int)type, 0, (int)TOOL_COUNT - 1);
+        int tr = std::clamp((int)tier, 0, (int)TIER_COUNT - 1);
+        name = std::string(Config::TOOL_TYPE_NAMES[ti]) + " de " + Config::TIER_NAMES[tr];
+    }
+    PickupToast t;
+    t.is_tool = true;
+    t.is_item = false;
+    t.tool_type = type;
+    t.tool_tier = tier;
+    t.label = name;
+    t.count = 1;
+    t.timer = 2.8f;
+    t.max_timer = 2.8f;
+    t.pop_anim = 1.0f;
+    pickup_toasts.push_back(t);
+    if (pickup_toasts.size() > 5) pickup_toasts.erase(pickup_toasts.begin());
+}
