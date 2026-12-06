@@ -31,9 +31,14 @@ if (NOT raylib_FOUND)
 endif()
 
 # Descargar wgpu-native (DX12 / Vulkan / OpenGL) para C++
+if(WIN32)
+    set(WGPU_ZIP wgpu-windows-x86_64-gnu-release.zip)
+else()
+    set(WGPU_ZIP wgpu-linux-x86_64-release.zip)
+endif()
 FetchContent_Declare(
     wgpu_native
-    URL https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-windows-x86_64-gnu-release.zip
+    URL https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/${WGPU_ZIP}
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
 FetchContent_MakeAvailable(wgpu_native)
@@ -93,19 +98,20 @@ find_package(OpenGL REQUIRED)
 
 target_include_directories(${PROJECT_NAME} PRIVATE "${wgpu_native_SOURCE_DIR}/include")
 
-# Enlazar librerías (Raylib ya vincula dependencias del SO internamente o vía cmake)
-target_link_libraries(${PROJECT_NAME} PRIVATE
-    raylib
-    OpenGL::GL
-    "${wgpu_native_SOURCE_DIR}/lib/libwgpu_native.dll.a"
-)
+if(WIN32)
+    set(WGPU_LINK "${wgpu_native_SOURCE_DIR}/lib/libwgpu_native.dll.a")
+else()
+    set(WGPU_LINK "${wgpu_native_SOURCE_DIR}/lib/libwgpu_native.a" dl pthread m)
+endif()
+target_link_libraries(${PROJECT_NAME} PRIVATE raylib OpenGL::GL ${WGPU_LINK})
 
-# Copiar DLL de wgpu-native y carpeta assets al directorio de salida
+if(WIN32)
 add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
     "${wgpu_native_SOURCE_DIR}/lib/wgpu_native.dll"
     "$<TARGET_FILE_DIR:${PROJECT_NAME}>/wgpu_native.dll"
 )
+endif()
 add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
     "${CMAKE_CURRENT_SOURCE_DIR}/assets"
