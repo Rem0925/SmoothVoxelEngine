@@ -22,6 +22,7 @@ out vec3 fragLightAO;
 out float outFlameCore;
 out float outFlameHalo;
 out float outFlamePulse;
+out float outFirefly;
 
 void main()
 {
@@ -32,12 +33,14 @@ void main()
     bool foliage_sec = (flags & 8u) != 0u;
     bool flame_sway  = (flags & 16u) != 0u;
     bool flame_halo  = (flags & 32u) != 0u;
+    bool firefly     = (flags & 64u) != 0u;
 
     fragTexCoord = vertexTexCoord;
     fragTexCoord2 = vertexTexCoord2;
     fragColor = vertexColor;
     outFoliageFlags = vec2(foliage_pri ? 1.0 : 0.0, foliage_sec ? 1.0 : 0.0);
     fragLightAO = vertexNormal.xyz;
+    outFirefly = firefly ? 1.0 : 0.0;
     outFlameCore = flame_sway ? 1.0 : 0.0;
     outFlameHalo = flame_halo ? 1.0 : 0.0;
 

@@ -1551,8 +1551,8 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
                     if (cs.lightLoc >= 0)  SetShaderValue(cs.shader, cs.lightLoc, &p.light_intensity, SHADER_UNIFORM_FLOAT);
                     if (cs.originLoc >= 0) SetShaderValue(cs.shader, cs.originLoc, &origin_world, SHADER_UNIFORM_VEC3);
                 }
-                rlSetTexture(ctex.id);
                 rlBegin(RL_TRIANGLES);
+                rlSetTexture(ctex.id); // despues de rlBegin: raylib 5.5 (Linux) resetea la textura al cambiar de modo
                 rlColor4ub(255, 255, 255, 242);
                 for (size_t i = 0; i + 2 < f_outer_verts.size(); i += 3) {
                     const Vector3& a = f_outer_verts[i];
