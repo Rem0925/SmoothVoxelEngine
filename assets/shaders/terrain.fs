@@ -12,6 +12,7 @@ in vec3 fragLightAO;
 in float outFlameCore;
 in float outFlameHalo;
 in float outFlamePulse;
+in float outFirefly;
 
 // Uniforms
 uniform sampler2D texture0;
@@ -150,6 +151,13 @@ void main()
     if (outFlameHalo > 0.5 || outFlameCore > 0.5) {
         vec3 flameTint = ((outFlameHalo > 0.5) ? vec3(1.10, 0.70, 0.28) : vec3(1.16, 1.06, 0.88)) * outFlamePulse;
         finalColor = vec4(blendedTex.rgb * flameTint, blendedTex.a) * colDiffuse;
+    } else if (outFirefly > 0.5) {
+        // Pasto con luciernagas: hojas teñidas por bioma e iluminadas; luciernagas emisivas (sin tinte ni luz)
+        float lum = dot(blendedTex.rgb, vec3(0.2126, 0.7152, 0.0722));
+        float ff = smoothstep(0.55, 0.75, blendedTex.r);
+        vec3 blade = finalTint * lighting * (lum / 0.86) * vec3(0.90, 1.0, 0.94);
+        vec3 glow = blendedTex.rgb * (1.10 + 0.35 * outFlamePulse);
+        finalColor = vec4(mix(blade, glow, ff), blendedTex.a) * colDiffuse;
     } else {
         vec4 colorNoAlpha = vec4(finalTint * lighting, 1.0);
         finalColor = blendedTex * colorNoAlpha * colDiffuse;

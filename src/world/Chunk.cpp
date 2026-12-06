@@ -61,6 +61,7 @@ int8_t quantize_i8(float val) {
 
 PackedTerrainVertex make_terrain_vert(Vector3 p, Vector3 n, Vector2 uv1, Vector2 uv2, Color c) {
     uint8_t flags = 0;
+    if (uv1.y > 55.0f) { flags |= 64u; uv1.y -= 60.0f; }
     if (uv1.x > 25.0f) { flags |= 16u; uv1.x -= 30.0f; }
     if (uv1.y > 25.0f) { flags |= 32u; uv1.y -= 30.0f; }
     if (uv1.x > 5.0f) { flags |= 1u; uv1.x -= 10.0f; }
@@ -110,6 +111,7 @@ void append_packed_terrain_tris(
         Vector2 u2[3] = { uv2_src[i], uv2_src[i + 1], uv2_src[i + 2] };
         uint8_t flags[3] = { 0, 0, 0 };
         for (int k = 0; k < 3; ++k) {
+            if (u1[k].y > 55.0f) { flags[k] |= 64u; u1[k].y -= 60.0f; }
             if (u1[k].x > 25.0f) { flags[k] |= 16u; u1[k].x -= 30.0f; }
             if (u1[k].y > 25.0f) { flags[k] |= 32u; u1[k].y -= 30.0f; }
             if (u1[k].x > 5.0f) { flags[k] |= 1u; u1[k].x -= 10.0f; }
@@ -1325,6 +1327,7 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
 
         bool is_foliage_plant = (plant_type == Config::TALL_GRASS);
         float foliage_offset = is_foliage_plant ? 10.0f : 0.0f;
+        if (plant_type == Config::FIREFLY_GRASS) foliage_offset = 70.0f; // 60 = flag luciernaga (bit 64) + 10 = tinte de bioma
         Vector2 uvs[] = {
             {u1, v1 + foliage_offset},
             {u0, v1 + foliage_offset},
@@ -1443,7 +1446,7 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
                     patch_h ^= (patch_h >> 13);
                     if ((patch_h % 100U) < 12U && ((ph >> 8) % 100U) < 35U) {
                         plant_type = Config::FIREFLY_GRASS;
-                        plant_color = WHITE;
+                        plant_color = plant_grass_tint;
                     } else {
                         plant_type = Config::TALL_GRASS;
                         plant_color = plant_grass_tint;
@@ -1571,7 +1574,7 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
                             base_y,
                             static_cast<float>(cz * Config::CHUNK_SIZE + lz)
                         };
-                        Color p_col = (pb == Config::TALL_GRASS) ? grass_tint_cache[lz * CACHE_SIZE + lx] : WHITE;
+                        Color p_col = (pb == Config::TALL_GRASS || pb == Config::FIREFLY_GRASS) ? grass_tint_cache[lz * CACHE_SIZE + lx] : WHITE;
                         float p_h = (pb == Config::RED_MUSHROOM || pb == Config::BROWN_MUSHROOM) ? 0.55f : (pb == Config::DEAD_BUSH ? 0.70f : 0.80f);
                         emit_plant_cross(pb, base_pos, p_col, p_h, 0.4f,
                                          cx * Config::CHUNK_SIZE + lx, ly, cz * CHUNK_SIZE + lz, true,

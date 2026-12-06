@@ -3229,7 +3229,7 @@ int main(int argc, char** argv) {
         int sw_rt = GetScreenWidth();
         int sh_rt = GetScreenHeight();
         ensure_scene_rt(sw_rt, sh_rt);
-        bool use_post = (scene_rt.id != 0 && scene_rt.depth.id != 0 && postProcessShader.id != 0 && sw_rt > 0 && sh_rt > 0);
+        bool use_post = (Config::POSTPROCESS_ENABLED && scene_rt.id != 0 && scene_rt.depth.id != 0 && postProcessShader.id != 0 && sw_rt > 0 && sh_rt > 0);
         if (use_post) {
             BeginTextureMode(scene_rt);
         } else {
