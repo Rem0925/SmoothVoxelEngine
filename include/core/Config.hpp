@@ -48,6 +48,7 @@ namespace Config {
     inline bool VIEW_BOBBING = true;
     inline bool COZY_PARTICLES_ENABLED = true;
     inline bool DYNAMIC_HAND_LIGHT = true;
+    inline bool POSTPROCESS_ENABLED = true;
 
     inline float get_fog_end() {
         return static_cast<float>(RENDER_DISTANCE * CHUNK_SIZE);

@@ -211,6 +211,9 @@ void MenuOptions::load_settings() {
         if (j.contains("vsync") && j["vsync"].is_boolean()) {
             Config::VSYNC_ENABLED = j["vsync"].get<bool>();
         }
+        if (j.contains("postprocess") && j["postprocess"].is_boolean()) {
+            Config::POSTPROCESS_ENABLED = j["postprocess"].get<bool>();
+        }
         if (j.contains("fullscreen") && j["fullscreen"].is_boolean()) {
             Config::FULLSCREEN_ENABLED = j["fullscreen"].get<bool>();
         }
@@ -257,6 +260,7 @@ void MenuOptions::save_settings() {
     j["target_fps"]          = Config::TARGET_FPS;
     j["vsync"]               = Config::VSYNC_ENABLED;
     j["fullscreen"]          = Config::FULLSCREEN_ENABLED;
+    j["postprocess"]         = Config::POSTPROCESS_ENABLED;
     j["view_bobbing"]        = Config::VIEW_BOBBING;
     j["cozy_particles"]      = Config::COZY_PARTICLES_ENABLED;
     j["dynamic_hand_light"]  = Config::DYNAMIC_HAND_LIGHT;
@@ -282,7 +286,7 @@ void MenuOptions::draw(MenuManager& manager) {
     MenuTheme::draw_overlay(sw, sh);
 
     int panel_w = 580;
-    int panel_h = 490;
+    int panel_h = 534;
     int px = (sw - panel_w) / 2;
     int py = (sh - panel_h) / 2;
 
@@ -340,6 +344,7 @@ void MenuOptions::draw(MenuManager& manager) {
         int ty0 = content_y + 194;
         int ty1 = ty0 + 42;
         int ty2 = ty1 + 42;
+        int ty3 = ty2 + 42;
 
         std::string fps_lbl = (Config::TARGET_FPS <= 0)
             ? "Limite FPS: Ilimitado"
@@ -373,6 +378,10 @@ void MenuOptions::draw(MenuManager& manager) {
         }
         if (draw_toggle_tile(col1_x, ty2, col_w, 34, "Balanceo al Caminar", Config::VIEW_BOBBING)) {
             Config::VIEW_BOBBING = !Config::VIEW_BOBBING;
+            need_save = true;
+        }
+        if (draw_toggle_tile(col0_x, ty3, col_w, 34, "Postprocesado (SSAO/Bloom)", Config::POSTPROCESS_ENABLED)) {
+            Config::POSTPROCESS_ENABLED = !Config::POSTPROCESS_ENABLED;
             need_save = true;
         }
     } else if (active_tab == 1) {
