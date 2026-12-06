@@ -1,0 +1,15 @@
+{
+  "name": "Puerta de Abedul",
+  "result": {
+    "type": "block",
+    "id": 40,
+    "count": 3
+  },
+  "ingredients": [
+    {
+      "type": "block",
+      "id": 36,
+      "count": 6
+    }
+  ]
+}

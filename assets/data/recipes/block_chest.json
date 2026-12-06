@@ -9,7 +9,8 @@
     {
       "type": "block",
       "id": 22,
-      "count": 8
+      "count": 8,
+      "any_planks": true
     }
   ]
 }

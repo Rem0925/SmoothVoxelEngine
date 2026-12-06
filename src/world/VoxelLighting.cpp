@@ -51,7 +51,7 @@ void compute_chunk_lighting(const LightCache& cache, uint8_t* out_light_grid) {
         if (b == Config::AIR && d < Config::ISO_SURFACE) return 0;
         if (b == Config::WATER) return 1;
         if (b == Config::LAVA) return 0;
-        if (b == Config::TALL_GRASS || b == Config::TORCH || b == Config::RED_MUSHROOM || b == Config::BROWN_MUSHROOM || b == Config::DEAD_BUSH) return 0;
+        if (Config::is_plant_block(b) || b == Config::TORCH) return 0;
 
         if (exists_lut[b]) {
             if (is_terrain_lut[b]) {

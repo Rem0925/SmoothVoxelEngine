@@ -1,0 +1,21 @@
+{
+  "id": 33,
+  "name": "Pasto con Luciernagas",
+  "shape": "plant",
+  "hardness": 0.0,
+  "transparent": true,
+  "is_grass": false,
+  "is_waving": true,
+  "tool": {
+    "ideal": "none",
+    "required_tool": "none",
+    "required_tier": 0
+  },
+  "drop": {
+    "id": 33,
+    "is_item": false
+  },
+  "textures": {
+    "default": "block/firefly_grass"
+  }
+}

@@ -735,7 +735,7 @@ void generate(const Config::VoxelData* voxels, const float* custom_density, int 
                                 for (int dy = 0; dy <= 1; dy++) {
                                     for (int dz = 0; dz <= 1; dz++) {
                                         uint8_t b = get_raw_block(base_x + dx, base_y + dy, base_z + dz);
-                                        if (b == 255 || Config::is_fluid_block(b) || b == Config::TALL_GRASS || b == Config::AIR) continue;
+                                        if (b == 255 || Config::is_fluid_block(b) || b == Config::TALL_GRASS || b == Config::FIREFLY_GRASS || b == Config::AIR) continue;
                                         if (lut[b].exists) {
                                             if (!lut[b].is_waving) return false;
                                             has_waving = true;

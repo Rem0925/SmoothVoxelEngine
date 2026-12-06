@@ -1,0 +1,48 @@
+{
+  "id": 37,
+  "name": "Escalera de Abedul",
+  "shape": "stairs",
+  "hardness": 2.0,
+  "transparent": false,
+  "is_waving": false,
+  "tool": {
+    "ideal": "axe",
+    "required_tool": "none",
+    "required_tier": 0
+  },
+  "drop": {
+    "id": 37,
+    "is_item": false
+  },
+  "icon": "block/birch_stairs_icon",
+  "textures": {
+    "default": "block/birch_planks"
+  },
+  "elements": [
+    {
+      "name": "base",
+      "from": [0, 0, 0],
+      "to": [16, 8, 16],
+      "faces": {
+        "up": { "texture": "#default" },
+        "down": { "texture": "#default", "cullface": "down" },
+        "north": { "texture": "#default" },
+        "south": { "texture": "#default" },
+        "west": { "texture": "#default" },
+        "east": { "texture": "#default" }
+      }
+    },
+    {
+      "name": "step",
+      "from": [0, 8, 0],
+      "to": [16, 16, 8],
+      "faces": {
+        "up": { "texture": "#default" },
+        "south": { "texture": "#default" },
+        "north": { "texture": "#default" },
+        "west": { "texture": "#default" },
+        "east": { "texture": "#default" }
+      }
+    }
+  ]
+}

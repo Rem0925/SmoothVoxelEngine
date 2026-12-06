@@ -15,7 +15,7 @@
     "id": 27,
     "is_item": false
   },
-  "icon": "block/oak_door_top",
+  "icon": "block/oak_door_icon",
   "textures": {
     "default": "block/oak_door_bottom",
     "top": "block/oak_door_top",

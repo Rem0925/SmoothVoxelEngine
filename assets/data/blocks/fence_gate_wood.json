@@ -1,0 +1,26 @@
+{
+  "id": 35,
+  "name": "Puerta de Valla",
+  "shape": "fence_gate",
+  "hardness": 2.0,
+  "transparent": true,
+  "is_waving": false,
+  "light_filter": 1,
+  "tool": {
+    "ideal": "axe",
+    "required_tool": "none",
+    "required_tier": 0
+  },
+  "drop": {
+    "id": 35,
+    "is_item": false
+  },
+  "icon": "block/oak_fence_gate_icon",
+  "textures": {
+    "default": "block/oak_fence_post",
+    "top": "block/oak_fence_post_top",
+    "bottom": "block/oak_fence_post_top",
+    "front": "block/oak_fence_rail",
+    "back": "block/oak_fence_gate_panel"
+  }
+}

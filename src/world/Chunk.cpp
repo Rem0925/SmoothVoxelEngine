@@ -61,6 +61,8 @@ int8_t quantize_i8(float val) {
 
 PackedTerrainVertex make_terrain_vert(Vector3 p, Vector3 n, Vector2 uv1, Vector2 uv2, Color c) {
     uint8_t flags = 0;
+    if (uv1.x > 25.0f) { flags |= 16u; uv1.x -= 30.0f; }
+    if (uv1.y > 25.0f) { flags |= 32u; uv1.y -= 30.0f; }
     if (uv1.x > 5.0f) { flags |= 1u; uv1.x -= 10.0f; }
     if (uv2.x > 5.0f) { flags |= 2u; uv2.x -= 10.0f; }
     if (uv1.y > 5.0f) { flags |= 4u; uv1.y -= 10.0f; }
@@ -108,6 +110,8 @@ void append_packed_terrain_tris(
         Vector2 u2[3] = { uv2_src[i], uv2_src[i + 1], uv2_src[i + 2] };
         uint8_t flags[3] = { 0, 0, 0 };
         for (int k = 0; k < 3; ++k) {
+            if (u1[k].x > 25.0f) { flags[k] |= 16u; u1[k].x -= 30.0f; }
+            if (u1[k].y > 25.0f) { flags[k] |= 32u; u1[k].y -= 30.0f; }
             if (u1[k].x > 5.0f) { flags[k] |= 1u; u1[k].x -= 10.0f; }
             if (u2[k].x > 5.0f) { flags[k] |= 2u; u2[k].x -= 10.0f; }
             if (u1[k].y > 5.0f) { flags[k] |= 4u; u1[k].y -= 10.0f; }
@@ -345,24 +349,43 @@ void Chunk::generate_thread() {
     if (!loaded) {
         int seed_offset = static_cast<int>(static_cast<uint32_t>(Config::WORLD_SEED) * 1000U);
         
+        constexpr int TREE_PAD = 5;
+        constexpr int EXT_PAD = TREE_PAD + 1;
+        constexpr int EXT_W = CHUNK_SIZE + 1 + 2 * EXT_PAD;
+        auto ext_idx = [&](int lx, int lz) -> int {
+            return (lz + EXT_PAD) * EXT_W + (lx + EXT_PAD);
+        };
+
         std::vector<int> top_solid_y( (CHUNK_SIZE + 1) * (CHUNK_SIZE + 1), 0 );
         std::vector<bool> has_solid( (CHUNK_SIZE + 1) * (CHUNK_SIZE + 1), false );
         std::vector<BiomeConfig> col_biomes( (CHUNK_SIZE + 1) * (CHUNK_SIZE + 1) );
         std::vector<bool> cave_air( (CHUNK_SIZE + 1) * GRID_Y * (CHUNK_SIZE + 1), false );
         std::vector<float> river_cols( (CHUNK_SIZE + 1) * (CHUNK_SIZE + 1), 0.0f );
         std::vector<bool> alpine_cols( (CHUNK_SIZE + 1) * (CHUNK_SIZE + 1), false );
+
+        std::vector<int> ext_top(EXT_W * EXT_W, 0);
+        std::vector<bool> ext_has_solid(EXT_W * EXT_W, false);
+        std::vector<bool> ext_top_caved(EXT_W * EXT_W, false);
+        std::vector<BiomeConfig> ext_biomes(EXT_W * EXT_W);
+        std::vector<float> ext_river(EXT_W * EXT_W, 0.0f);
+        std::vector<bool> ext_alpine(EXT_W * EXT_W, false);
+        std::vector<bool> ext_water_col(EXT_W * EXT_W, false);
+        std::vector<bool> ext_shore_col(EXT_W * EXT_W, false);
+        std::vector<uint8_t> ext_surf_block(EXT_W * EXT_W, Config::AIR);
         const int ALPINE_LAKE_Y = 70;
 
         Caves::CaveMap cave_map;
         cave_map.generate(cx, cz, (uint32_t)Config::WORLD_SEED);
 
-        for (int lx = 0; lx <= CHUNK_SIZE; ++lx) {
-            for (int lz = 0; lz <= CHUNK_SIZE; ++lz) {
+        for (int lx = -EXT_PAD; lx <= CHUNK_SIZE + EXT_PAD; ++lx) {
+            for (int lz = -EXT_PAD; lz <= CHUNK_SIZE + EXT_PAD; ++lz) {
+                const bool in_inner = (lx >= 0 && lx <= CHUNK_SIZE && lz >= 0 && lz <= CHUNK_SIZE);
+                const int eidx = ext_idx(lx, lz);
                 double wx = cx * CHUNK_SIZE + lx;
                 double wz = cz * CHUNK_SIZE + lz;
                 
                 BiomeConfig biome = Biome::get_biome_at(wx, wz, seed_offset);
-                col_biomes[lz * (CHUNK_SIZE + 1) + lx] = biome;
+                ext_biomes[eidx] = biome;
 
                 double sx = wx + seed_offset;
                 double sz = wz + seed_offset;
@@ -389,21 +412,23 @@ void Chunk::generate_thread() {
                 float base_h = (float)raw_h; // 100% suave, sin saltos de redondeo
 
                 // --- Rios conectados: el contorno n==0 de un ruido 2D forma cauces continuos y sinuosos ---
+                float river_w = 0.0f;
                 {
                     double n_river = std::abs(pnoise3(sx * 0.0016, 910.0, sz * 0.0016, 2, 0.5));
                     float rt = 1.0f - std::clamp((float)((n_river - 0.010) / 0.040), 0.0f, 1.0f);
                     rt = rt * rt * (3.0f - 2.0f * rt);
                     bool river_biome = (biome.type != BIOME_OCEAN && biome.type != BIOME_MOUNTAINS);
                     float lowland = 1.0f - std::clamp((base_h - (WATER_LEVEL + 5.0f)) / 9.0f, 0.0f, 1.0f);
-                    float river_w = river_biome ? rt * lowland : 0.0f;
+                    river_w = river_biome ? rt * lowland : 0.0f;
                     if (river_w > 0.0f) {
                         float bed = WATER_LEVEL - 2.6f;
                         if (base_h > bed) base_h = base_h + (bed - base_h) * river_w;
                     }
-                    river_cols[lz * (CHUNK_SIZE + 1) + lx] = river_w;
+                    ext_river[eidx] = river_w;
                 }
 
                 // --- Lagos alpinos: cuencas suaves en macizos altos rellenas hasta ALPINE_LAKE_Y ---
+                bool is_alpine = false;
                 {
                     double n_alp = pnoise3(sx * 0.0065, 1300.0, sz * 0.0065, 2, 0.5);
                     float at = std::clamp((float)((n_alp - 0.22) / 0.22), 0.0f, 1.0f);
@@ -412,52 +437,91 @@ void Chunk::generate_thread() {
                     float aw = (biome.type == BIOME_MOUNTAINS) ? at * high : 0.0f;
                     if (aw > 0.0f) {
                         base_h = base_h + ((ALPINE_LAKE_Y - 3.0f) - base_h) * aw;
-                        if (aw > 0.45f) alpine_cols[lz * (CHUNK_SIZE + 1) + lx] = true;
+                        if (aw > 0.45f) is_alpine = true;
                     }
+                    ext_alpine[eidx] = is_alpine;
                 }
-                
-                int highest_y = 0;
 
-                for (int y = 0; y < GRID_Y; ++y) {
-                    float n3d = pnoise3(sx * 0.05f, y * 0.05f, sz * 0.05f, 2, 0.4f);
-                    
-                    float true_depth = (base_h - y) + (n3d * 2.5f);
-                    float d = true_depth;
-                    
-                    if (y == 0) d = 1.0f;
-                    if (y == GRID_Y - 1) d = -1.0f;
-                    
-                    d = std::max(-1.0f, std::min(1.0f, d));
-                    
-                    // Determinar la cota real de la superficie del terreno antes de tallar cuevas
-                    if (d >= ISO_SURFACE) {
-                        highest_y = y;
-                        has_solid[lz * (CHUNK_SIZE + 1) + lx] = true;
+                int highest_y = 0;
+                bool found_solid = false;
+
+                if (in_inner) {
+                    int inner_idx = lz * (CHUNK_SIZE + 1) + lx;
+                    col_biomes[inner_idx] = biome;
+                    river_cols[inner_idx] = river_w;
+                    alpine_cols[inner_idx] = is_alpine;
+
+                    for (int y = 0; y < GRID_Y; ++y) {
+                        float n3d = pnoise3(sx * 0.05f, y * 0.05f, sz * 0.05f, 2, 0.4f);
+                        float d = (base_h - y) + (n3d * 2.5f);
+                        if (y == 0) d = 1.0f;
+                        if (y == GRID_Y - 1) d = -1.0f;
+                        d = std::max(-1.0f, std::min(1.0f, d));
+
+                        if (d >= ISO_SURFACE) {
+                            highest_y = y;
+                            found_solid = true;
+                        }
+
+                        bool in_cave = false;
+                        if (y >= 3 && y <= 72) {
+                            in_cave = cave_map.is_cave_at((float)wx, (float)y, (float)wz, base_h, seed_offset);
+                        }
+
+                        float bedrock_noise = pnoise3(sx * 0.3f, y * 0.3f, sz * 0.3f, 1, 0.5f);
+                        if (y <= 1 || (y <= 4 && bedrock_noise > -0.2f)) {
+                            d = 1.0f;
+                            in_cave = false;
+                        }
+
+                        if (in_cave) {
+                            d = -1.0f;
+                            cave_air[get_idx(lx, y, lz)] = true;
+                        } else {
+                            cave_air[get_idx(lx, y, lz)] = false;
+                        }
+                        voxels[get_idx(lx, y, lz)].density = d;
                     }
-                    
-                    // Comprobación de cuevas subterráneas limpias y contiguas en 3D
-                    bool in_cave = false;
-                    if (y >= 3 && y <= 72) {
-                        in_cave = cave_map.is_cave_at((float)wx, (float)y, (float)wz, base_h, seed_offset);
+                    top_solid_y[inner_idx] = highest_y;
+                    has_solid[inner_idx] = found_solid;
+                    ext_top_caved[eidx] = cave_air[get_idx(lx, highest_y, lz)];
+                } else {
+                    int y_scan_top = std::min(GRID_Y - 2, (int)std::ceil(base_h) + 4);
+                    for (int y = y_scan_top; y >= 0; --y) {
+                        float n3d = pnoise3(sx * 0.05f, y * 0.05f, sz * 0.05f, 2, 0.4f);
+                        float d = (base_h - y) + (n3d * 2.5f);
+                        if (y == 0) d = 1.0f;
+                        if (d >= ISO_SURFACE) {
+                            highest_y = y;
+                            found_solid = true;
+                            break;
+                        }
                     }
-                    
-                    // Límite de Bedrock irregular para que se vea bien
-                    float bedrock_noise = pnoise3(sx * 0.3f, y * 0.3f, sz * 0.3f, 1, 0.5f);
-                    if (y <= 1 || (y <= 4 && bedrock_noise > -0.2f)) {
-                        d = 1.0f;
-                        in_cave = false; // Evitar huecos en el piso de bedrock
+                    bool top_caved = false;
+                    if (highest_y >= 3 && highest_y <= 72) {
+                        top_caved = cave_map.is_cave_at((float)wx, (float)highest_y, (float)wz, base_h, seed_offset);
                     }
-                    
-                    if (in_cave) {
-                        d = -1.0f; // Bloque de aire / vacío puro
-                        cave_air[get_idx(lx, y, lz)] = true;
-                    } else {
-                        cave_air[get_idx(lx, y, lz)] = false;
+                    if (highest_y <= 4) {
+                        float bedrock_noise = pnoise3(sx * 0.3f, highest_y * 0.3f, sz * 0.3f, 1, 0.5f);
+                        if (highest_y <= 1 || bedrock_noise > -0.2f) top_caved = false;
                     }
-                    
-                    voxels[get_idx(lx, y, lz)].density = d;
+                    ext_top_caved[eidx] = top_caved;
+
+                    int water_cap = is_alpine ? std::max((int)WATER_LEVEL, ALPINE_LAKE_Y) : (int)WATER_LEVEL;
+                    if (highest_y <= water_cap) {
+                        for (int wy = highest_y; wy <= water_cap; ++wy) {
+                            bool empty_here = (wy > highest_y) || top_caved;
+                            if (!empty_here) continue;
+                            bool wc = (wy >= 3 && wy <= 72) && cave_map.is_cave_at((float)wx, (float)wy, (float)wz, base_h, seed_offset);
+                            if (!wc) {
+                                ext_water_col[eidx] = true;
+                                break;
+                            }
+                        }
+                    }
                 }
-                top_solid_y[lz * (CHUNK_SIZE + 1) + lx] = highest_y;
+                ext_top[eidx] = highest_y;
+                ext_has_solid[eidx] = found_solid;
             }
         }
 
@@ -467,20 +531,18 @@ void Chunk::generate_thread() {
         for (int lx = 0; lx <= CHUNK_SIZE; ++lx) {
             for (int lz = 0; lz <= CHUNK_SIZE; ++lz) {
                 int col_idx = lz * (CHUNK_SIZE + 1) + lx;
+                int eidx = ext_idx(lx, lz);
                 int top = top_solid_y[col_idx];
                 bool solid_exists = has_solid[col_idx];
                 const BiomeConfig& biome = col_biomes[col_idx];
                 
-                // Calcular pendiente local con vecinos
+                // Calcular pendiente local con vecinos globales (sin artefacto de clamp en bordes)
                 int max_slope = 0;
                 for (int dx = -1; dx <= 1; dx++) {
                     for (int dz = -1; dz <= 1; dz++) {
-                        int nx = std::clamp(lx + dx, 0, CHUNK_SIZE);
-                        int nz = std::clamp(lz + dz, 0, CHUNK_SIZE);
-                        max_slope = std::max(max_slope, std::abs(top - top_solid_y[nz * (CHUNK_SIZE + 1) + nx]));
+                        max_slope = std::max(max_slope, std::abs(top - ext_top[ext_idx(lx + dx, lz + dz)]));
                     }
                 }
-                // Acantilado de roca solo si es fuerte pendiente vertical o pico extremo (>108)
                 bool is_steep_cliff = (biome.type == BIOME_MOUNTAINS && (max_slope >= 3 || top > 108));
                 
                 for (int y = 0; y < GRID_Y; ++y) {
@@ -496,20 +558,20 @@ void Chunk::generate_thread() {
                                 if (y > top - 3 && y <= top) {
                                     voxels[i].block = Config::SAND;
                                 } else if (y > top - 6 && y <= top - 3) {
-                                    voxels[i].block = Config::GRAVEL; // Grava bajo la arena marina
+                                    voxels[i].block = Config::GRAVEL;
                                 }
                             } else if (biome.type == BIOME_DESERT) {
                                 if (y > top - 3 && y <= top) {
                                     voxels[i].block = Config::SAND;
                                 } else if (y > top - 7 && y <= top - 3) {
-                                    voxels[i].block = Config::RED_CLAY; // Arcilla roja en el desierto
+                                    voxels[i].block = Config::RED_CLAY;
                                 }
                             } else {
                                 float rw = river_cols[col_idx];
                                 if (rw > 0.55f && y > top - 3 && y <= top) {
-                                    voxels[i].block = Config::GRAVEL; // Lecho del rio
+                                    voxels[i].block = Config::GRAVEL;
                                 } else if (rw > 0.18f && top <= (int)WATER_LEVEL + 1 && y > top - 3 && y <= top) {
-                                    voxels[i].block = Config::SAND; // Orillas arenosas
+                                    voxels[i].block = Config::SAND;
                                 } else if (y > top - 2 && y <= top) {
                                     voxels[i].block = biome.surface_block;
                                 } else if (y > top - 6 && y <= top - 2) {
@@ -523,34 +585,64 @@ void Chunk::generate_thread() {
                         voxels[i].block = WATER;
                         is_water[i] = true;
                         water_columns[col_idx] = true;
+                        ext_water_col[eidx] = true;
                     } else if (alpine_cols[col_idx] && y <= ALPINE_LAKE_Y && voxels[i].density < ISO_SURFACE && y >= top && !cave_air[i]) {
                         voxels[i].block = WATER;
                         is_water[i] = true;
                         water_columns[col_idx] = true;
+                        ext_water_col[eidx] = true;
                     }
                 }
             }
         }
 
-        std::vector<bool> shore_columns( (CHUNK_SIZE + 1) * (CHUNK_SIZE + 1), false );
-        for (int lx = 0; lx <= CHUNK_SIZE; ++lx) {
-            for (int lz = 0; lz <= CHUNK_SIZE; ++lz) {
-                if (water_columns[lz * (CHUNK_SIZE+1) + lx]) {
-                    for (int dx = -1; dx <= 1; dx++) {
-                        for (int dz = -1; dz <= 1; dz++) {
-                            int nx = lx + dx, nz = lz + dz;
-                            if (nx >= 0 && nx <= CHUNK_SIZE && nz >= 0 && nz <= CHUNK_SIZE) {
-                                shore_columns[nz * (CHUNK_SIZE+1) + nx] = true;
-                            }
+        // Propagar columna costera sobre toda la vecindad de arboles [-TREE_PAD .. CHUNK_SIZE + TREE_PAD]
+        for (int lx = -TREE_PAD; lx <= CHUNK_SIZE + TREE_PAD; ++lx) {
+            for (int lz = -TREE_PAD; lz <= CHUNK_SIZE + TREE_PAD; ++lz) {
+                int eidx = ext_idx(lx, lz);
+                bool has_adj_water = false;
+                for (int dx = -1; dx <= 1 && !has_adj_water; ++dx) {
+                    for (int dz = -1; dz <= 1; ++dz) {
+                        if (ext_water_col[ext_idx(lx + dx, lz + dz)]) {
+                            has_adj_water = true;
+                            break;
                         }
                     }
                 }
+                ext_shore_col[eidx] = has_adj_water;
+
+                int top = ext_top[eidx];
+                const BiomeConfig& biome = ext_biomes[eidx];
+                uint8_t sb = Config::AIR;
+                if (ext_has_solid[eidx] && !ext_top_caved[eidx]) {
+                    int max_slope = 0;
+                    for (int dx = -1; dx <= 1; dx++) {
+                        for (int dz = -1; dz <= 1; dz++) {
+                            max_slope = std::max(max_slope, std::abs(top - ext_top[ext_idx(lx + dx, lz + dz)]));
+                        }
+                    }
+                    bool is_steep_cliff = (biome.type == BIOME_MOUNTAINS && (max_slope >= 3 || top > 108));
+                    if (is_steep_cliff) {
+                        sb = STONE;
+                    } else if (biome.type == BIOME_OCEAN || biome.type == BIOME_BEACH || biome.type == BIOME_DESERT) {
+                        sb = Config::SAND;
+                    } else {
+                        float rw = ext_river[eidx];
+                        if (rw > 0.55f) sb = Config::GRAVEL;
+                        else if (rw > 0.18f && top <= (int)WATER_LEVEL + 1) sb = Config::SAND;
+                        else sb = biome.surface_block;
+                    }
+                    if (sb == GRASS && (top < (int)WATER_LEVEL || has_adj_water)) {
+                        sb = (biome.type == BIOME_BEACH || biome.type == BIOME_DESERT || biome.type == BIOME_OCEAN) ? Config::SAND : Config::DIRT;
+                    }
+                }
+                ext_surf_block[eidx] = sb;
             }
         }
 
         for (int lx = 0; lx <= CHUNK_SIZE; ++lx) {
             for (int lz = 0; lz <= CHUNK_SIZE; ++lz) {
-                bool is_shore = shore_columns[lz * (CHUNK_SIZE + 1) + lx];
+                bool is_shore = ext_shore_col[ext_idx(lx, lz)];
                 const BiomeConfig& biome = col_biomes[lz * (CHUNK_SIZE + 1) + lx];
                 for (int y = 0; y < GRID_Y; ++y) {
                     int i = get_idx(lx, y, lz);
@@ -665,17 +757,19 @@ void Chunk::generate_thread() {
             }
         }
 
-        // Arboles (Roble y Abedul)
-        for (int lx = 3; lx < CHUNK_SIZE - 3; ++lx) {
-            for (int lz = 3; lz < CHUNK_SIZE - 3; ++lz) {
-                int col_idx = lz * (CHUNK_SIZE + 1) + lx;
-                int top = top_solid_y[col_idx];
-                const BiomeConfig& biome = col_biomes[col_idx];
+        // Arboles (Roble y Abedul): recorre vecindad [-TREE_PAD .. CHUNK_SIZE+TREE_PAD] para que
+        // ninguna hoja/rama quede cortada en bordes de chunk y los nodos compartidos coincidan 100%.
+        for (int lx = -TREE_PAD; lx <= CHUNK_SIZE + TREE_PAD; ++lx) {
+            for (int lz = -TREE_PAD; lz <= CHUNK_SIZE + TREE_PAD; ++lz) {
+                int eidx = ext_idx(lx, lz);
+                int top = ext_top[eidx];
+                const BiomeConfig& biome = ext_biomes[eidx];
                 
                 if (top > WATER_LEVEL) {
-                    uint8_t surface_block = voxels[get_idx(lx, top, lz)].block;
+                    uint8_t surface_block = ext_surf_block[eidx];
                     bool can_tree = (surface_block == Config::GRASS && biome.tree_chance > 0);
-                    bool can_cactus = (surface_block == Config::SAND && biome.cactus_chance > 0);
+                    bool can_cactus = (lx >= 0 && lx <= CHUNK_SIZE && lz >= 0 && lz <= CHUNK_SIZE &&
+                                       surface_block == Config::SAND && biome.cactus_chance > 0);
                     
                     if (can_tree || can_cactus) {
                         int g_wx = cx * CHUNK_SIZE + lx;
@@ -1072,15 +1166,17 @@ void Chunk::generate_thread() {
 void Chunk::rebuild_thread() {
     int total_blocks = (CHUNK_SIZE + 1) * GRID_Y * (CHUNK_SIZE + 1);
     std::vector<Config::VoxelData> v_copy(total_blocks);
-    rebuild_running = true;
     int mode;
     for (;;) {
         {
             std::lock_guard<std::mutex> lock(rebuild_mutex);
-            mode = rebuild_mode;
-            rebuild_mode = 0;
+            mode = rebuild_mode.load();
+            if (mode == 0) {
+                rebuild_running.store(false);
+                break;
+            }
+            rebuild_mode.store(0);
         }
-        if (mode == 0) break;
         uint8_t sub_mask = dirty_subchunks_mask.exchange(0);
         (void)sub_mask;
 
@@ -1096,9 +1192,8 @@ void Chunk::rebuild_thread() {
             build_water_mesh(v_copy.data(), lod, 0xFF);
             pack_meshes(1, 0xFF);
         }
+        needs_upload.store(true);
     }
-    rebuild_running = false;
-    needs_upload = true;
 }
 
 void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_t sub_mask) {
@@ -1109,6 +1204,7 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
     std::vector<Vector3> lp_vertices, lp_normals;
     std::vector<Vector2> lp_uvs;
     std::vector<Color> lp_colors;
+    std::vector<PlantHitbox> lp_hitboxes;
 
     std::vector<Vector3> lt_vertices, lt_normals;
     std::vector<Vector2> lt_uvs, lt_uvs2;
@@ -1134,7 +1230,7 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
             if (dx == 0 && dz == 0) {
                 l_cache.chunks[1][1] = voxels_ptr;
             } else {
-                auto nb = g_world->get_chunk_shared(cx + dx, cz + dz);
+                auto nb = g_world ? g_world->get_chunk_shared(cx + dx, cz + dz) : nullptr;
                 if (nb && nb->is_ready.load() && !nb->voxels.empty()) {
                     neighbors[dx + 1][dz + 1] = nb;
                     l_cache.chunks[dx + 1][dz + 1] = nb->voxels.data();
@@ -1190,6 +1286,83 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
 
     // [Water and plants... omitted for brevity, I will update water separately]
     
+    auto emit_plant_cross = [&](uint8_t plant_type, Vector3 base_pos, Color plant_color,
+                                float plant_height, float plant_width,
+                                int vx_w, int vy_w, int vz_w, bool is_placed_flag,
+                                std::vector<Vector3>& out_v, std::vector<Vector3>& out_n,
+                                std::vector<Vector2>& out_uv, std::vector<Color>& out_col,
+                                std::vector<PlantHitbox>& out_hb) {
+        if (Config::BLOCKS.find(plant_type) == Config::BLOCKS.end()) return;
+        const BlockType& bt = Config::BLOCKS.at(plant_type);
+        float tw = 1.0f / (float)Config::TILES_ATLAS_COLS;
+        float th = 1.0f / (float)Config::TILES_ATLAS_ROWS;
+        float sway = bt.is_waving ? 10.0f : 0.0f;
+        float u0 = bt.tex_x * tw;
+        float v0 = ((float)Config::TILES_ATLAS_ROWS - 1.0f - (float)bt.tex_y) * th;
+        float u1 = u0 + tw;
+        float v1 = v0 + th;
+
+        Vector3 up = { 0.0f, 1.0f, 0.0f };
+        Vector3 right = { 1.0f, 0.0f, 0.0f };
+        Vector3 fwd = { 0.0f, 0.0f, 1.0f };
+
+        Vector3 d1 = Vector3Add(Vector3Scale(right, plant_width), Vector3Scale(fwd, plant_width));
+        Vector3 d2 = Vector3Subtract(Vector3Scale(right, plant_width), Vector3Scale(fwd, plant_width));
+        Vector3 ht = Vector3Scale(up, plant_height);
+
+        Vector3 q1_v[] = {
+            Vector3Subtract(base_pos, d1),
+            Vector3Add(base_pos, d1),
+            Vector3Add(Vector3Add(base_pos, d1), ht),
+            Vector3Add(Vector3Subtract(base_pos, d1), ht)
+        };
+        Vector3 q2_v[] = {
+            Vector3Add(base_pos, d2),
+            Vector3Subtract(base_pos, d2),
+            Vector3Add(Vector3Subtract(base_pos, d2), ht),
+            Vector3Add(Vector3Add(base_pos, d2), ht)
+        };
+
+        bool is_foliage_plant = (plant_type == Config::TALL_GRASS);
+        float foliage_offset = is_foliage_plant ? 10.0f : 0.0f;
+        Vector2 uvs[] = {
+            {u1, v1 + foliage_offset},
+            {u0, v1 + foliage_offset},
+            {u0 + sway, v0 + foliage_offset},
+            {u1 + sway, v0 + foliage_offset}
+        };
+
+        float plx = base_pos.x - (float)(cx * CHUNK_SIZE);
+        float ply = base_pos.y + 0.4f;
+        float plz = base_pos.z - (float)(cz * CHUNK_SIZE);
+        auto plant_light = VoxelLighting::sample_smooth_light(local_light_grid.data(), CHUNK_SIZE + 1, GRID_Y, CHUNK_SIZE + 1, plx, ply, plz, {0, 1, 0});
+        Vector3 nor = { 1.0f, plant_light.sunlight, plant_light.blocklight };
+
+        auto add_quad = [&](Vector3* v) {
+            out_v.push_back(v[0]); out_v.push_back(v[1]); out_v.push_back(v[2]);
+            out_v.push_back(v[0]); out_v.push_back(v[2]); out_v.push_back(v[3]);
+            for (int j = 0; j < 6; j++) {
+                out_n.push_back(nor);
+                out_col.push_back(plant_color);
+            }
+            out_uv.push_back(uvs[0]); out_uv.push_back(uvs[1]); out_uv.push_back(uvs[2]);
+            out_uv.push_back(uvs[0]); out_uv.push_back(uvs[2]); out_uv.push_back(uvs[3]);
+        };
+        add_quad(q1_v);
+        add_quad(q2_v);
+
+        PlantHitbox ph;
+        ph.base = base_pos;
+        ph.half_w = (plant_type == Config::RED_MUSHROOM || plant_type == Config::BROWN_MUSHROOM) ? 0.24f : 0.32f;
+        ph.height = plant_height;
+        ph.plant_id = plant_type;
+        ph.vx = static_cast<int16_t>(vx_w);
+        ph.vy = static_cast<int16_t>(vy_w);
+        ph.vz = static_cast<int16_t>(vz_w);
+        ph.is_placed = is_placed_flag;
+        out_hb.push_back(ph);
+    };
+
     // Plant / Vegetation Cross-Quad Generation (Pasto Alto, Setas, Arbustos)
     for (size_t i = 0; i < ls_vertices.size(); i += 3) {
         Vector3 n = ls_normals[i];
@@ -1199,9 +1372,18 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
                                (ls_vertices[i].z + ls_vertices[i+1].z + ls_vertices[i+2].z) / 3.0f };
                                
             int lx = std::clamp((int)std::floor(center.x) - cx * CHUNK_SIZE, 0, CHUNK_SIZE);
-            int ly = (int)std::floor(center.y);
+            int ly = std::clamp((int)std::floor(center.y), 0, GRID_Y - 1);
             int lz = std::clamp((int)std::floor(center.z) - cz * CHUNK_SIZE, 0, CHUNK_SIZE);
             
+            int ly_air = (voxels_ptr[get_idx(lx, ly, lz)].density < Config::ISO_SURFACE)
+                ? ly
+                : std::min(ly + 1, GRID_Y - 1);
+            const Config::VoxelData& v_air = voxels_ptr[get_idx(lx, ly_air, lz)];
+            if ((v_air.block == Config::AIR && (v_air.rotation & 0x80) != 0) ||
+                (v_air.block != Config::AIR && v_air.density < Config::ISO_SURFACE)) {
+                continue;
+            }
+
             uint8_t b1 = get_block(lx, ly, lz);
             uint8_t b2 = get_block(lx, ly - 1, lz);
 
@@ -1227,10 +1409,7 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
 
             bool on_grass = (b1 == Config::GRASS || b2 == Config::GRASS);
             bool on_sand  = (b1 == Config::SAND  || b2 == Config::SAND);
-            if (!on_grass && !on_sand && b1 != Config::TALL_GRASS && b2 != Config::TALL_GRASS && 
-                b1 != Config::RED_MUSHROOM && b2 != Config::RED_MUSHROOM && 
-                b1 != Config::BROWN_MUSHROOM && b2 != Config::BROWN_MUSHROOM && 
-                b1 != Config::DEAD_BUSH && b2 != Config::DEAD_BUSH) {
+            if (!on_grass && !on_sand) {
                 continue;
             }
             
@@ -1252,25 +1431,23 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
             Color plant_color = WHITE;
             float plant_height = 0.8f;
             float plant_width = 0.4f;
-            int tile_var = 0;
             
-            if (b1 == Config::TALL_GRASS || b2 == Config::TALL_GRASS) {
-                plant_type = Config::TALL_GRASS;
-                plant_color = plant_grass_tint;
-            } else if (b1 == Config::RED_MUSHROOM || b2 == Config::RED_MUSHROOM) {
-                plant_type = Config::RED_MUSHROOM;
-                plant_height = 0.55f;
-            } else if (b1 == Config::BROWN_MUSHROOM || b2 == Config::BROWN_MUSHROOM) {
-                plant_type = Config::BROWN_MUSHROOM;
-                plant_height = 0.55f;
-            } else if (b1 == Config::DEAD_BUSH || b2 == Config::DEAD_BUSH) {
-                plant_type = Config::DEAD_BUSH;
-                plant_height = 0.7f;
-            } else if (on_grass) {
+            if (on_grass) {
                 if (hash < biome.tall_grass_chance) {
-                    plant_type = Config::TALL_GRASS;
-                    plant_color = plant_grass_tint;
-                    tile_var = hash % 3;
+                    int px_c = cell_x >> 4;
+                    int pz_c = cell_z >> 4;
+                    uint32_t patch_h = (static_cast<uint32_t>(px_c) * 1597334677U) ^
+                                       (static_cast<uint32_t>(pz_c) * 3812015801U) ^
+                                       (static_cast<uint32_t>(seed_offset) * 2654435761U);
+                    patch_h = (patch_h ^ (patch_h >> 15)) * 2246822519U;
+                    patch_h ^= (patch_h >> 13);
+                    if ((patch_h % 100U) < 12U && ((ph >> 8) % 100U) < 35U) {
+                        plant_type = Config::FIREFLY_GRASS;
+                        plant_color = WHITE;
+                    } else {
+                        plant_type = Config::TALL_GRASS;
+                        plant_color = plant_grass_tint;
+                    }
                 } else if (hash < biome.tall_grass_chance + biome.red_mushroom_chance) {
                     plant_type = Config::RED_MUSHROOM;
                     plant_height = 0.55f;
@@ -1286,67 +1463,9 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
             }
             
             if (plant_type != Config::AIR) {
-                BlockType bt = Config::BLOCKS.at(plant_type);
-                float tw = 1.0f / (float)Config::TILES_ATLAS_COLS;
-                float th = 1.0f / (float)Config::TILES_ATLAS_ROWS;
-                float sway = bt.is_waving ? 10.0f : 0.0f;
-                float u0 = bt.tex_x * tw;
-                float v0 = ((float)Config::TILES_ATLAS_ROWS - 1.0f - (float)bt.tex_y) * th;
-                float u1 = u0 + tw;
-                float v1 = v0 + th;
-                
-                Vector3 base = center;
-                Vector3 up = { 0.0f, 1.0f, 0.0f };
-                Vector3 right = { 1.0f, 0.0f, 0.0f };
-                Vector3 fwd = { 0.0f, 0.0f, 1.0f };
-                
-                Vector3 d1 = Vector3Add(Vector3Scale(right, plant_width), Vector3Scale(fwd, plant_width));
-                Vector3 d2 = Vector3Subtract(Vector3Scale(right, plant_width), Vector3Scale(fwd, plant_width));
-                Vector3 ht = Vector3Scale(up, plant_height);
-                
-                Vector3 q1_v[] = {
-                    Vector3Subtract(base, d1),
-                    Vector3Add(base, d1),
-                    Vector3Add(Vector3Add(base, d1), ht),
-                    Vector3Add(Vector3Subtract(base, d1), ht)
-                };
-                
-                Vector3 q2_v[] = {
-                    Vector3Add(base, d2),
-                    Vector3Subtract(base, d2),
-                    Vector3Add(Vector3Subtract(base, d2), ht),
-                    Vector3Add(Vector3Add(base, d2), ht)
-                };
-                
-                bool is_foliage_plant = (plant_type == Config::TALL_GRASS);
-                float foliage_offset = is_foliage_plant ? 10.0f : 0.0f;
-                
-                Vector2 uvs[] = { 
-                    {u1, v1 + foliage_offset}, 
-                    {u0, v1 + foliage_offset}, 
-                    {u0 + sway, v0 + foliage_offset}, 
-                    {u1 + sway, v0 + foliage_offset} 
-                };
-                float plx = center.x - (float)(cx * CHUNK_SIZE);
-                float ply = center.y + 0.4f;
-                float plz = center.z - (float)(cz * CHUNK_SIZE);
-                auto plant_light = VoxelLighting::sample_smooth_light(local_light_grid.data(), CHUNK_SIZE + 1, GRID_Y, CHUNK_SIZE + 1, plx, ply, plz, {0, 1, 0});
-                Vector3 nor = { 1.0f, plant_light.sunlight, plant_light.blocklight };
-                
-                auto add_quad = [&](Vector3* v) {
-                    lp_vertices.push_back(v[0]); lp_vertices.push_back(v[1]); lp_vertices.push_back(v[2]);
-                    lp_vertices.push_back(v[0]); lp_vertices.push_back(v[2]); lp_vertices.push_back(v[3]);
-                    
-                    for(int j=0; j<6; j++) {
-                        lp_normals.push_back(nor); lp_colors.push_back(plant_color);
-                    }
-                    
-                    lp_uvs.push_back(uvs[0]); lp_uvs.push_back(uvs[1]); lp_uvs.push_back(uvs[2]);
-                    lp_uvs.push_back(uvs[0]); lp_uvs.push_back(uvs[2]); lp_uvs.push_back(uvs[3]);
-                };
-                
-                add_quad(q1_v);
-                add_quad(q2_v);
+                emit_plant_cross(plant_type, center, plant_color, plant_height, plant_width,
+                                 cx * CHUNK_SIZE + lx, ly_air, cz * CHUNK_SIZE + lz, false,
+                                 lp_vertices, lp_normals, lp_uvs, lp_colors, lp_hitboxes);
             }
         }
     }
@@ -1365,6 +1484,7 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
                 subchunks[s].p_normals.clear();
                 subchunks[s].p_uvs.clear();
                 subchunks[s].p_colors.clear();
+                subchunks[s].p_hitboxes.clear();
 
                 subchunks[s].t_vertices.clear();
                 subchunks[s].t_normals.clear();
@@ -1419,6 +1539,46 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
                 subchunks[s].p_colors.push_back(lp_colors[i]);
                 subchunks[s].p_colors.push_back(lp_colors[i+1]);
                 subchunks[s].p_colors.push_back(lp_colors[i+2]);
+            }
+        }
+
+        for (const auto& ph : lp_hitboxes) {
+            int s = std::clamp((int)std::floor((ph.base.y + ph.height * 0.5f) / (float)Config::SUBCHUNK_SIZE), 0, Config::NUM_SUBCHUNKS - 1);
+            if ((sub_mask & (1 << s)) != 0) {
+                subchunks[s].p_hitboxes.push_back(ph);
+            }
+        }
+
+        // Plantas colocadas manualmente por el jugador (SHAPE_PLANT)
+        for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
+            if ((sub_mask & (1 << s)) == 0) continue;
+            int y_start = s * Config::SUBCHUNK_SIZE;
+            int y_end = std::min(GRID_Y, (s + 1) * Config::SUBCHUNK_SIZE);
+            for (int lz = 0; lz < Config::CHUNK_SIZE; ++lz) {
+                for (int ly = y_start; ly < y_end; ++ly) {
+                    for (int lx = 0; lx < Config::CHUNK_SIZE; ++lx) {
+                        uint8_t pb = voxels_ptr[get_idx(lx, ly, lz)].block;
+                        if (!Config::is_plant_block(pb)) continue;
+
+                        float d_hi = voxels_ptr[get_idx(lx, ly, lz)].density;
+                        float d_lo = (ly > 0) ? voxels_ptr[get_idx(lx, ly - 1, lz)].density : 1.0f;
+                        float base_y = (float)ly - 0.5f;
+                        if (d_lo >= Config::ISO_SURFACE && d_hi < Config::ISO_SURFACE && std::abs(d_hi - d_lo) > 1e-4f) {
+                            base_y = static_cast<float>(ly - 1) + (Config::ISO_SURFACE - d_lo) / (d_hi - d_lo) - 0.02f;
+                        }
+                        Vector3 base_pos = {
+                            static_cast<float>(cx * Config::CHUNK_SIZE + lx),
+                            base_y,
+                            static_cast<float>(cz * Config::CHUNK_SIZE + lz)
+                        };
+                        Color p_col = (pb == Config::TALL_GRASS) ? grass_tint_cache[lz * CACHE_SIZE + lx] : WHITE;
+                        float p_h = (pb == Config::RED_MUSHROOM || pb == Config::BROWN_MUSHROOM) ? 0.55f : (pb == Config::DEAD_BUSH ? 0.70f : 0.80f);
+                        emit_plant_cross(pb, base_pos, p_col, p_h, 0.4f,
+                                         cx * Config::CHUNK_SIZE + lx, ly, cz * CHUNK_SIZE + lz, true,
+                                         subchunks[s].p_vertices, subchunks[s].p_normals,
+                                         subchunks[s].p_uvs, subchunks[s].p_colors, subchunks[s].p_hitboxes);
+                    }
+                }
             }
         }
 
@@ -1831,7 +1991,7 @@ void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const u
                 if (b == Config::AIR || b == Config::WATER) continue;
                 if (Config::BLOCKS.find(b) == Config::BLOCKS.end()) continue;
                 const auto& bt = Config::BLOCKS.at(b);
-                if (bt.shape == Config::SHAPE_TERRAIN) continue;
+                if (bt.shape == Config::SHAPE_TERRAIN || bt.shape == Config::SHAPE_PLANT) continue;
 
                 float gx = (float)(cx * Config::CHUNK_SIZE + lx) - 0.5f;
                 float gy = (float)ly - 0.5f;
@@ -1840,7 +2000,7 @@ void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const u
                 int def_tx = bt.tex_x, def_ty = bt.tex_y;
                 uint8_t rot = voxels_ptr[idx].rotation;
 
-                if (!bt.elements.empty()) {
+                if (bt.shape != Config::SHAPE_TORCH && !bt.elements.empty()) {
                     // Modelos 3D nativos definidos por JSON con rotacion
                     uint8_t elem_rot = rot & 3;
 
@@ -1986,48 +2146,387 @@ void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const u
                             }
                         }
                         
-                        add_box(lx, ly, lz,
-                                x0, gy, z0, x1, gy + 1.0f, z1,
-                                def_tx, def_ty, def_tx, def_ty,
-                                def_tx, def_ty, def_tx, def_ty,
-                                def_tx, def_ty, def_tx, def_ty,
-                                false, false, false, false, false, false, true, bt.transparent);
+                        bool is_top_half = (rot & 8) != 0;
+                        int d_tx = (is_top_half && bt.tex_top_x >= 0) ? bt.tex_top_x : def_tx;
+                        int d_ty = (is_top_half && bt.tex_top_y >= 0) ? bt.tex_top_y : def_ty;
+                        int edge_tx = def_tx;
+                        int edge_ty = def_ty;
+
+                        // Orientación consistente: bisagras siempre en el pivote y manilla en el lado que abre (en ambas caras)
+                        bool panel_faces_z = ((facing & 1) == 0) ? !is_open : is_open;
+                        bool mirror_handles = false;
+                        if (!is_open) {
+                            mirror_handles = (facing == 2 || facing == 3);
+                        } else {
+                            mirror_handles = (facing == 1 || facing == 2);
+                        }
+
+                        auto door_face = [&](Vector3 v0, Vector3 v1, Vector3 v2, Vector3 v3,
+                                             int nx, int ny, int nz, int f_tx, int f_ty,
+                                             float u0_16, float v0_16, float u1_16, float v1_16) {
+                            auto ls = sample_face_light(lx, ly, lz, nx, ny, nz);
+                            add_quad_sub(v0, v1, v2, v3, 1.0f, 1.0f, 1.0f, 1.0f,
+                                         ls.sunlight, ls.blocklight, f_tx, f_ty,
+                                         u0_16, v0_16, u1_16, v1_16, bt.transparent);
+                        };
+
+                        float y0 = gy, y1 = gy + 1.0f;
+                        // Top (+Y) y Bottom (-Y): cantos limpios de madera sólida del centro
+                        door_face({x0, y1, z1}, {x1, y1, z1}, {x1, y1, z0}, {x0, y1, z0}, lx, ly + 1, lz, edge_tx, edge_ty, 4.0f, 4.0f, 12.0f, 12.0f);
+                        door_face({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, lx, ly - 1, lz, edge_tx, edge_ty, 4.0f, 4.0f, 12.0f, 12.0f);
+
+                        if (panel_faces_z) {
+                            float fu0 = mirror_handles ? 16.0f : 0.0f;
+                            float fu1 = mirror_handles ? 0.0f  : 16.0f;
+                            float bu0 = mirror_handles ? 0.0f  : 16.0f;
+                            float bu1 = mirror_handles ? 16.0f : 0.0f;
+                            // Caras anchas (+Z y -Z) con manilla y bisagra alineadas
+                            door_face({x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}, lx, ly, lz + 1, d_tx, d_ty, fu0, 0.0f, fu1, 16.0f);
+                            door_face({x1, y0, z0}, {x0, y0, z0}, {x0, y1, z0}, {x1, y1, z0}, lx, ly, lz - 1, d_tx, d_ty, bu0, 0.0f, bu1, 16.0f);
+                            // Cantos estrechos (+X y -X) en madera sólida
+                            door_face({x1, y0, z1}, {x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}, lx + 1, ly, lz, edge_tx, edge_ty, 4.0f, 4.0f, 12.0f, 12.0f);
+                            door_face({x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}, {x0, y1, z0}, lx - 1, ly, lz, edge_tx, edge_ty, 4.0f, 4.0f, 12.0f, 12.0f);
+                        } else {
+                            float lu0 = mirror_handles ? 16.0f : 0.0f;
+                            float lu1 = mirror_handles ? 0.0f  : 16.0f;
+                            float ru0 = mirror_handles ? 0.0f  : 16.0f;
+                            float ru1 = mirror_handles ? 16.0f : 0.0f;
+                            // Caras anchas (+X y -X) con manilla y bisagra alineadas
+                            door_face({x1, y0, z1}, {x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}, lx + 1, ly, lz, d_tx, d_ty, ru0, 0.0f, ru1, 16.0f);
+                            door_face({x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}, {x0, y1, z0}, lx - 1, ly, lz, d_tx, d_ty, lu0, 0.0f, lu1, 16.0f);
+                            // Cantos estrechos (+Z y -Z) en madera sólida
+                            door_face({x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}, lx, ly, lz + 1, edge_tx, edge_ty, 4.0f, 4.0f, 12.0f, 12.0f);
+                            door_face({x1, y0, z0}, {x0, y0, z0}, {x0, y1, z0}, {x1, y1, z0}, lx, ly, lz - 1, edge_tx, edge_ty, 4.0f, 4.0f, 12.0f, 12.0f);
+                        }
                         break;
                     }
                     case Config::SHAPE_FENCE: {
+                        int post_tx = def_tx, post_ty = def_ty;
+                        int top_tx  = (bt.tex_top_x >= 0) ? bt.tex_top_x : post_tx;
+                        int top_ty  = (bt.tex_top_y >= 0) ? bt.tex_top_y : post_ty;
+                        int rail_tx = (bt.tex_front_x >= 0) ? bt.tex_front_x : post_tx;
+                        int rail_ty = (bt.tex_front_y >= 0) ? bt.tex_front_y : post_ty;
+
                         // Poste central
                         add_box(lx, ly, lz,
                                 gx + 0.375f, gy, gz + 0.375f, gx + 0.625f, gy + 1.0f, gz + 0.625f,
-                                def_tx, def_ty, def_tx, def_ty,
-                                def_tx, def_ty, def_tx, def_ty,
-                                def_tx, def_ty, def_tx, def_ty,
+                                top_tx, top_ty, top_tx, top_ty,
+                                post_tx, post_ty, post_tx, post_ty,
+                                post_tx, post_ty, post_tx, post_ty,
                                 false, false, false, false, false, false, true);
                         
-                        auto is_fence_or_solid = [&](int x, int y, int z) {
-                            if (x < 0 || x > Config::CHUNK_SIZE || y < 0 || y >= Config::GRID_Y || z < 0 || z > Config::CHUNK_SIZE) return false;
-                            uint8_t nb_b = voxels_ptr[get_idx(x, y, z)].block;
+                        auto can_fence_connect = [&](int x, int y, int z, bool axis_x) -> bool {
+                            if (y < 0 || y >= Config::GRID_Y) return false;
+                            uint8_t nb_b = Config::AIR;
+                            uint8_t nb_rot = 0;
+                            if (x >= 0 && x <= Config::CHUNK_SIZE && z >= 0 && z <= Config::CHUNK_SIZE) {
+                                int nb_idx = get_idx(x, y, z);
+                                nb_b = voxels_ptr[nb_idx].block;
+                                nb_rot = voxels_ptr[nb_idx].rotation;
+                            } else {
+                                const Config::VoxelData* n_ptr = nullptr;
+                                int nx = x, nz = z;
+                                if (x < 0) { n_ptr = n_west; nx = x + Config::CHUNK_SIZE; }
+                                else if (x > Config::CHUNK_SIZE) { n_ptr = n_east; nx = x - Config::CHUNK_SIZE; }
+                                if (z < 0) { n_ptr = n_north; nz = z + Config::CHUNK_SIZE; }
+                                else if (z > Config::CHUNK_SIZE) { n_ptr = n_south; nz = z - Config::CHUNK_SIZE; }
+                                if (!n_ptr) return false;
+                                int nb_idx = y * (Config::CHUNK_SIZE + 1) * (Config::CHUNK_SIZE + 1) + nz * (Config::CHUNK_SIZE + 1) + nx;
+                                nb_b = n_ptr[nb_idx].block;
+                                nb_rot = n_ptr[nb_idx].rotation;
+                            }
                             if (nb_b == Config::AIR || Config::is_fluid_block(nb_b)) return false;
                             if (Config::BLOCKS.find(nb_b) == Config::BLOCKS.end()) return false;
                             const auto& st = Config::BLOCKS.at(nb_b);
-                            return st.shape == Config::SHAPE_FENCE || st.shape == Config::SHAPE_CUBE;
+                            if (st.shape == Config::SHAPE_FENCE || st.shape == Config::SHAPE_CUBE) return true;
+                            if (st.shape == Config::SHAPE_FENCE_GATE) {
+                                bool gate_along_x = ((nb_rot & 1) == 0);
+                                return gate_along_x == axis_x;
+                            }
+                            return false;
                         };
 
-                        if (is_fence_or_solid(lx + 1, ly, lz)) {
-                            add_box(lx, ly, lz, gx + 0.625f, gy + 0.2f, gz + 0.44f, gx + 1.0f, gy + 0.38f, gz + 0.56f, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, false, false, false, false, false, false, true);
-                            add_box(lx, ly, lz, gx + 0.625f, gy + 0.65f, gz + 0.44f, gx + 1.0f, gy + 0.83f, gz + 0.56f, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, false, false, false, false, false, false, true);
+                        if (can_fence_connect(lx + 1, ly, lz, true)) {
+                            add_box(lx, ly, lz, gx + 0.625f, gy + 0.2f, gz + 0.44f, gx + 1.0f, gy + 0.38f, gz + 0.56f, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, false, false, false, false, false, false, true);
+                            add_box(lx, ly, lz, gx + 0.625f, gy + 0.65f, gz + 0.44f, gx + 1.0f, gy + 0.83f, gz + 0.56f, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, false, false, false, false, false, false, true);
                         }
-                        if (is_fence_or_solid(lx - 1, ly, lz)) {
-                            add_box(lx, ly, lz, gx, gy + 0.2f, gz + 0.44f, gx + 0.375f, gy + 0.38f, gz + 0.56f, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, false, false, false, false, false, false, true);
-                            add_box(lx, ly, lz, gx, gy + 0.65f, gz + 0.44f, gx + 0.375f, gy + 0.83f, gz + 0.56f, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, false, false, false, false, false, false, true);
+                        if (can_fence_connect(lx - 1, ly, lz, true)) {
+                            add_box(lx, ly, lz, gx, gy + 0.2f, gz + 0.44f, gx + 0.375f, gy + 0.38f, gz + 0.56f, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, false, false, false, false, false, false, true);
+                            add_box(lx, ly, lz, gx, gy + 0.65f, gz + 0.44f, gx + 0.375f, gy + 0.83f, gz + 0.56f, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, false, false, false, false, false, false, true);
                         }
-                        if (is_fence_or_solid(lx, ly, lz + 1)) {
-                            add_box(lx, ly, lz, gx + 0.44f, gy + 0.2f, gz + 0.625f, gx + 0.56f, gy + 0.38f, gz + 1.0f, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, false, false, false, false, false, false, true);
-                            add_box(lx, ly, lz, gx + 0.44f, gy + 0.65f, gz + 0.625f, gx + 0.56f, gy + 0.83f, gz + 1.0f, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, false, false, false, false, false, false, true);
+                        if (can_fence_connect(lx, ly, lz + 1, false)) {
+                            add_box(lx, ly, lz, gx + 0.44f, gy + 0.2f, gz + 0.625f, gx + 0.56f, gy + 0.38f, gz + 1.0f, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, false, false, false, false, false, false, true);
+                            add_box(lx, ly, lz, gx + 0.44f, gy + 0.65f, gz + 0.625f, gx + 0.56f, gy + 0.83f, gz + 1.0f, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, false, false, false, false, false, false, true);
                         }
-                        if (is_fence_or_solid(lx, ly, lz - 1)) {
-                            add_box(lx, ly, lz, gx + 0.44f, gy + 0.2f, gz, gx + 0.56f, gy + 0.38f, gz + 0.375f, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, false, false, false, false, false, false, true);
-                            add_box(lx, ly, lz, gx + 0.44f, gy + 0.65f, gz, gx + 0.56f, gy + 0.83f, gz + 0.375f, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, def_tx, def_ty, false, false, false, false, false, false, true);
+                        if (can_fence_connect(lx, ly, lz - 1, false)) {
+                            add_box(lx, ly, lz, gx + 0.44f, gy + 0.2f, gz, gx + 0.56f, gy + 0.38f, gz + 0.375f, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, false, false, false, false, false, false, true);
+                            add_box(lx, ly, lz, gx + 0.44f, gy + 0.65f, gz, gx + 0.56f, gy + 0.83f, gz + 0.375f, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, rail_tx, rail_ty, false, false, false, false, false, false, true);
                         }
+                        break;
+                    }
+                    case Config::SHAPE_FENCE_GATE: {
+                        int post_tx  = def_tx, post_ty = def_ty;
+                        int top_tx   = (bt.tex_top_x >= 0) ? bt.tex_top_x : post_tx;
+                        int top_ty   = (bt.tex_top_y >= 0) ? bt.tex_top_y : post_ty;
+                        int rail_tx  = (bt.tex_front_x >= 0) ? bt.tex_front_x : post_tx;
+                        int rail_ty  = (bt.tex_front_y >= 0) ? bt.tex_front_y : post_ty;
+                        int panel_tx = (bt.tex_back_x >= 0) ? bt.tex_back_x : post_tx;
+                        int panel_ty = (bt.tex_back_y >= 0) ? bt.tex_back_y : post_ty;
+
+                        int facing = rot & 3;
+                        bool is_open = (rot & 4) != 0;
+                        bool along_x = ((facing & 1) == 0);
+
+                        auto gate_box = [&](float x0, float y0, float z0, float x1, float y1, float z1, int side_tx, int side_ty) {
+                            add_box(lx, ly, lz, x0, y0, z0, x1, y1, z1,
+                                    top_tx, top_ty, top_tx, top_ty,
+                                    side_tx, side_ty, side_tx, side_ty,
+                                    side_tx, side_ty, side_tx, side_ty,
+                                    false, false, false, false, false, false, true);
+                        };
+
+                        if (along_x) {
+                            // Postes laterales fijos que conectan con vallas vecinas en +-X
+                            gate_box(gx,         gy + 0.20f, gz + 0.4375f, gx + 0.125f, gy + 0.96f, gz + 0.5625f, post_tx, post_ty);
+                            gate_box(gx + 0.875f, gy + 0.20f, gz + 0.4375f, gx + 1.000f, gy + 0.96f, gz + 0.5625f, post_tx, post_ty);
+
+                            if (!is_open) {
+                                // Hojas izquierda y derecha cerradas + travesaños + montantes centrales
+                                gate_box(gx + 0.125f, gy + 0.20f, gz + 0.445f, gx + 0.485f, gy + 0.38f, gz + 0.555f, rail_tx, rail_ty);
+                                gate_box(gx + 0.125f, gy + 0.65f, gz + 0.445f, gx + 0.485f, gy + 0.83f, gz + 0.555f, rail_tx, rail_ty);
+                                gate_box(gx + 0.375f, gy + 0.38f, gz + 0.450f, gx + 0.485f, gy + 0.65f, gz + 0.550f, panel_tx, panel_ty);
+
+                                gate_box(gx + 0.515f, gy + 0.20f, gz + 0.445f, gx + 0.875f, gy + 0.38f, gz + 0.555f, rail_tx, rail_ty);
+                                gate_box(gx + 0.515f, gy + 0.65f, gz + 0.445f, gx + 0.875f, gy + 0.83f, gz + 0.555f, rail_tx, rail_ty);
+                                gate_box(gx + 0.515f, gy + 0.38f, gz + 0.450f, gx + 0.625f, gy + 0.65f, gz + 0.550f, panel_tx, panel_ty);
+                            } else {
+                                float z_a = (facing == 0) ? (gz + 0.0625f) : (gz + 0.5625f);
+                                float z_b = (facing == 0) ? (gz + 0.4375f) : (gz + 0.9375f);
+                                float s_a = (facing == 0) ? (gz + 0.0625f) : (gz + 0.825f);
+                                float s_b = (facing == 0) ? (gz + 0.175f)  : (gz + 0.9375f);
+                                // Hoja izquierda abierta
+                                gate_box(gx + 0.01f, gy + 0.20f, z_a, gx + 0.12f, gy + 0.38f, z_b, rail_tx, rail_ty);
+                                gate_box(gx + 0.01f, gy + 0.65f, z_a, gx + 0.12f, gy + 0.83f, z_b, rail_tx, rail_ty);
+                                gate_box(gx + 0.015f, gy + 0.38f, s_a, gx + 0.115f, gy + 0.65f, s_b, panel_tx, panel_ty);
+                                // Hoja derecha abierta
+                                gate_box(gx + 0.88f, gy + 0.20f, z_a, gx + 0.99f, gy + 0.38f, z_b, rail_tx, rail_ty);
+                                gate_box(gx + 0.88f, gy + 0.65f, z_a, gx + 0.99f, gy + 0.83f, z_b, rail_tx, rail_ty);
+                                gate_box(gx + 0.885f, gy + 0.38f, s_a, gx + 0.985f, gy + 0.65f, s_b, panel_tx, panel_ty);
+                            }
+                        } else {
+                            // Postes laterales fijos que conectan con vallas vecinas en +-Z
+                            gate_box(gx + 0.4375f, gy + 0.20f, gz,          gx + 0.5625f, gy + 0.96f, gz + 0.125f, post_tx, post_ty);
+                            gate_box(gx + 0.4375f, gy + 0.20f, gz + 0.875f, gx + 0.5625f, gy + 0.96f, gz + 1.000f, post_tx, post_ty);
+
+                            if (!is_open) {
+                                // Hojas cerradas sobre el eje Z
+                                gate_box(gx + 0.445f, gy + 0.20f, gz + 0.125f, gx + 0.555f, gy + 0.38f, gz + 0.485f, rail_tx, rail_ty);
+                                gate_box(gx + 0.445f, gy + 0.65f, gz + 0.125f, gx + 0.555f, gy + 0.83f, gz + 0.485f, rail_tx, rail_ty);
+                                gate_box(gx + 0.450f, gy + 0.38f, gz + 0.375f, gx + 0.550f, gy + 0.65f, gz + 0.485f, panel_tx, panel_ty);
+
+                                gate_box(gx + 0.445f, gy + 0.20f, gz + 0.515f, gx + 0.555f, gy + 0.38f, gz + 0.875f, rail_tx, rail_ty);
+                                gate_box(gx + 0.445f, gy + 0.65f, gz + 0.515f, gx + 0.555f, gy + 0.83f, gz + 0.875f, rail_tx, rail_ty);
+                                gate_box(gx + 0.450f, gy + 0.38f, gz + 0.515f, gx + 0.550f, gy + 0.65f, gz + 0.625f, panel_tx, panel_ty);
+                            } else {
+                                float x_a = (facing == 3) ? (gx + 0.0625f) : (gx + 0.5625f);
+                                float x_b = (facing == 3) ? (gx + 0.4375f) : (gx + 0.9375f);
+                                float s_a = (facing == 3) ? (gx + 0.0625f) : (gx + 0.825f);
+                                float s_b = (facing == 3) ? (gx + 0.175f)  : (gx + 0.9375f);
+                                // Hoja norte abierta
+                                gate_box(x_a, gy + 0.20f, gz + 0.01f, x_b, gy + 0.38f, gz + 0.12f, rail_tx, rail_ty);
+                                gate_box(x_a, gy + 0.65f, gz + 0.01f, x_b, gy + 0.83f, gz + 0.12f, rail_tx, rail_ty);
+                                gate_box(s_a, gy + 0.38f, gz + 0.015f, s_b, gy + 0.65f, gz + 0.115f, panel_tx, panel_ty);
+                                // Hoja sur abierta
+                                gate_box(x_a, gy + 0.20f, gz + 0.88f, x_b, gy + 0.38f, gz + 0.99f, rail_tx, rail_ty);
+                                gate_box(x_a, gy + 0.65f, gz + 0.88f, x_b, gy + 0.83f, gz + 0.99f, rail_tx, rail_ty);
+                                gate_box(s_a, gy + 0.38f, gz + 0.885f, s_b, gy + 0.65f, gz + 0.985f, panel_tx, panel_ty);
+                            }
+                        }
+                        break;
+                    }
+                    case Config::SHAPE_TORCH: {
+                        // Antorcha estilo Minecraft (2/16 de ancho, 10/16 de alto) + halo de fuego con caras invertidas
+                        int stick_tx = def_tx, stick_ty = def_ty;
+                        int collar_tx = def_tx, collar_ty = def_ty;
+                        int flame_tx = def_tx, flame_ty = def_ty;
+                        if (bt.elements.size() >= 1 && bt.elements[0].faces[Config::FACE_SOUTH].tex_x >= 0) {
+                            stick_tx = bt.elements[0].faces[Config::FACE_SOUTH].tex_x;
+                            stick_ty = bt.elements[0].faces[Config::FACE_SOUTH].tex_y;
+                        }
+                        if (bt.elements.size() >= 2 && bt.elements[1].faces[Config::FACE_SOUTH].tex_x >= 0) {
+                            collar_tx = bt.elements[1].faces[Config::FACE_SOUTH].tex_x;
+                            collar_ty = bt.elements[1].faces[Config::FACE_SOUTH].tex_y;
+                        }
+                        if (bt.elements.size() >= 3 && bt.elements[2].faces[Config::FACE_SOUTH].tex_x >= 0) {
+                            flame_tx = bt.elements[2].faces[Config::FACE_SOUTH].tex_x;
+                            flame_ty = bt.elements[2].faces[Config::FACE_SOUTH].tex_y;
+                        }
+
+                        // 1. Palo de madera (7..9, 0..7.5, 7..9) y collar de brasa (6.95..9.05, 7.5..8.5)
+                        add_box(lx, ly, lz,
+                                gx + 7.0f/16.0f, gy, gz + 7.0f/16.0f,
+                                gx + 9.0f/16.0f, gy + 7.5f/16.0f, gz + 9.0f/16.0f,
+                                stick_tx, stick_ty, stick_tx, stick_ty,
+                                stick_tx, stick_ty, stick_tx, stick_ty,
+                                stick_tx, stick_ty, stick_tx, stick_ty,
+                                true, false, false, false, false, false, true, true);
+                        add_box(lx, ly, lz,
+                                gx + 6.95f/16.0f, gy + 7.5f/16.0f, gz + 6.95f/16.0f,
+                                gx + 9.05f/16.0f, gy + 8.5f/16.0f, gz + 9.05f/16.0f,
+                                collar_tx, collar_ty, collar_tx, collar_ty,
+                                collar_tx, collar_ty, collar_tx, collar_ty,
+                                collar_tx, collar_ty, collar_tx, collar_ty,
+                                true, true, false, false, false, false, true, true);
+
+                        // Helper para quads con bitflags en UV (u+30 -> flame_sway bit16, v+30 -> inverted halo bit32)
+                        auto add_flame_quad = [&](Vector3 v0, Vector3 v1, Vector3 v2, Vector3 v3,
+                                                  int tx, int ty, bool u_sway01, bool u_sway23, bool is_halo) {
+                            auto uvs = get_face_uv(tx, ty);
+                            Vector2 q[4] = { uvs[0], uvs[1], uvs[2], uvs[3] };
+                            if (u_sway01) { q[0].x += 30.0f; q[1].x += 30.0f; }
+                            if (u_sway23) { q[2].x += 30.0f; q[3].x += 30.0f; }
+                            if (is_halo)  { for (int k = 0; k < 4; ++k) q[k].y += 30.0f; }
+                            Color white = { 255, 255, 255, 255 };
+                            lt_vertices.push_back(v0); lt_vertices.push_back(v1); lt_vertices.push_back(v2);
+                            lt_normals.push_back({ 1.0f, 1.0f, 1.0f });
+                            lt_normals.push_back({ 1.0f, 1.0f, 1.0f });
+                            lt_normals.push_back({ 1.0f, 1.0f, 1.0f });
+                            lt_uvs.push_back(q[0]); lt_uvs.push_back(q[1]); lt_uvs.push_back(q[2]);
+                            lt_colors.push_back(white); lt_colors.push_back(white); lt_colors.push_back(white);
+
+                            lt_vertices.push_back(v0); lt_vertices.push_back(v2); lt_vertices.push_back(v3);
+                            lt_normals.push_back({ 1.0f, 1.0f, 1.0f });
+                            lt_normals.push_back({ 1.0f, 1.0f, 1.0f });
+                            lt_normals.push_back({ 1.0f, 1.0f, 1.0f });
+                            lt_uvs.push_back(q[0]); lt_uvs.push_back(q[2]); lt_uvs.push_back(q[3]);
+                            lt_colors.push_back(white); lt_colors.push_back(white); lt_colors.push_back(white);
+                        };
+
+                        // 2. Nucleo luminoso interior (fijo estilo Minecraft, auto-iluminado sin bamboleo gelatinoso)
+                        float cx0 = gx + 7.1f/16.0f, cx1 = gx + 8.9f/16.0f;
+                        float cy0 = gy + 8.4f/16.0f, cy1 = gy + 10.25f/16.0f;
+                        float cz0 = gz + 7.1f/16.0f, cz1 = gz + 8.9f/16.0f;
+                        add_flame_quad({cx0,cy1,cz1}, {cx1,cy1,cz1}, {cx1,cy1,cz0}, {cx0,cy1,cz0}, flame_tx, flame_ty, true, true, false);
+                        add_flame_quad({cx0,cy0,cz1}, {cx1,cy0,cz1}, {cx1,cy1,cz1}, {cx0,cy1,cz1}, flame_tx, flame_ty, true, true, false);
+                        add_flame_quad({cx1,cy0,cz0}, {cx0,cy0,cz0}, {cx0,cy1,cz0}, {cx1,cy1,cz0}, flame_tx, flame_ty, true, true, false);
+                        add_flame_quad({cx1,cy0,cz1}, {cx1,cy0,cz0}, {cx1,cy1,cz0}, {cx1,cy1,cz1}, flame_tx, flame_ty, true, true, false);
+                        add_flame_quad({cx0,cy0,cz0}, {cx0,cy0,cz1}, {cx0,cy1,cz1}, {cx0,cy1,cz0}, flame_tx, flame_ty, true, true, false);
+
+                        // 3. Halo exterior estilizado con CARAS AL REVES y respiracion sutil en la punta
+                        float hx0b = gx + 6.45f/16.0f, hx1b = gx + 9.55f/16.0f;
+                        float hz0b = gz + 6.45f/16.0f, hz1b = gz + 9.55f/16.0f;
+                        float hx0t = gx + 7.15f/16.0f, hx1t = gx + 8.85f/16.0f;
+                        float hz0t = gz + 7.15f/16.0f, hz1t = gz + 8.85f/16.0f;
+                        float hy0  = gy + 8.05f/16.0f, hy1  = gy + 11.45f/16.0f;
+                        // Invertimos (v3, v2, v1, v0) respecto al orden exterior para que miren hacia adentro
+                        add_flame_quad({hx0t,hy1,hz0t}, {hx1t,hy1,hz0t}, {hx1t,hy1,hz1t}, {hx0t,hy1,hz1t}, flame_tx, flame_ty, true,  true,  true);
+                        add_flame_quad({hx0b,hy0,hz1b}, {hx1b,hy0,hz1b}, {hx1b,hy0,hz0b}, {hx0b,hy0,hz0b}, flame_tx, flame_ty, false, false, true);
+                        add_flame_quad({hx0t,hy1,hz1t}, {hx1t,hy1,hz1t}, {hx1b,hy0,hz1b}, {hx0b,hy0,hz1b}, flame_tx, flame_ty, true,  false, true);
+                        add_flame_quad({hx1t,hy1,hz0t}, {hx0t,hy1,hz0t}, {hx0b,hy0,hz0b}, {hx1b,hy0,hz0b}, flame_tx, flame_ty, true,  false, true);
+                        add_flame_quad({hx1t,hy1,hz1t}, {hx1t,hy1,hz0t}, {hx1b,hy0,hz0b}, {hx1b,hy0,hz1b}, flame_tx, flame_ty, true,  false, true);
+                        add_flame_quad({hx0t,hy1,hz0t}, {hx0t,hy1,hz1t}, {hx0b,hy0,hz1b}, {hx0b,hy0,hz0b}, flame_tx, flame_ty, true,  false, true);
+                        break;
+                    }
+                    case Config::SHAPE_BED: {
+                        bool is_head = (rot & 8) != 0;
+                        uint8_t dir = rot & 3;
+                        int top_tx = is_head ? (bt.tex_head_top_x >= 0 ? bt.tex_head_top_x : def_tx)
+                                             : (bt.tex_top_x >= 0 ? bt.tex_top_x : def_tx);
+                        int top_ty = is_head ? (bt.tex_head_top_y >= 0 ? bt.tex_head_top_y : def_ty)
+                                             : (bt.tex_top_y >= 0 ? bt.tex_top_y : def_ty);
+                        int bot_tx = bt.tex_bottom_x >= 0 ? bt.tex_bottom_x : def_tx;
+                        int bot_ty = bt.tex_bottom_y >= 0 ? bt.tex_bottom_y : def_ty;
+                        int leg_tx = bot_tx, leg_ty = bot_ty;
+                        if (Config::BLOCKS.count(Config::PLANKS_CUBE)) {
+                            const auto& pt = Config::BLOCKS.at(Config::PLANKS_CUBE);
+                            leg_tx = pt.tex_x;
+                            leg_ty = pt.tex_y;
+                        }
+                        int front_end_tx = bt.tex_front_x >= 0 ? bt.tex_front_x : def_tx;
+                        int front_end_ty = bt.tex_front_y >= 0 ? bt.tex_front_y : def_ty;
+                        int back_end_tx = bt.tex_back_x >= 0 ? bt.tex_back_x : def_tx;
+                        int back_end_ty = bt.tex_back_y >= 0 ? bt.tex_back_y : def_ty;
+                        int side_tx = is_head ? (bt.tex_side_head_x >= 0 ? bt.tex_side_head_x : def_tx)
+                                              : (bt.tex_side_foot_x >= 0 ? bt.tex_side_foot_x : def_tx);
+                        int side_ty = is_head ? (bt.tex_side_head_y >= 0 ? bt.tex_side_head_y : def_ty)
+                                              : (bt.tex_side_foot_y >= 0 ? bt.tex_side_foot_y : def_ty);
+
+                        float x0 = gx, x1 = gx + 1.0f;
+                        float y0 = gy + 0.1875f, y1 = gy + 0.5625f;
+                        float z0 = gz, z1 = gz + 1.0f;
+
+                        auto add_bed_quad = [&](Vector3 v0, Vector3 v1, Vector3 v2, Vector3 v3,
+                                                int nx, int ny, int nz, int tx, int ty, bool flip_u) {
+                            auto uvs = get_face_uv(tx, ty);
+                            auto ls = sample_face_light(lx, ly, lz, nx, ny, nz);
+                            Color white = { 255, 255, 255, 255 };
+                            Vector2 q0 = flip_u ? uvs[1] : uvs[0];
+                            Vector2 q1 = flip_u ? uvs[0] : uvs[1];
+                            Vector2 q2 = flip_u ? uvs[3] : uvs[2];
+                            Vector2 q3 = flip_u ? uvs[2] : uvs[3];
+                            lb_vertices.push_back(v0); lb_vertices.push_back(v1); lb_vertices.push_back(v2);
+                            lb_normals.push_back({ 1.0f, ls.sunlight, ls.blocklight });
+                            lb_normals.push_back({ 1.0f, ls.sunlight, ls.blocklight });
+                            lb_normals.push_back({ 1.0f, ls.sunlight, ls.blocklight });
+                            lb_uvs.push_back(q0); lb_uvs.push_back(q1); lb_uvs.push_back(q2);
+                            lb_colors.push_back(white); lb_colors.push_back(white); lb_colors.push_back(white);
+                            lb_vertices.push_back(v0); lb_vertices.push_back(v2); lb_vertices.push_back(v3);
+                            lb_normals.push_back({ 1.0f, ls.sunlight, ls.blocklight });
+                            lb_normals.push_back({ 1.0f, ls.sunlight, ls.blocklight });
+                            lb_normals.push_back({ 1.0f, ls.sunlight, ls.blocklight });
+                            lb_uvs.push_back(q0); lb_uvs.push_back(q2); lb_uvs.push_back(q3);
+                            lb_colors.push_back(white); lb_colors.push_back(white); lb_colors.push_back(white);
+                        };
+
+                        // Top face rotated so head always points toward bed dir (0:-Z, 1:+X, 2:+Z, 3:-X)
+                        if (dir == 0)      add_bed_quad({x0,y1,z1}, {x1,y1,z1}, {x1,y1,z0}, {x0,y1,z0}, lx, ly+1, lz, top_tx, top_ty, false);
+                        else if (dir == 1) add_bed_quad({x0,y1,z0}, {x0,y1,z1}, {x1,y1,z1}, {x1,y1,z0}, lx, ly+1, lz, top_tx, top_ty, false);
+                        else if (dir == 2) add_bed_quad({x1,y1,z0}, {x0,y1,z0}, {x0,y1,z1}, {x1,y1,z1}, lx, ly+1, lz, top_tx, top_ty, false);
+                        else               add_bed_quad({x1,y1,z1}, {x1,y1,z0}, {x0,y1,z0}, {x0,y1,z1}, lx, ly+1, lz, top_tx, top_ty, false);
+
+                        // Bottom plank underside
+                        add_bed_quad({x0,y0,z0}, {x1,y0,z0}, {x1,y0,z1}, {x0,y0,z1}, lx, ly-1, lz, leg_tx, leg_ty, false);
+
+                        // Horizontal faces: skip inner seam between head and foot halves!
+                        if (dir == 0) { // Head -Z, Foot +Z
+                            if (!is_head) add_bed_quad({x0,y0,z1}, {x1,y0,z1}, {x1,y1,z1}, {x0,y1,z1}, lx, ly, lz+1, front_end_tx, front_end_ty, false);
+                            if (is_head)  add_bed_quad({x1,y0,z0}, {x0,y0,z0}, {x0,y1,z0}, {x1,y1,z0}, lx, ly, lz-1, back_end_tx, back_end_ty, false);
+                            add_bed_quad({x1,y0,z1}, {x1,y0,z0}, {x1,y1,z0}, {x1,y1,z1}, lx+1, ly, lz, side_tx, side_ty, true);
+                            add_bed_quad({x0,y0,z0}, {x0,y0,z1}, {x0,y1,z1}, {x0,y1,z0}, lx-1, ly, lz, side_tx, side_ty, false);
+                        } else if (dir == 1) { // Head +X, Foot -X
+                            add_bed_quad({x0,y0,z1}, {x1,y0,z1}, {x1,y1,z1}, {x0,y1,z1}, lx, ly, lz+1, side_tx, side_ty, true);
+                            add_bed_quad({x1,y0,z0}, {x0,y0,z0}, {x0,y1,z0}, {x1,y1,z0}, lx, ly, lz-1, side_tx, side_ty, false);
+                            if (is_head)  add_bed_quad({x1,y0,z1}, {x1,y0,z0}, {x1,y1,z0}, {x1,y1,z1}, lx+1, ly, lz, back_end_tx, back_end_ty, false);
+                            if (!is_head) add_bed_quad({x0,y0,z0}, {x0,y0,z1}, {x0,y1,z1}, {x0,y1,z0}, lx-1, ly, lz, front_end_tx, front_end_ty, false);
+                        } else if (dir == 2) { // Head +Z, Foot -Z
+                            if (is_head)  add_bed_quad({x0,y0,z1}, {x1,y0,z1}, {x1,y1,z1}, {x0,y1,z1}, lx, ly, lz+1, back_end_tx, back_end_ty, false);
+                            if (!is_head) add_bed_quad({x1,y0,z0}, {x0,y0,z0}, {x0,y1,z0}, {x1,y1,z0}, lx, ly, lz-1, front_end_tx, front_end_ty, false);
+                            add_bed_quad({x1,y0,z1}, {x1,y0,z0}, {x1,y1,z0}, {x1,y1,z1}, lx+1, ly, lz, side_tx, side_ty, false);
+                            add_bed_quad({x0,y0,z0}, {x0,y0,z1}, {x0,y1,z1}, {x0,y1,z0}, lx-1, ly, lz, side_tx, side_ty, true);
+                        } else { // Head -X, Foot +X
+                            add_bed_quad({x0,y0,z1}, {x1,y0,z1}, {x1,y1,z1}, {x0,y1,z1}, lx, ly, lz+1, side_tx, side_ty, false);
+                            add_bed_quad({x1,y0,z0}, {x0,y0,z0}, {x0,y1,z0}, {x1,y1,z0}, lx, ly, lz-1, side_tx, side_ty, true);
+                            if (!is_head) add_bed_quad({x1,y0,z1}, {x1,y0,z0}, {x1,y1,z0}, {x1,y1,z1}, lx+1, ly, lz, front_end_tx, front_end_ty, false);
+                            if (is_head)  add_bed_quad({x0,y0,z0}, {x0,y0,z1}, {x0,y1,z1}, {x0,y1,z0}, lx-1, ly, lz, back_end_tx, back_end_ty, false);
+                        }
+
+                        // Corner wooden legs (2 outer corners per half)
+                        const float lw = 0.1875f;
+                        auto add_leg = [&](float lx0, float lz0) {
+                            add_box(lx, ly, lz, lx0, gy, lz0, lx0 + lw, gy + 0.1875f, lz0 + lw,
+                                    leg_tx, leg_ty, leg_tx, leg_ty,
+                                    leg_tx, leg_ty, leg_tx, leg_ty,
+                                    leg_tx, leg_ty, leg_tx, leg_ty,
+                                    true, false, false, false, false, false, true);
+                        };
+                        bool leg_n = (dir == 0 && is_head) || (dir == 2 && !is_head);
+                        bool leg_s = (dir == 2 && is_head) || (dir == 0 && !is_head);
+                        bool leg_e = (dir == 1 && is_head) || (dir == 3 && !is_head);
+                        bool leg_w = (dir == 3 && is_head) || (dir == 1 && !is_head);
+                        if (leg_n) { add_leg(x0, z0); add_leg(x1 - lw, z0); }
+                        if (leg_s) { add_leg(x0, z1 - lw); add_leg(x1 - lw, z1 - lw); }
+                        if (leg_e) { add_leg(x1 - lw, z0); add_leg(x1 - lw, z1 - lw); }
+                        if (leg_w) { add_leg(x0, z0); add_leg(x0, z1 - lw); }
                         break;
                     }
                     default:
@@ -2162,13 +2661,11 @@ void Chunk::build_water_mesh(const Config::VoxelData* voxels_ptr, int lod, uint8
 
     auto is_solid_voxel = [&](const Config::VoxelData& v) -> bool {
         if (v.block == Config::AIR || Config::is_fluid_block(v.block) || v.water > 0) return false;
-        if (v.block == Config::TALL_GRASS || v.block == Config::RED_MUSHROOM ||
-            v.block == Config::BROWN_MUSHROOM || v.block == Config::DEAD_BUSH ||
-            v.block == Config::TORCH) return false;
+        if (Config::is_plant_block(v.block) || v.block == Config::TORCH) return false;
         auto it = Config::BLOCKS.find(v.block);
         if (it == Config::BLOCKS.end()) return v.density >= Config::ISO_SURFACE;
         const auto& bt = it->second;
-        if (bt.shape == Config::SHAPE_TORCH || bt.shape == Config::SHAPE_FLUID) return false;
+        if (bt.shape == Config::SHAPE_TORCH || bt.shape == Config::SHAPE_PLANT || bt.shape == Config::SHAPE_FLUID) return false;
         if (bt.shape == Config::SHAPE_TERRAIN) return v.density >= Config::ISO_SURFACE;
         return true;
     };
@@ -2975,6 +3472,7 @@ void Chunk::pack_meshes(int mask, uint8_t /*sub_mask*/) {
                 free_raycast_mesh(sc.next_build_mesh);
             }
 
+            sc.next_plant_hitboxes = std::move(sc.p_hitboxes);
             if (!sc.p_vertices.empty()) {
                 append_packed_terrain_tris(raw_plants, sc.p_vertices, sc.p_normals, sc.p_uvs, sc.p_uvs, sc.p_colors);
                 std::vector<Vector3>().swap(sc.p_vertices);
@@ -3044,15 +3542,16 @@ void Chunk::pack_meshes(int mask, uint8_t /*sub_mask*/) {
 }
 
 bool Chunk::upload_meshes(int& chunk_budget) {
+    std::lock_guard<std::mutex> lock(mesh_mutex);
     int mask = pending_upload_mask.exchange(0);
     pending_subchunks_upload_mask.store(0);
     if (mask == 0) {
-        needs_upload.store(false);
-        urgent_upload.store(false);
+        if (pending_upload_mask.load() == 0) {
+            needs_upload.store(false);
+            urgent_upload.store(false);
+        }
         return true;
     }
-
-    std::lock_guard<std::mutex> lock(mesh_mutex);
 
     auto upload_terrain_staged = [&](GpuChunkBuf& dst, StagedGpuMesh<PackedTerrainVertex>& src) {
         enqueue_gpu_buf_delete(dst, gl_queue_mutex, gl_delete_queue);
@@ -3156,6 +3655,8 @@ bool Chunk::upload_meshes(int& chunk_budget) {
             free_raycast_mesh(sc.trans_mesh);
             sc.trans_mesh = sc.next_trans_mesh;
             sc.next_trans_mesh = { 0 };
+
+            sc.plant_hitboxes = std::move(sc.next_plant_hitboxes);
         }
         upload_terrain_staged(gpu_solid, next_gpu_solid);
         upload_terrain_staged(gpu_plants, next_gpu_plants);
@@ -3193,8 +3694,10 @@ bool Chunk::upload_meshes(int& chunk_budget) {
     all_max_y.store(max_y, std::memory_order_relaxed);
 
     --chunk_budget;
-    urgent_upload.store(false);
-    needs_upload.store(false);
+    if (pending_upload_mask.load() == 0) {
+        urgent_upload.store(false);
+        needs_upload.store(false);
+    }
     return true;
 }
 
@@ -3225,7 +3728,13 @@ void Chunk::set_block(int x, int y, int z, uint8_t type, uint8_t rotation) {
     voxels[i].rotation = rotation;
     
     if (type == AIR) {
-        voxels[i].density = -1.0f;
+        if ((rotation & 0x80) != 0) {
+            if (voxels[i].density >= Config::ISO_SURFACE) {
+                voxels[i].density = -1.0f;
+            }
+        } else {
+            voxels[i].density = -1.0f;
+        }
     } else if (Config::is_fluid_block(type)) {
         if (voxels[i].density >= Config::ISO_SURFACE) {
             voxels[i].density = -1.0f;
@@ -3295,11 +3804,12 @@ void Chunk::rebuild_mesh(bool water_only, uint8_t sub_mask) {
     int want = water_only ? 1 : 2;
     std::lock_guard<std::mutex> lock(rebuild_mutex);
     int current = rebuild_mode.load();
-    if (current != 0 || rebuild_running.load()) {
+    if (rebuild_running.load()) {
         rebuild_mode.store(current > want ? current : want);
         return;
     }
     rebuild_mode.store(want);
+    rebuild_running.store(true);
     std::shared_ptr<Chunk> holder = shared_from_this();
     global_thread_pool.enqueue([holder] {
         holder->rebuild_thread();
@@ -3334,7 +3844,6 @@ void Chunk::save_to_disk() {
             }
         });
     });
-    is_dirty = false;
 }
 
 

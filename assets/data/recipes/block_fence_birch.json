@@ -1,0 +1,20 @@
+{
+  "name": "Valla de Abedul",
+  "result": {
+    "type": "block",
+    "id": 38,
+    "count": 3
+  },
+  "ingredients": [
+    {
+      "type": "block",
+      "id": 36,
+      "count": 4
+    },
+    {
+      "type": "item",
+      "id": 0,
+      "count": 2
+    }
+  ]
+}

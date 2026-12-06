@@ -532,9 +532,6 @@ void ItemModel3D::draw_tool(Config::ToolType type, Config::ToolTier tier, Vector
         if (rot.x != 0.0f) rlRotatef(rot.x, 1.0f, 0.0f, 0.0f);
         if (rot.y != 0.0f) rlRotatef(rot.y, 0.0f, 1.0f, 0.0f);
         if (rot.z != 0.0f) rlRotatef(rot.z, 0.0f, 0.0f, 1.0f);
-        if (Config::USING_RESOURCE_PACK) {
-            rlRotatef(180.0f, 1.0f, 1.0f, 0.0f);
-        }
         rlScalef(scale.x, scale.y, scale.z);
         DrawModel(mdl, {0, 0, 0}, 1.0f, tint);
     rlPopMatrix();

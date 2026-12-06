@@ -14,6 +14,7 @@
     "id": 25,
     "is_item": false
   },
+  "icon": "block/stone_stairs_icon",
   "textures": {
     "default": "block/stone_bricks"
   },

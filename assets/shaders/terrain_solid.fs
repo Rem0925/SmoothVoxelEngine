@@ -18,40 +18,76 @@ uniform float fogStart;
 uniform float fogEnd;
 uniform vec3 sunDir;
 uniform vec3 cameraPos;
+uniform vec2 atlasGrid;
+uniform float rainFactor;
+uniform vec3 dynLightPos;
+uniform vec3 dynLightColor;
+uniform float dynLightRadius;
 
 // Color de salida
 out vec4 finalColor;
 
-// 1. Hash Ajustado (Para evitar picos extraños y salvajes)
-float hash(vec2 p) {
-    vec2 p2 = fract(p * vec2(0.3183099, 0.3678794));
-    p2 += dot(p2, p2.yx + 19.19);
-    return mix(0.2, 0.8, fract((p2.x + p2.y) * p2.x));
+// Muestreo texel-AA confinado estricto dentro de cada celda del atlas para evitar saltos en vertices agudos sin sangrado
+vec4 samplePixelAA(sampler2D tex, vec2 uvRaw, vec2 grid) {
+    vec2 g = (grid.x > 0.5 && grid.y > 0.5) ? grid : vec2(9.0, 10.0);
+    vec2 uv = fract(uvRaw);
+    vec2 texSize = vec2(textureSize(tex, 0));
+    vec2 cellUV = uv * g;
+    vec2 cellIdx = floor(cellUV);
+    vec2 localUV = cellUV - cellIdx;
+    vec2 tilePixels = max(floor(texSize / g + 0.5), vec2(1.0));
+
+    vec2 p = localUV * tilePixels - 0.5;
+    vec2 ip = floor(p);
+    vec2 fp = p - ip;
+    vec2 fw = clamp(fwidth(uvRaw * texSize), vec2(1e-4), vec2(1.0));
+    vec2 w = clamp((fp - 0.5) / fw + 0.5, 0.0, 1.0);
+
+    ivec2 maxLocal = ivec2(tilePixels) - ivec2(1);
+    ivec2 c00 = clamp(ivec2(ip), ivec2(0), maxLocal);
+    ivec2 c10 = clamp(ivec2(ip) + ivec2(1, 0), ivec2(0), maxLocal);
+    ivec2 c01 = clamp(ivec2(ip) + ivec2(0, 1), ivec2(0), maxLocal);
+    ivec2 c11 = clamp(ivec2(ip) + ivec2(1, 1), ivec2(0), maxLocal);
+    ivec2 tileOrigin = ivec2(floor(cellIdx * tilePixels + 0.5));
+
+    vec4 t00 = texelFetch(tex, tileOrigin + c00, 0);
+    vec4 t10 = texelFetch(tex, tileOrigin + c10, 0);
+    vec4 t01 = texelFetch(tex, tileOrigin + c01, 0);
+    vec4 t11 = texelFetch(tex, tileOrigin + c11, 0);
+    return mix(mix(t00, t10, w.x), mix(t01, t11, w.x), w.y);
 }
 
-// 2. Interpolación lineal estricta para formar triángulos geométricos
-float geometricNoise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    
-    float a = hash(i);
-    float b = hash(i + vec2(1.0, 0.0));
-    float c = hash(i + vec2(0.0, 1.0));
-    float d = hash(i + vec2(1.0, 1.0));
-    
-    if (f.x > f.y) {
-        return a + (b - a) * f.x + (d - b) * f.y;
-    } else {
-        return a + (d - c) * f.x + (c - a) * f.y;
-    }
+// 1. Hash 3D sin ramas en espacio de mundo para eliminar saltos por ejes en pendientes a 45 grados
+float hash3(vec3 p) {
+    vec3 p3 = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yxz + 33.33);
+    return mix(0.2, 0.8, fract((p3.x + p3.y) * p3.z));
+}
+
+// 2. Ruido trilineal 3D continuo en el rango [0.2, 0.8]
+float geometricNoise3D(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    float n000 = hash3(i);
+    float n100 = hash3(i + vec3(1.0, 0.0, 0.0));
+    float n010 = hash3(i + vec3(0.0, 1.0, 0.0));
+    float n110 = hash3(i + vec3(1.0, 1.0, 0.0));
+    float n001 = hash3(i + vec3(0.0, 0.0, 1.0));
+    float n101 = hash3(i + vec3(1.0, 0.0, 1.0));
+    float n011 = hash3(i + vec3(0.0, 1.0, 1.0));
+    float n111 = hash3(i + vec3(1.0, 1.0, 1.0));
+    vec4 nz = mix(vec4(n000, n100, n010, n110), vec4(n001, n101, n011, n111), f.z);
+    vec2 ny = mix(nz.xy, nz.zw, f.y);
+    return mix(ny.x, ny.y, f.x);
 }
 
 void main()
 {
+    float rf = clamp(rainFactor, 0.0, 1.0);
     if (viewDist >= fogEnd) {
         vec3 viewDir = normalize(fragPosition - cameraPos);
         float sunsetFactor = clamp(1.0 - abs(sunDir.y - 0.05) * 6.0, 0.0, 1.0);
-        float sunsetDirectional = smoothstep(0.5, 1.0, dot(viewDir, sunDir)) * sunsetFactor;
+        float sunsetDirectional = smoothstep(0.5, 1.0, dot(viewDir, sunDir)) * sunsetFactor * (1.0 - rf * 0.90);
         finalColor = vec4(fogColor + vec3(1.0, 0.4, 0.1) * sunsetDirectional, 1.0);
         return;
     }
@@ -77,32 +113,25 @@ void main()
     // geometricNoise produce valores en [0.2, 0.8] -> noiseOffset en [-0.18, +0.18],
     // por lo que fuera de [0.30, 0.70] la textura ganadora es 100% determinista.
     if (baseWeight > 0.70) {
-        blendedTex = texture(texture0, fragTexCoord);
+        blendedTex = samplePixelAA(texture0, fragTexCoord, atlasGrid);
         blockColor = (outFoliageFlags.x > 0.5) ? fragColor.rgb : vec3(1.0);
     } else if (baseWeight < 0.30) {
-        blendedTex = texture(texture0, fragTexCoord2);
+        blendedTex = samplePixelAA(texture0, fragTexCoord2, atlasGrid);
         blockColor = (outFoliageFlags.y > 0.5) ? fragColor.rgb : vec3(1.0);
     } else {
-        vec4 texPrimary = texture(texture0, fragTexCoord);
-        vec4 texSecondary = texture(texture0, fragTexCoord2);
+        vec4 texPrimary = samplePixelAA(texture0, fragTexCoord, atlasGrid);
+        vec4 texSecondary = samplePixelAA(texture0, fragTexCoord2, atlasGrid);
 
-        vec3 normal = abs(surfNormal);
-        vec2 projCoord;
-        if (normal.x >= normal.y && normal.x >= normal.z) projCoord = fragPosition.yz;
-        else if (normal.y >= normal.x && normal.y >= normal.z) projCoord = fragPosition.xz;
-        else projCoord = fragPosition.xy;
-
-        float geoScale = 3.5;
-        float noise = geometricNoise(projCoord * geoScale);
+        float noise = geometricNoise3D(fragPosition * 3.5);
         float noiseOffset = (noise - 0.5) * 0.6;
+        float edgeVal = (baseWeight + noiseOffset) - 0.5;
+        float edgeAA = clamp(fwidth(edgeVal) * 1.25, 0.004, 0.020);
+        float blendFactor = smoothstep(-edgeAA, edgeAA, edgeVal);
 
-        if (baseWeight + noiseOffset > 0.5) {
-            blendedTex = texPrimary;
-            blockColor = (outFoliageFlags.x > 0.5) ? fragColor.rgb : vec3(1.0);
-        } else {
-            blendedTex = texSecondary;
-            blockColor = (outFoliageFlags.y > 0.5) ? fragColor.rgb : vec3(1.0);
-        }
+        blendedTex = mix(texSecondary, texPrimary, blendFactor);
+        vec3 tintPri = (outFoliageFlags.x > 0.5) ? fragColor.rgb : vec3(1.0);
+        vec3 tintSec = (outFoliageFlags.y > 0.5) ? fragColor.rgb : vec3(1.0);
+        blockColor = mix(tintSec, tintPri, blendFactor);
     }
 
     // --- ILUMINACIÓN FLAT SHADING CON AO Y LUZ VOXEL ---
@@ -112,22 +141,29 @@ void main()
     float backFill = max(dot(surfNormal, -lightDir), 0.0) * 0.38;
     float hemi = surfNormal.y * 0.5 + 0.5;
     float sunFacetShade = 0.72 + 0.28 * max(diff, backFill * 0.55 + hemi * 0.35);
+    sunFacetShade = mix(sunFacetShade, 0.78 + 0.14 * hemi, rf * 0.75);
 
-    // 1. Luz Solar modulada por el ciclo día/noche con respuesta perceptual suave
-    float sunAltitude = clamp(sunDir.y * 1.2 + 0.3, 0.05, 1.0);
+    // 1. Luz Solar modulada por el ciclo día/noche con respuesta perceptual suave y nubosidad
+    float sunAltitude = clamp(sunDir.y * 1.2 + 0.3, 0.05, 1.0) * (1.0 - rf * 0.45);
     float sunLight = (fragLightAO.y * (0.85 + 0.15 * fragLightAO.y)) * sunAltitude;
 
-    // 2. Luz de Antorchas / Bloques (brillante y cálida)
+    // 2. Luz de Antorchas / Bloques + Luz Dinámica de Mano (brillante y cálida)
     float blockLight = (fragLightAO.z * (0.85 + 0.15 * fragLightAO.z)) * 1.3;
+    float dynLight = 0.0;
+    if (dynLightRadius > 0.1) {
+        float dAtt = clamp(1.0 - length(fragPosition - dynLightPos) / dynLightRadius, 0.0, 1.0);
+        dynLight = dAtt * dAtt;
+    }
+    float totalBlockLight = max(blockLight, dynLight * 1.18);
 
     // En cuevas oscuras (sin luz solar ni de antorcha), suavizar el contraste direccional para evitar sombras en aristas
-    float directLight = clamp(sunLight * 2.2 + blockLight * 1.5, 0.0, 1.0);
+    float directLight = clamp(sunLight * 2.2 + totalBlockLight * 1.5, 0.0, 1.0);
     float caveShade = 0.92 + 0.05 * hemi;
     float facetShade = mix(caveShade, sunFacetShade, directLight);
 
     // 3. Luz Total Combinada (con rebote hemisférico suave en cuevas)
     float ambientCave = 0.155 + 0.025 * hemi;
-    float voxelLight = clamp(max(max(sunLight, blockLight), ambientCave), 0.0, 1.0);
+    float voxelLight = clamp(max(max(sunLight, totalBlockLight), ambientCave), 0.0, 1.0);
 
     // 4. Oclusión Ambiental
     float ao = (fragLightAO.x > 0.01) ? fragLightAO.x : 1.0;
@@ -135,10 +171,11 @@ void main()
     // 5. Iluminación final modulada
     float lighting = facetShade * mix(0.65, 1.0, ao) * voxelLight;
 
-    // Tinte cálido para antorchas y ligero rebote azulado de cielo en sombras a contraluz
-    vec3 torchWarmth = vec3(1.0, 0.95, 0.85);
-    vec3 shadowSkyBounce = mix(vec3(0.88, 0.94, 1.04), vec3(1.0), clamp(sunLight * 1.8 + blockLight, 0.0, 1.0));
-    vec3 finalTint = mix(blockColor * shadowSkyBounce, blockColor * torchWarmth, clamp(blockLight, 0.0, 0.5));
+    // Tinte cálido para antorchas, rebote de cielo y tinte nublado en lluvia (preservando luz dinámica/antorchas)
+    vec3 torchWarmth = mix(vec3(1.0, 0.95, 0.85), dynLightColor, clamp(dynLight * 1.35, 0.0, 1.0));
+    vec3 shadowSkyBounce = mix(vec3(0.88, 0.94, 1.04), vec3(1.0), clamp(sunLight * 1.8 + totalBlockLight, 0.0, 1.0));
+    vec3 rainTint = mix(vec3(1.0), vec3(0.84, 0.90, 0.98), rf * 0.65);
+    vec3 finalTint = mix(blockColor * shadowSkyBounce * rainTint, blockColor * torchWarmth, clamp(totalBlockLight, 0.0, 0.55));
 
     // Apply vertex color, lighting, and diffuse
     vec4 colorNoAlpha = vec4(finalTint * lighting, 1.0);
@@ -154,7 +191,7 @@ void main()
         // Matemática del atardecer idéntica al skybox
         float sunsetFactor = clamp(1.0 - abs(sunHeight - 0.05) * 6.0, 0.0, 1.0);
         float sunDot = dot(viewDir, sun);
-        float sunsetDirectional = smoothstep(0.5, 1.0, sunDot) * sunsetFactor;
+        float sunsetDirectional = smoothstep(0.5, 1.0, sunDot) * sunsetFactor * (1.0 - rf * 0.90);
         
         vec3 sunsetColor = vec3(1.0, 0.4, 0.1) * sunsetDirectional;
         vec3 dynamicFogColor = fogColor + sunsetColor;

@@ -34,10 +34,20 @@ namespace Config {
     constexpr int DEFAULT_WORLD_SEED = 414432;
     inline int WORLD_SEED = DEFAULT_WORLD_SEED;
     
-    constexpr int MAX_FPS = 0; // 0 = sin limite de FPS; simulacion en ticks fijos a 20 TPS
     constexpr int MIN_RENDER_DISTANCE = 2;
     constexpr int MAX_RENDER_DISTANCE = 24;
     inline int RENDER_DISTANCE = 6;
+    constexpr int MIN_SIMULATION_DISTANCE = 1;
+    constexpr int MAX_SIMULATION_DISTANCE = 12;
+    inline int SIMULATION_DISTANCE = 6;
+    inline int TARGET_FPS = 0; // 0 = sin limite
+    inline bool VSYNC_ENABLED = false;
+    inline bool FULLSCREEN_ENABLED = false;
+    inline float FOV = 90.0f;
+    inline float MOUSE_SENSITIVITY = 0.15f;
+    inline bool VIEW_BOBBING = true;
+    inline bool COZY_PARTICLES_ENABLED = true;
+    inline bool DYNAMIC_HAND_LIGHT = true;
 
     inline float get_fog_end() {
         return static_cast<float>(RENDER_DISTANCE * CHUNK_SIZE);
@@ -58,10 +68,14 @@ namespace Config {
     inline void set_render_distance(int chunks_dist) {
         RENDER_DISTANCE = std::clamp(chunks_dist, MIN_RENDER_DISTANCE, MAX_RENDER_DISTANCE);
     }
-    // Radio (en chunks) alrededor del jugador donde el agua se simula siempre.
+    inline void set_simulation_distance(int chunks_dist) {
+        SIMULATION_DISTANCE = std::clamp(chunks_dist, MIN_SIMULATION_DISTANCE, MAX_SIMULATION_DISTANCE);
+    }
+    // Radio (en chunks) alrededor del jugador donde se simulan fluidos y entidades.
     // Siempre menor que el radio de carga para que los chunks vecinos existan.
     inline int get_simulation_distance() {
-        return std::clamp(RENDER_DISTANCE - 1, 1, 8);
+        int max_safe = std::max(1, RENDER_DISTANCE - 1);
+        return std::clamp(SIMULATION_DISTANCE, MIN_SIMULATION_DISTANCE, std::min(MAX_SIMULATION_DISTANCE, max_safe));
     }
 
     inline const int MAX_WORKER_THREADS = []() {
@@ -75,6 +89,9 @@ namespace Config {
     constexpr float PLAYER_HEIGHT = 1.8f;
     constexpr float PLAYER_EYE_HEIGHT = 1.62f;
     constexpr float PLAYER_HEAD_OFFSET = PLAYER_HEIGHT - PLAYER_EYE_HEIGHT; // 0.18f
+    constexpr float PLAYER_CROUCH_HEIGHT = 1.50f;
+    constexpr float PLAYER_CROUCH_EYE_HEIGHT = 1.27f;
+    constexpr float PLAYER_CROUCH_EYE_DROP = PLAYER_EYE_HEIGHT - PLAYER_CROUCH_EYE_HEIGHT; // 0.35f
 
     // ===================== ITEMS (no bloque) =====================
 
@@ -112,7 +129,10 @@ namespace Config {
         SHAPE_FURNACE = 7,        // Horno de piedra con boca frontal
         SHAPE_CRAFTING_TABLE = 8, // Mesa de crafteo con tablero
         SHAPE_GLASS = 9,          // Cubo de cristal
-        SHAPE_FLUID = 10          // Fluidos (agua, lava, etc.)
+        SHAPE_FLUID = 10,         // Fluidos (agua, lava, etc.)
+        SHAPE_PLANT = 11,         // Vegetacion no solida (pasto alto, setas, arbustos)
+        SHAPE_BED = 12,           // Cama horizontal de 2 bloques (pies + cabecera)
+        SHAPE_FENCE_GATE = 13     // Puerta de valla (abrible en vallas)
     };
 
     enum BlockID : uint8_t {
@@ -150,11 +170,40 @@ namespace Config {
         CRAFTING_TABLE = 30,
         GLASS = 31,
         LAVA = 32,
+        FIREFLY_GRASS = 33,
+        BED = 34,
+        FENCE_GATE_WOOD = 35,
+        BIRCH_PLANKS = 36,
+        STAIRS_BIRCH = 37,
+        FENCE_BIRCH = 38,
+        FENCE_GATE_BIRCH = 39,
+        DOOR_BIRCH = 40,
         AIR = 255
     };
 
+    inline bool is_wooden_planks(uint8_t id) {
+        return id == PLANKS_CUBE || id == BIRCH_PLANKS;
+    }
+
+    inline bool is_wooden_log(uint8_t id) {
+        return id == WOOD || id == BIRCH_WOOD;
+    }
+
+    inline void bed_head_offset(uint8_t dir, int& dx, int& dz) {
+        switch (dir & 3u) {
+            case 0: dx =  0; dz = -1; break; // Norte (-Z)
+            case 1: dx =  1; dz =  0; break; // Este (+X)
+            case 2: dx =  0; dz =  1; break; // Sur (+Z)
+            default: dx = -1; dz = 0; break; // Oeste (-X)
+        }
+    }
+
     inline bool is_fluid_block(uint8_t b) {
         return b == WATER || b == LAVA;
+    }
+
+    inline bool is_plant_block(uint8_t b) {
+        return b == TALL_GRASS || b == FIREFLY_GRASS || b == RED_MUSHROOM || b == BROWN_MUSHROOM || b == DEAD_BUSH;
     }
 
     // ===================== HERRAMIENTAS (enums antes de BLOCKS) =====================
@@ -260,7 +309,16 @@ namespace Config {
         std::string texture_bottom_mc = "";
         int tex_front_x = -1, tex_front_y = -1;
         std::string texture_front_mc = "";
+        int tex_back_x = -1, tex_back_y = -1;
+        std::string texture_back_mc = "";
+        int tex_head_top_x = -1, tex_head_top_y = -1;
+        std::string texture_head_top_mc = "";
+        int tex_side_foot_x = -1, tex_side_foot_y = -1;
+        std::string texture_side_foot_mc = "";
+        int tex_side_head_x = -1, tex_side_head_y = -1;
+        std::string texture_side_head_mc = "";
         int tex_latch_x = -1, tex_latch_y = -1; // Para el pomo/cerrojo del cofre
+        std::string texture_latch_mc = "";
         int tex_icon_x = -1, tex_icon_y = -1;   // Portada / Icono de inventario (si es -1, usa fallback)
         std::string texture_icon_mc = "";
         std::vector<CuboidElement> elements;     // Modelos 3D por cuboides/partes
@@ -313,6 +371,7 @@ namespace Config {
         uint8_t id;      // BlockID o ItemID (depende de is_item)
         int count;
         bool is_item;    // true = ItemID, false = BlockID
+        bool any_planks = false; // true = acepta cualquier tabla de madera (Roble o Abedul)
     };
 
     struct CraftingRecipe {

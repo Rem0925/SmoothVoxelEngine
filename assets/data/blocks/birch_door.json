@@ -1,0 +1,25 @@
+{
+  "id": 40,
+  "name": "Puerta de Abedul",
+  "shape": "door",
+  "hardness": 3.0,
+  "transparent": true,
+  "is_waving": false,
+  "light_filter": 1,
+  "tool": {
+    "ideal": "axe",
+    "required_tool": "none",
+    "required_tier": 0
+  },
+  "drop": {
+    "id": 40,
+    "is_item": false
+  },
+  "icon": "block/birch_door_icon",
+  "textures": {
+    "default": "block/birch_door_bottom",
+    "top": "block/birch_door_top",
+    "bottom": "block/birch_door_bottom",
+    "front": "block/birch_door_bottom"
+  }
+}

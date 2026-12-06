@@ -1,0 +1,20 @@
+{
+  "name": "Puerta de Valla",
+  "result": {
+    "type": "block",
+    "id": 35,
+    "count": 1
+  },
+  "ingredients": [
+    {
+      "type": "item",
+      "id": 0,
+      "count": 4
+    },
+    {
+      "type": "block",
+      "id": 22,
+      "count": 2
+    }
+  ]
+}

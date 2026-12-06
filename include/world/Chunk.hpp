@@ -52,6 +52,15 @@ struct StagedGpuMesh {
     std::array<SubChunkRange, Config::NUM_SUBCHUNKS> sub_ranges{};
 };
 
+struct PlantHitbox {
+    Vector3 base;
+    float half_w;
+    float height;
+    uint8_t plant_id;
+    int16_t vx, vy, vz;
+    bool is_placed;
+};
+
 struct SubChunk {
     // Mallas CPU compactadas (solo vertices + indices) usadas unicamente por Raycast
     Mesh solid_mesh = { 0 };
@@ -61,6 +70,10 @@ struct SubChunk {
     Mesh next_solid_mesh = { 0 };
     Mesh next_build_mesh = { 0 };
     Mesh next_trans_mesh = { 0 };
+
+    std::vector<PlantHitbox> p_hitboxes;
+    std::vector<PlantHitbox> next_plant_hitboxes;
+    std::vector<PlantHitbox> plant_hitboxes;
 
     std::vector<Vector3> s_vertices, s_normals;
     std::vector<Vector2> s_uvs, s_uvs2;

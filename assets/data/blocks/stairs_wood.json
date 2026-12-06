@@ -14,6 +14,7 @@
     "id": 24,
     "is_item": false
   },
+  "icon": "block/oak_stairs_icon",
   "textures": {
     "default": "block/oak_planks"
   },

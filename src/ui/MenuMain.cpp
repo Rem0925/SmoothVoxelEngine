@@ -2,6 +2,8 @@
 #include "ui/MenuManager.hpp"
 #include "ui/MenuWorlds.hpp"
 #include "ui/MenuTheme.hpp"
+#include "ui/KenneyUI.hpp"
+#include "core/AudioManager.hpp"
 #include <raylib.h>
 #include <rlgl.h>
 #include <filesystem>
@@ -15,27 +17,23 @@ bool pano_loaded = false;
 
 bool draw_mc_button(const char* text, int x, int y, int w, int h, bool accent = false) {
     Vector2 mouse = GetMousePosition();
-    bool hovered = CheckCollisionPointRec(mouse, { (float)x, (float)y, (float)w, (float)h });
+    Rectangle rect = { (float)x, (float)y, (float)w, (float)h };
+    bool hovered = CheckCollisionPointRec(mouse, rect);
 
-    Color bg = accent
-        ? (hovered ? Color{ 44, 145, 62, 232 } : Color{ 32, 118, 48, 225 })
-        : (hovered ? Color{ 62, 76, 100, 230 } : Color{ 34, 41, 54, 218 });
-    Color border = accent
-        ? (hovered ? Color{ 130, 235, 145, 255 } : Color{ 85, 185, 98, 255 })
-        : (hovered ? Color{ 165, 190, 230, 255 } : Color{ 82, 98, 125, 240 });
-
-    DrawRectangleRounded({ (float)x + 2, (float)y + 3, (float)w, (float)h }, 0.16f, 6, Fade(BLACK, 0.45f));
-    DrawRectangleRounded({ (float)x, (float)y, (float)w, (float)h }, 0.16f, 6, bg);
-    DrawRectangleRoundedLines({ (float)x, (float)y, (float)w, (float)h }, 0.16f, 6, border);
+    KenneyUI::draw_button(rect, hovered, accent, false);
 
     int fs = 20;
     int tw = MeasureText(text, fs);
     int tx = x + (w - tw) / 2;
-    int ty = y + (h - fs) / 2;
+    int ty = y + (h - fs) / 2 - 2;
     DrawText(text, tx + 1, ty + 2, fs, Fade(BLACK, 0.75f));
     DrawText(text, tx, ty, fs, WHITE);
 
-    return hovered && IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
+    if (hovered && IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
+        AudioManager::get().play(SoundType::UI_CLICK, 0.45f, 0.05f);
+        return true;
+    }
+    return false;
 }
 
 void draw_shadowed_centered(const char* text, int cx, int y, int fs, Color col) {

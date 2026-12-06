@@ -19,73 +19,47 @@
   "icon": "block/torch",
   "textures": {
     "default": "block/oak_log",
-    "flame": "block/red_terracotta"
+    "collar": "block/torch_collar",
+    "flame": "block/torch_flame"
   },
   "elements": [
     {
       "name": "stick",
-      "from": [
-        -0.03,
-        -0.5,
-        -0.03
-      ],
-      "to": [
-        0.03,
-        -0.2,
-        0.03
-      ],
+      "from": [7.0, 0.0, 7.0],
+      "to": [9.0, 7.5, 9.0],
       "faces": {
-        "down": {
-          "texture": "#default"
-        },
-        "up": {
-          "texture": "#default"
-        },
-        "north": {
-          "texture": "#default"
-        },
-        "south": {
-          "texture": "#default"
-        },
-        "west": {
-          "texture": "#default"
-        },
-        "east": {
-          "texture": "#default"
-        }
+        "down":  { "texture": "#default" },
+        "up":    { "texture": "#default" },
+        "north": { "texture": "#default" },
+        "south": { "texture": "#default" },
+        "west":  { "texture": "#default" },
+        "east":  { "texture": "#default" }
+      }
+    },
+    {
+      "name": "collar",
+      "from": [6.95, 7.5, 6.95],
+      "to": [9.05, 8.5, 9.05],
+      "faces": {
+        "down":  { "texture": "#collar" },
+        "up":    { "texture": "#collar" },
+        "north": { "texture": "#collar" },
+        "south": { "texture": "#collar" },
+        "west":  { "texture": "#collar" },
+        "east":  { "texture": "#collar" }
       }
     },
     {
       "name": "flame",
-      "from": [
-        -0.06,
-        -0.2,
-        -0.06
-      ],
-      "to": [
-        0.06,
-        0,
-        0.06
-      ],
+      "from": [7.05, 8.5, 7.05],
+      "to": [8.95, 10.3, 8.95],
       "faces": {
-        "down": {
-          "texture": "#flame"
-        },
-        "up": {
-          "texture": "#flame"
-        },
-        "north": {
-          "texture": "#flame"
-        },
-        "south": {
-          "texture": "#flame"
-        },
-        "west": {
-          "texture": "#flame"
-        },
-        "east": {
-          "texture": "#flame"
-        }
+        "down":  { "texture": "#flame" },
+        "up":    { "texture": "#flame" },
+        "north": { "texture": "#flame" },
+        "south": { "texture": "#flame" },
+        "west":  { "texture": "#flame" },
+        "east":  { "texture": "#flame" }
       }
     }
   ]

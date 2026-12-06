@@ -16,6 +16,10 @@ uniform float fogEnd;
 uniform vec3 sunDir;
 uniform vec3 cameraPos;
 uniform float time;
+uniform float rainFactor;
+uniform vec3 dynLightPos;
+uniform vec3 dynLightColor;
+uniform float dynLightRadius;
 
 out vec4 finalColor;
 
@@ -68,10 +72,11 @@ float voronoiRibbon(vec2 p, float t) {
 
 void main()
 {
+    float rf = clamp(rainFactor, 0.0, 1.0);
     if (viewDist >= fogEnd) {
         vec3 viewDir = normalize(fragPosition - cameraPos);
         float sunsetFactor = clamp(1.0 - abs(sunDir.y - 0.05) * 6.0, 0.0, 1.0);
-        float sunsetDirectional = smoothstep(0.5, 1.0, dot(viewDir, sunDir)) * sunsetFactor;
+        float sunsetDirectional = smoothstep(0.5, 1.0, dot(viewDir, sunDir)) * sunsetFactor * (1.0 - rf * 0.90);
         finalColor = vec4(fogColor + vec3(1.0, 0.4, 0.1) * sunsetDirectional, (fragIsLava > 0.5) ? 1.0 : 0.82);
         return;
     }
@@ -135,7 +140,7 @@ void main()
         if (lavaFog > 0.0) {
             vec3 viewDir = normalize(fragPosition - cameraPos);
             float sunsetFactor = clamp(1.0 - abs(sunDir.y - 0.05) * 6.0, 0.0, 1.0);
-            float sunsetDirectional = smoothstep(0.5, 1.0, dot(viewDir, sunDir)) * sunsetFactor;
+            float sunsetDirectional = smoothstep(0.5, 1.0, dot(viewDir, sunDir)) * sunsetFactor * (1.0 - rf * 0.90);
             vec3 dynamicFogColor = fogColor + vec3(1.0, 0.4, 0.1) * sunsetDirectional;
             lavaRGB = mix(lavaRGB, dynamicFogColor, lavaFog);
         }
@@ -176,14 +181,20 @@ void main()
     vec3 sun = sunDir;
 
     // Iluminación Voxel coherente con el ciclo día/noche y luz cálida de antorchas
-    float sunDay = clamp(sun.y * 1.6 + 0.25, 0.06, 1.0);
+    float sunDay = clamp(sun.y * 1.6 + 0.25, 0.06, 1.0) * (1.0 - rf * 0.42);
     float voxelSun = clamp(fragLight.x, 0.0, 1.0);
     float voxelBlock = clamp(fragLight.y, 0.0, 1.0);
+    float dynLight = 0.0;
+    if (dynLightRadius > 0.1) {
+        float dAtt = clamp(1.0 - length(fragPosition - dynLightPos) / dynLightRadius, 0.0, 1.0);
+        dynLight = dAtt * dAtt;
+    }
     // En cuevas sin luz solar ni de antorcha el agua debe quedar oscura (misma luz ambiente que el terreno)
     vec3 envLight = max(vec3(voxelSun * sunDay), vec3(voxelBlock * 1.05, voxelBlock * 0.92, voxelBlock * 0.72));
+    envLight = max(envLight, dynLight * 1.05 * dynLightColor);
     envLight = max(envLight, vec3(0.155));
     // Nivel de luz real en el punto: la espuma solo es visible donde hay luz
-    float litAmount = smoothstep(0.08, 0.55, max(voxelSun * sunDay, voxelBlock));
+    float litAmount = smoothstep(0.08, 0.55, max(max(voxelSun * sunDay, voxelBlock), dynLight));
 
     // Paleta cartoon limpia por profundidad real continua
     vec3 shallowCol = vec3(0.24, 0.78, 0.90);
@@ -198,6 +209,10 @@ void main()
     }
 
     waterRGB = mix(waterRGB, texSample.rgb * 1.05, 0.08);
+    if (rf > 0.001) {
+        float wLuma = dot(waterRGB, vec3(0.299, 0.587, 0.114));
+        waterRGB = mix(waterRGB, vec3(wLuma) * vec3(0.82, 0.92, 1.05), rf * 0.45);
+    }
 
     // Cintas estilizadas de agua conectadas (se desvanecen con la distancia)
     if (!isSideWall) {
@@ -208,7 +223,7 @@ void main()
     float ndotl = clamp(dot(perturbedN, sun) * 0.24 + 0.84, 0.65, 1.06);
     float fresnel = pow(1.0 - clamp(dot(perturbedN, toCam), 0.0, 1.0), 3.6);
     vec3 halfVec = normalize(sun + toCam);
-    float sunVis = clamp(sun.y * 2.0, 0.0, 1.0) * voxelSun * litAmount;
+    float sunVis = clamp(sun.y * 2.0, 0.0, 1.0) * voxelSun * litAmount * (1.0 - rf * 0.92);
     float softSpec = pow(max(dot(perturbedN, halfVec), 0.0), 64.0) * 0.22 * sunVis;
 
     // Espuma continua pegada a la curva real de la orilla (SDF) + segundo aro fino roto
@@ -244,7 +259,7 @@ void main()
         float sunHeight = sun.y;
         float sunsetFactor = clamp(1.0 - abs(sunHeight - 0.05) * 6.0, 0.0, 1.0);
         float sunDot = dot(viewDir, sun);
-        float sunsetDirectional = smoothstep(0.5, 1.0, sunDot) * sunsetFactor;
+        float sunsetDirectional = smoothstep(0.5, 1.0, sunDot) * sunsetFactor * (1.0 - rf * 0.90);
         vec3 sunsetColor = vec3(1.0, 0.4, 0.1) * sunsetDirectional;
         vec3 dynamicFogColor = fogColor + sunsetColor;
 

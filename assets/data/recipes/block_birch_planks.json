@@ -1,0 +1,16 @@
+{
+  "name": "Tablas de Abedul",
+  "requires_crafting_table": true,
+  "result": {
+    "type": "block",
+    "id": 36,
+    "count": 4
+  },
+  "ingredients": [
+    {
+      "type": "block",
+      "id": 14,
+      "count": 1
+    }
+  ]
+}

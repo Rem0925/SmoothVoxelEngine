@@ -35,12 +35,14 @@ inline float lerp_angle_deg(float a, float b, float t) {
 
 void play_mob_hurt_sound(const MobEntity& m, const MobDefinition& def) {
     float pitch = def.base_pitch + static_cast<float>(std::max(0, 3 - m.slime_size)) * def.pitch_per_size_down;
-    AudioManager::get().play(def.hurt_sound, 0.82f, 0.09f, pitch);
+    Vector3 snd_pos = { m.pos.x, m.pos.y + m.height * 0.5f, m.pos.z };
+    AudioManager::get().play_at(def.hurt_sound, snd_pos, 0.82f, 22.0f, 0.09f, pitch);
 }
 
 void play_mob_death_sound(const MobEntity& m, const MobDefinition& def) {
     float pitch = def.base_pitch + static_cast<float>(std::max(0, 3 - m.slime_size)) * def.pitch_per_size_down;
-    AudioManager::get().play(def.death_sound, 0.88f, 0.08f, pitch);
+    Vector3 snd_pos = { m.pos.x, m.pos.y + m.height * 0.5f, m.pos.z };
+    AudioManager::get().play_at(def.death_sound, snd_pos, 0.88f, 24.0f, 0.08f, pitch);
 }
 
 void begin_mob_death(MobEntity& m, const MobDefinition& def) {
@@ -53,6 +55,116 @@ void begin_mob_death(MobEntity& m, const MobDefinition& def) {
     m.is_aggro = false;
     m.death_fall_dir = ((m.id & 1) == 0) ? 1.0f : -1.0f;
     play_mob_death_sound(m, def);
+}
+
+Texture2D get_mob_fire_tex() {
+    static Texture2D tex = {};
+    static bool initialized = false;
+    if (!initialized) {
+        constexpr int W = 16;
+        constexpr int FRAMES = 8;
+        constexpr int H = W * FRAMES;
+        std::vector<Color> pixels(W * H, Color{ 0, 0, 0, 0 });
+
+        for (int f = 0; f < FRAMES; ++f) {
+            float phase = (static_cast<float>(f) / static_cast<float>(FRAMES)) * kTwoPi;
+            for (int y = 0; y < W; ++y) {
+                // ny: 0.0 en la base (y = W-1), 1.0 en la punta superior (y = 0)
+                float ny = static_cast<float>(W - 1 - y) / static_cast<float>(W - 1);
+                for (int x = 0; x < W; ++x) {
+                    float nx = (static_cast<float>(x) + 0.5f) / static_cast<float>(W);
+                    // Tres lenguas de fuego animadas tipo pixel-art ascendente
+                    float sway1 = std::sin(phase - ny * 4.2f + 0.6f) * 0.08f * ny;
+                    float sway2 = std::sin(phase - ny * 5.0f + 2.4f) * 0.09f * ny;
+                    float sway3 = std::sin(phase - ny * 4.6f + 4.3f) * 0.08f * ny;
+
+                    float h1 = 0.64f + 0.14f * std::sin(phase + 0.3f);
+                    float h2 = 0.88f + 0.10f * std::sin(phase + 2.1f);
+                    float h3 = 0.68f + 0.14f * std::sin(phase + 4.2f);
+
+                    auto tongue_heat = [&](float cx, float max_h, float base_w) -> float {
+                        if (ny > max_h) return 0.0f;
+                        float t = ny / std::max(0.05f, max_h);
+                        float half_w = base_w * (1.0f - 0.82f * t * t);
+                        float d = std::abs(nx - cx);
+                        if (d >= half_w) return 0.0f;
+                        return (1.0f - d / half_w) * (1.0f - 0.58f * t);
+                    };
+
+                    float heat = std::max({
+                        tongue_heat(0.22f + sway1, h1, 0.22f),
+                        tongue_heat(0.50f + sway2, h2, 0.28f),
+                        tongue_heat(0.78f + sway3, h3, 0.22f)
+                    });
+                    // Base conectada de fuego en la fila inferior
+                    if (ny < 0.26f) {
+                        float base_fill = (1.0f - ny / 0.26f) * 0.85f;
+                        heat = std::max(heat, base_fill);
+                    }
+
+                    if (heat <= 0.12f) continue;
+
+                    Color c;
+                    if (heat > 0.72f) {
+                        c = { 255, 244, 150, 250 }; // Nucleo amarillo casi blanco
+                    } else if (heat > 0.50f) {
+                        c = { 255, 198, 42, 245 };  // Dorado vibrante
+                    } else if (heat > 0.30f) {
+                        c = { 255, 126, 20, 240 };  // Naranja vivo
+                    } else {
+                        c = { 222, 58, 12, 225 };   // Punta naranja rojiza
+                    }
+                    pixels[(f * W + y) * W + x] = c;
+                }
+            }
+        }
+
+        Image img = {};
+        img.data = pixels.data();
+        img.width = W;
+        img.height = H;
+        img.mipmaps = 1;
+        img.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+        tex = LoadTextureFromImage(img);
+        SetTextureFilter(tex, TEXTURE_FILTER_POINT);
+        SetTextureWrap(tex, TEXTURE_WRAP_CLAMP);
+        initialized = true;
+    }
+    return tex;
+}
+
+void draw_mob_fire_planes(const MobEntity& m, float time_sec) {
+    constexpr int FRAMES = 8;
+    float w = std::max(0.38f, m.half_width * 1.25f);
+    float h = std::max(1.05f, m.height * 0.94f);
+    float y0 = 0.02f;
+    float y1 = h;
+    float top_in = w * 0.22f; // Inclinación leve hacia adentro como el fuego de entidades en Minecraft
+
+    int base_frame = static_cast<int>(time_sec * 13.0f + static_cast<float>(m.id) * 3.0f) % FRAMES;
+
+    auto emit_quad = [&](Vector3 b0, Vector3 b1, Vector3 t1, Vector3 t0, int frame_off, unsigned char alpha) {
+        int f = (base_frame + frame_off) % FRAMES;
+        float v0 = static_cast<float>(f) / static_cast<float>(FRAMES);
+        float v1 = static_cast<float>(f + 1) / static_cast<float>(FRAMES);
+        rlBegin(RL_QUADS);
+        rlColor4ub(255, 255, 255, alpha);
+        rlTexCoord2f(0.0f, v1); rlVertex3f(b0.x, b0.y, b0.z);
+        rlTexCoord2f(1.0f, v1); rlVertex3f(b1.x, b1.y, b1.z);
+        rlTexCoord2f(1.0f, v0); rlVertex3f(t1.x, t1.y, t1.z);
+        rlTexCoord2f(0.0f, v0); rlVertex3f(t0.x, t0.y, t0.z);
+        rlEnd();
+    };
+
+    // Dos planos cruzados interiores + cuatro planos perimetrales ligeramente inclinados
+    float d = w * 0.85f;
+    emit_quad({ -d, y0, -d }, {  d, y0,  d }, {  d * 0.9f, y1,  d * 0.9f }, { -d * 0.9f, y1, -d * 0.9f }, 0, 235);
+    emit_quad({ -d, y0,  d }, {  d, y0, -d }, {  d * 0.9f, y1, -d * 0.9f }, { -d * 0.9f, y1,  d * 0.9f }, 3, 235);
+
+    emit_quad({ -w, y0,  w }, {  w, y0,  w }, {  w - top_in, y1,  w - top_in }, { -w + top_in, y1,  w - top_in }, 1, 245);
+    emit_quad({  w, y0, -w }, { -w, y0, -w }, { -w + top_in, y1, -w + top_in }, {  w - top_in, y1, -w + top_in }, 4, 245);
+    emit_quad({  w, y0,  w }, {  w, y0, -w }, {  w - top_in, y1, -w + top_in }, {  w - top_in, y1,  w - top_in }, 2, 245);
+    emit_quad({ -w, y0, -w }, { -w, y0,  w }, { -w + top_in, y1,  w - top_in }, { -w + top_in, y1, -w + top_in }, 5, 245);
 }
 
 void apply_definition_stats(MobEntity& m, const MobDefinition& def, int size_override, bool reset_health) {
@@ -100,7 +212,12 @@ inline Color shade_face_color(Color base, float light, Vector3 p0, Vector3 p1, V
     float r = static_cast<float>(base.r) * mul;
     float g = static_cast<float>(base.g) * mul;
     float b = static_cast<float>(base.b) * mul;
-    if (hurt_mix > 0.0f) {
+    if (hurt_mix > 1.0f) {
+        float w = std::clamp(hurt_mix - 1.0f, 0.0f, 1.0f);
+        r = r + (255.0f - r) * w;
+        g = g + (255.0f - g) * w;
+        b = b + (255.0f - b) * w;
+    } else if (hurt_mix > 0.0f) {
         r = r + (245.0f - r) * hurt_mix;
         g = g + (75.0f - g) * hurt_mix;
         b = b + (75.0f - b) * hurt_mix;
@@ -129,8 +246,17 @@ inline void emit_quad_tris_uv(Vector3 p0, Vector2 uv0, Vector3 p1, Vector2 uv1,
     emit_tri_uv(p0, uv0, p2, uv2, p3, uv3, col, light, hurt_mix, alpha);
 }
 
+inline Vector2 map_part_uv(float u, float v_bot_to_top, Vector2 uv_min, Vector2 uv_max) {
+    // v=0 (base/sur) -> uv_max.y, v=1 (cima/norte) -> uv_min.y para que la parte superior del PNG quede arriba
+    return {
+        uv_min.x + (uv_max.x - uv_min.x) * u,
+        uv_max.y + (uv_min.y - uv_max.y) * v_bot_to_top
+    };
+}
+
 void draw_faceted_ellipsoid(Vector3 center, float rx, float ry, float rz, int rings, int segs,
-                            Color col, float light, float hurt_mix, unsigned char alpha = 255) {
+                            Color col, float light, float hurt_mix, unsigned char alpha,
+                            Vector2 uv_min, Vector2 uv_max) {
     rlBegin(RL_TRIANGLES);
     for (int r = 0; r < rings; ++r) {
         float v0 = static_cast<float>(r) / static_cast<float>(rings);
@@ -153,12 +279,17 @@ void draw_faceted_ellipsoid(Vector3 center, float rx, float ry, float rz, int ri
             Vector3 p10 = { center.x + rx * c1 * std::cos(th0), y1, center.z + rz * c1 * std::sin(th0) };
             Vector3 p11 = { center.x + rx * c1 * std::cos(th1), y1, center.z + rz * c1 * std::sin(th1) };
 
+            Vector2 t00 = map_part_uv(u0, v0, uv_min, uv_max);
+            Vector2 t01 = map_part_uv(u1, v0, uv_min, uv_max);
+            Vector2 t10 = map_part_uv(u0, v1, uv_min, uv_max);
+            Vector2 t11 = map_part_uv(u1, v1, uv_min, uv_max);
+
             if (r == 0) {
-                emit_tri_uv(p00, { u0, v0 }, p10, { u0, v1 }, p11, { u1, v1 }, col, light, hurt_mix, alpha);
+                emit_tri_uv(p00, t00, p10, t10, p11, t11, col, light, hurt_mix, alpha);
             } else if (r == rings - 1) {
-                emit_tri_uv(p00, { u0, v0 }, p10, { u0, v1 }, p01, { u1, v0 }, col, light, hurt_mix, alpha);
+                emit_tri_uv(p00, t00, p10, t10, p01, t01, col, light, hurt_mix, alpha);
             } else {
-                emit_quad_tris_uv(p00, { u0, v0 }, p10, { u0, v1 }, p11, { u1, v1 }, p01, { u1, v0 }, col, light, hurt_mix, alpha);
+                emit_quad_tris_uv(p00, t00, p10, t10, p11, t11, p01, t01, col, light, hurt_mix, alpha);
             }
         }
     }
@@ -166,9 +297,11 @@ void draw_faceted_ellipsoid(Vector3 center, float rx, float ry, float rz, int ri
 }
 
 void draw_faceted_dome(Vector3 base_center, float rx, float ry, float rz, int rings, int segs,
-                       Color col, float light, float hurt_mix, unsigned char alpha = 255) {
+                       Color col, float light, float hurt_mix, unsigned char alpha,
+                       Vector2 uv_min, Vector2 uv_max) {
     rlBegin(RL_TRIANGLES);
     Vector3 base_mid = base_center;
+    Vector2 t_bot_mid = map_part_uv(0.5f, 0.0f, uv_min, uv_max);
     for (int r = 0; r < rings; ++r) {
         float v0 = static_cast<float>(r) / static_cast<float>(rings);
         float v1 = static_cast<float>(r + 1) / static_cast<float>(rings);
@@ -190,13 +323,18 @@ void draw_faceted_dome(Vector3 base_center, float rx, float ry, float rz, int ri
             Vector3 p10 = { base_center.x + rx * c1 * std::cos(th0), y1, base_center.z + rz * c1 * std::sin(th0) };
             Vector3 p11 = { base_center.x + rx * c1 * std::cos(th1), y1, base_center.z + rz * c1 * std::sin(th1) };
 
+            Vector2 t00 = map_part_uv(u0, v0, uv_min, uv_max);
+            Vector2 t01 = map_part_uv(u1, v0, uv_min, uv_max);
+            Vector2 t10 = map_part_uv(u0, v1, uv_min, uv_max);
+            Vector2 t11 = map_part_uv(u1, v1, uv_min, uv_max);
+
             if (r == 0) {
-                emit_tri_uv(base_mid, { 0.5f, 0.0f }, p00, { u0, 0.0f }, p01, { u1, 0.0f }, col, light, hurt_mix, alpha);
+                emit_tri_uv(base_mid, t_bot_mid, p00, t00, p01, t01, col, light, hurt_mix, alpha);
             }
             if (r == rings - 1) {
-                emit_tri_uv(p00, { u0, v0 }, p10, { u0, v1 }, p01, { u1, v0 }, col, light, hurt_mix, alpha);
+                emit_tri_uv(p00, t00, p10, t10, p01, t01, col, light, hurt_mix, alpha);
             } else {
-                emit_quad_tris_uv(p00, { u0, v0 }, p10, { u0, v1 }, p11, { u1, v1 }, p01, { u1, v0 }, col, light, hurt_mix, alpha);
+                emit_quad_tris_uv(p00, t00, p10, t10, p11, t11, p01, t01, col, light, hurt_mix, alpha);
             }
         }
     }
@@ -204,7 +342,8 @@ void draw_faceted_dome(Vector3 base_center, float rx, float ry, float rz, int ri
 }
 
 void draw_faceted_taper(Vector3 base, Vector3 top, float rx_bot, float rz_bot, float rx_top, float rz_top, int segs,
-                        Color col, float light, float hurt_mix, unsigned char alpha = 255) {
+                        Color col, float light, float hurt_mix, unsigned char alpha,
+                        Vector2 uv_min, Vector2 uv_max) {
     Vector3 axis = Vector3Subtract(top, base);
     float axis_len = Vector3Length(axis);
     if (axis_len < 1e-5f) return;
@@ -213,6 +352,8 @@ void draw_faceted_taper(Vector3 base, Vector3 top, float rx_bot, float rz_bot, f
     Vector3 side = Vector3Normalize(Vector3CrossProduct(up, ref));
     Vector3 fwd = Vector3Normalize(Vector3CrossProduct(up, side));
 
+    Vector2 t_bot_c = map_part_uv(0.5f, 0.0f, uv_min, uv_max);
+    Vector2 t_top_c = map_part_uv(0.5f, 1.0f, uv_min, uv_max);
     rlBegin(RL_TRIANGLES);
     for (int s = 0; s < segs; ++s) {
         float u0 = static_cast<float>(s) / static_cast<float>(segs);
@@ -227,15 +368,21 @@ void draw_faceted_taper(Vector3 base, Vector3 top, float rx_bot, float rz_bot, f
         Vector3 t0 = Vector3Add(top,  Vector3Add(Vector3Scale(side, rx_top * c0), Vector3Scale(fwd, rz_top * s0)));
         Vector3 t1 = Vector3Add(top,  Vector3Add(Vector3Scale(side, rx_top * c1), Vector3Scale(fwd, rz_top * s1)));
 
-        emit_quad_tris_uv(b0, { u0, 0.0f }, b1, { u1, 0.0f }, t1, { u1, 1.0f }, t0, { u0, 1.0f }, col, light, hurt_mix, alpha);
-        emit_tri_uv(base, { 0.5f, 0.0f }, b1, { u1, 0.0f }, b0, { u0, 0.0f }, col, light, hurt_mix, alpha);
-        emit_tri_uv(top,  { 0.5f, 1.0f }, t0, { u0, 1.0f }, t1, { u1, 1.0f }, col, light, hurt_mix, alpha);
+        Vector2 tb0 = map_part_uv(u0, 0.0f, uv_min, uv_max);
+        Vector2 tb1 = map_part_uv(u1, 0.0f, uv_min, uv_max);
+        Vector2 tt0 = map_part_uv(u0, 1.0f, uv_min, uv_max);
+        Vector2 tt1 = map_part_uv(u1, 1.0f, uv_min, uv_max);
+
+        emit_quad_tris_uv(b0, tb0, b1, tb1, t1, tt1, t0, tt0, col, light, hurt_mix, alpha);
+        emit_tri_uv(base, t_bot_c, b1, tb1, b0, tb0, col, light, hurt_mix, alpha);
+        emit_tri_uv(top,  t_top_c, t0, tt0, t1, tt1, col, light, hurt_mix, alpha);
     }
     rlEnd();
 }
 
 void draw_faceted_cone(Vector3 base, Vector3 tip, float radius, int segs,
-                       Color col, float light, float hurt_mix, unsigned char alpha = 255) {
+                       Color col, float light, float hurt_mix, unsigned char alpha,
+                       Vector2 uv_min, Vector2 uv_max) {
     Vector3 axis = Vector3Subtract(tip, base);
     float axis_len = Vector3Length(axis);
     if (axis_len < 1e-5f) return;
@@ -244,6 +391,8 @@ void draw_faceted_cone(Vector3 base, Vector3 tip, float radius, int segs,
     Vector3 side = Vector3Normalize(Vector3CrossProduct(up, ref));
     Vector3 fwd = Vector3Normalize(Vector3CrossProduct(up, side));
 
+    Vector2 t_bot_c = map_part_uv(0.5f, 0.0f, uv_min, uv_max);
+    Vector2 t_tip   = map_part_uv(0.5f, 1.0f, uv_min, uv_max);
     rlBegin(RL_TRIANGLES);
     for (int s = 0; s < segs; ++s) {
         float u0 = static_cast<float>(s) / static_cast<float>(segs);
@@ -252,21 +401,24 @@ void draw_faceted_cone(Vector3 base, Vector3 tip, float radius, int segs,
         float th1 = u1 * kTwoPi;
         Vector3 b0 = Vector3Add(base, Vector3Add(Vector3Scale(side, radius * std::cos(th0)), Vector3Scale(fwd, radius * std::sin(th0))));
         Vector3 b1 = Vector3Add(base, Vector3Add(Vector3Scale(side, radius * std::cos(th1)), Vector3Scale(fwd, radius * std::sin(th1))));
-        emit_tri_uv(b0, { u0, 0.0f }, b1, { u1, 0.0f }, tip, { 0.5f, 1.0f }, col, light, hurt_mix, alpha);
-        emit_tri_uv(base, { 0.5f, 0.0f }, b1, { u1, 0.0f }, b0, { u0, 0.0f }, col, light, hurt_mix, alpha);
+        Vector2 tb0 = map_part_uv(u0, 0.0f, uv_min, uv_max);
+        Vector2 tb1 = map_part_uv(u1, 0.0f, uv_min, uv_max);
+        emit_tri_uv(b0, tb0, b1, tb1, tip, t_tip, col, light, hurt_mix, alpha);
+        emit_tri_uv(base, t_bot_c, b1, tb1, b0, tb0, col, light, hurt_mix, alpha);
     }
     rlEnd();
 }
 
 void draw_quadruped_leg(Vector3 hip, float length, float r_top, float r_bot, float hoof_h,
-                        float swing_deg, Color leg_col, Color hoof_col, float light, float hurt_mix) {
+                        float swing_deg, Color leg_col, Color hoof_col, float light, float hurt_mix,
+                        Vector2 uv_min, Vector2 uv_max) {
     rlPushMatrix();
         rlTranslatef(hip.x, hip.y, hip.z);
         rlRotatef(swing_deg, 1.0f, 0.0f, 0.0f);
         float upper_len = std::max(0.08f, length - hoof_h);
-        draw_faceted_taper({ 0.0f, 0.0f, 0.0f }, { 0.0f, -upper_len, 0.0f }, r_top, r_top, r_bot, r_bot, 6, leg_col, light, hurt_mix);
+        draw_faceted_taper({ 0.0f, 0.0f, 0.0f }, { 0.0f, -upper_len, 0.0f }, r_top, r_top, r_bot, r_bot, 6, leg_col, light, hurt_mix, 255, uv_min, uv_max);
         if (hoof_h > 0.01f) {
-            draw_faceted_taper({ 0.0f, -upper_len, 0.0f }, { 0.0f, -length, 0.0f }, r_bot * 1.05f, r_bot * 1.15f, r_bot * 1.15f, r_bot * 1.25f, 6, hoof_col, light, hurt_mix);
+            draw_faceted_taper({ 0.0f, -upper_len, 0.0f }, { 0.0f, -length, 0.0f }, r_bot * 1.05f, r_bot * 1.15f, r_bot * 1.15f, r_bot * 1.25f, 6, hoof_col, light, hurt_mix, 255, uv_min, uv_max);
         }
     rlPopMatrix();
 }
@@ -330,19 +482,19 @@ void render_model_group(const MobEntity& m,
 
         switch (part.type) {
             case MobPrimType::ELLIPSOID:
-                draw_faceted_ellipsoid(p0, rad.x, rad.y, rad.z, part.rings, part.segs, col, p_light, p_hurt, part.alpha);
+                draw_faceted_ellipsoid(p0, rad.x, rad.y, rad.z, part.rings, part.segs, col, p_light, p_hurt, part.alpha, part.uv_min, part.uv_max);
                 break;
             case MobPrimType::DOME:
-                draw_faceted_dome(p0, rad.x, rad.y, rad.z, part.rings, part.segs, col, p_light, p_hurt, part.alpha);
+                draw_faceted_dome(p0, rad.x, rad.y, rad.z, part.rings, part.segs, col, p_light, p_hurt, part.alpha, part.uv_min, part.uv_max);
                 break;
             case MobPrimType::TAPER:
-                draw_faceted_taper(p0, p1, rad.x, rad.y, rt.x, rt.y, part.segs, col, p_light, p_hurt, part.alpha);
+                draw_faceted_taper(p0, p1, rad.x, rad.y, rt.x, rt.y, part.segs, col, p_light, p_hurt, part.alpha, part.uv_min, part.uv_max);
                 break;
             case MobPrimType::CONE:
-                draw_faceted_cone(p0, p1, ext, part.segs, col, p_light, p_hurt, part.alpha);
+                draw_faceted_cone(p0, p1, ext, part.segs, col, p_light, p_hurt, part.alpha, part.uv_min, part.uv_max);
                 break;
             case MobPrimType::QUAD_LEG:
-                draw_quadruped_leg(p0, rad.x, rt.x, rt.y, ext, swing_deg, col, col2, p_light, p_hurt);
+                draw_quadruped_leg(p0, rad.x, rt.x, rt.y, ext, swing_deg, col, col2, p_light, p_hurt, part.uv_min, part.uv_max);
                 break;
         }
     }
@@ -355,6 +507,20 @@ void render_model_group(const MobEntity& m,
 // =========================================================================
 // Fisicas suaves compartidas con PlayerPhysics (sin rebotes en pendientes)
 // =========================================================================
+static bool is_in_closed_door_mob(World& world, int bx, int by, int bz, float x, float z) {
+    uint8_t rot = world.get_rotation(bx, by, bz);
+    if (rot & 4) return false;
+    uint8_t facing = rot & 3;
+    const float T = 0.1875f;
+    float x0 = static_cast<float>(bx) - 0.5f, x1 = static_cast<float>(bx) + 0.5f;
+    float z0 = static_cast<float>(bz) - 0.5f, z1 = static_cast<float>(bz) + 0.5f;
+    if (facing == 0) z1 = z0 + T;
+    else if (facing == 1) x0 = x1 - T;
+    else if (facing == 2) z0 = z1 - T;
+    else x1 = x0 + T;
+    return (x >= x0 && x <= x1 && z >= z0 && z <= z1);
+}
+
 bool is_solid_for_mob(World& world, float x, float y, float z) {
     int bx = static_cast<int>(std::floor(x + 0.5f));
     int by = static_cast<int>(std::floor(y + 0.5f));
@@ -364,10 +530,21 @@ bool is_solid_for_mob(World& world, float x, float y, float z) {
         const auto& bt = Config::BLOCKS.at(b);
         if (bt.shape != Config::SHAPE_TERRAIN) {
             if (bt.shape == Config::SHAPE_TORCH || bt.shape == Config::SHAPE_FLUID) return false;
-            if (b == Config::TALL_GRASS || b == Config::RED_MUSHROOM ||
-                b == Config::BROWN_MUSHROOM || b == Config::DEAD_BUSH) return false;
-            if (bt.shape == Config::SHAPE_DOOR && (world.get_rotation(bx, by, bz) & 4)) return false;
+            if (Config::is_plant_block(b)) return false;
+            if (bt.shape == Config::SHAPE_DOOR) return is_in_closed_door_mob(world, bx, by, bz, x, z);
+            if (bt.shape == Config::SHAPE_FENCE_GATE && (world.get_rotation(bx, by, bz) & 4)) return false;
             return true;
+        }
+    }
+    if (by > 0) {
+        uint8_t below = world.get_block(bx, by - 1, bz);
+        if (below != Config::AIR && Config::BLOCKS.count(below)) {
+            const auto& bbt = Config::BLOCKS.at(below);
+            bool fence_barrier = (bbt.shape == Config::SHAPE_FENCE) ||
+                                 (bbt.shape == Config::SHAPE_FENCE_GATE && !(world.get_rotation(bx, by - 1, bz) & 4));
+            if (fence_barrier && y <= static_cast<float>(by - 1) + 1.0f) {
+                return true;
+            }
         }
     }
     return world.sample_density_trilinear(x, y, z) >= Config::ISO_SURFACE;
@@ -438,9 +615,9 @@ float sample_mob_surface_at(World& world, float px, float pz, float ref_feet_y) 
         if (b != Config::AIR && !Config::is_fluid_block(b) && Config::BLOCKS.count(b)) {
             const auto& bt = Config::BLOCKS.at(b);
             if (bt.shape != Config::SHAPE_TERRAIN && bt.shape != Config::SHAPE_TORCH && bt.shape != Config::SHAPE_FLUID) {
-                if (b == Config::TALL_GRASS || b == Config::RED_MUSHROOM ||
-                    b == Config::BROWN_MUSHROOM || b == Config::DEAD_BUSH) continue;
-                if (b == Config::DOOR_WOOD && (world.get_rotation(bx, by, bz) & 4)) continue;
+                if (Config::is_plant_block(b)) continue;
+                if (bt.shape == Config::SHAPE_DOOR && !is_in_closed_door_mob(world, bx, by, bz, px, pz)) continue;
+                if (bt.shape == Config::SHAPE_FENCE_GATE && (world.get_rotation(bx, by, bz) & 4)) continue;
                 float block_top = static_cast<float>(by) + 0.5f;
                 if (block_top > ground_y && block_top <= ref_feet_y + 0.85f) {
                     ground_y = block_top;
@@ -618,6 +795,13 @@ MobHitResult MobSystem::raycast(Vector3 origin, Vector3 dir, float max_dist) con
     return best;
 }
 
+const MobEntity* MobSystem::find_mob(int mob_id) const {
+    for (const auto& m : mobs) {
+        if (m.id == mob_id && !m.is_dying) return &m;
+    }
+    return nullptr;
+}
+
 bool MobSystem::damage_mob(int mob_id,
                            int amount,
                            Vector3 knockback_dir,
@@ -742,12 +926,36 @@ void MobSystem::update(float dt,
 
             float sy = world.get_spawn_surface_y(sx, sz);
 
+            auto is_fluid_spawn_blocked = [&](float fx, float fy, float fz) -> bool {
+                bool fw = false, bw = false, hw = false;
+                world.query_water_state({ fx, fy + 1.4f, fz }, fy, fw, bw, hw);
+                if (fw || bw || hw) return true;
+                bool in_lava = false, head_lava = false;
+                world.query_lava_state({ fx, fy + 1.4f, fz }, fy, in_lava, head_lava);
+                if (in_lava || head_lava) return true;
+                int bwx = static_cast<int>(std::round(fx));
+                int bwy = static_cast<int>(std::round(fy));
+                int bwz = static_cast<int>(std::round(fz));
+                for (int dx = -1; dx <= 1; ++dx) {
+                    for (int dz = -1; dz <= 1; ++dz) {
+                        for (int dy = -1; dy <= 1; ++dy) {
+                            int cy = std::clamp(bwy + dy, 0, Config::GRID_Y - 1);
+                            uint8_t b = world.get_block(bwx + dx, cy, bwz + dz);
+                            if (Config::is_fluid_block(b) || world.get_water_level(bwx + dx, cy, bwz + dz) > 0) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                return false;
+            };
+
             int wx = static_cast<int>(std::round(sx));
             int wy = static_cast<int>(std::round(sy));
             int wz = static_cast<int>(std::round(sz));
             uint8_t blk_at = world.get_block(wx, wy, wz);
             uint8_t blk_below = world.get_block(wx, std::max(0, wy - 1), wz);
-            bool surf_clear = !Config::is_fluid_block(blk_at) && !Config::is_fluid_block(blk_below) &&
+            bool surf_clear = !is_fluid_spawn_blocked(sx, sy, sz) &&
                               !is_solid_for_mob(world, sx, sy + 0.85f, sz) && !is_solid_for_mob(world, sx, sy + 1.65f, sz);
 
             uint8_t raw_l = world.get_light(wx, std::min(Config::GRID_Y - 1, wy + 1), wz);
@@ -777,7 +985,7 @@ void MobSystem::update(float dt,
 
             bool day_surface = surf_clear && is_daylight && sky_l >= 10 &&
                                (blk_below == Config::GRASS || blk_below == Config::DIRT || blk_below == Config::SAND ||
-                                blk_at == Config::GRASS || blk_at == Config::TALL_GRASS);
+                                blk_at == Config::GRASS || blk_at == Config::TALL_GRASS || blk_at == Config::FIREFLY_GRASS);
             bool dark_surface = surf_clear && ((!is_daylight && blk_l < 8) || (sky_l < 6 && blk_l < 8));
 
             bool spawned_here = false;
@@ -796,12 +1004,7 @@ void MobSystem::update(float dt,
                     if (mdx * mdx + mdz * mdz < min_passive_dist * min_passive_dist) continue;
 
                     float my = world.get_spawn_surface_y(mx, mz);
-                    int mwx = static_cast<int>(std::round(mx));
-                    int mwy = static_cast<int>(std::round(my));
-                    int mwz = static_cast<int>(std::round(mz));
-                    uint8_t mb_at = world.get_block(mwx, mwy, mwz);
-                    uint8_t mb_below = world.get_block(mwx, std::max(0, mwy - 1), mwz);
-                    if (Config::is_fluid_block(mb_at) || Config::is_fluid_block(mb_below)) continue;
+                    if (is_fluid_spawn_blocked(mx, my, mz)) continue;
                     if (is_solid_for_mob(world, mx, my + 0.85f, mz) || is_solid_for_mob(world, mx, my + 1.65f, mz)) continue;
 
                     spawn_mob_idx(spec_idx, { mx, my + 0.04f, mz });
@@ -864,20 +1067,14 @@ void MobSystem::update(float dt,
 
                         if (!is_cave_spot) {
                             my = world.get_spawn_surface_y(mx, mz);
-                            int mwy = static_cast<int>(std::round(my));
-                            uint8_t mb_at = world.get_block(mwx, mwy, mwz);
-                            uint8_t mb_below = world.get_block(mwx, std::max(0, mwy - 1), mwz);
-                            member_ok = !Config::is_fluid_block(mb_at) && !Config::is_fluid_block(mb_below) &&
+                            member_ok = !is_fluid_spawn_blocked(mx, my, mz) &&
                                         !is_solid_for_mob(world, mx, my + 0.85f, mz) && !is_solid_for_mob(world, mx, my + 1.65f, mz);
                         } else {
                             int base_cy = static_cast<int>(std::round(host_y));
                             for (int dy = 2; dy >= -3; --dy) {
                                 int ty = base_cy + dy;
                                 if (ty < 4 || ty + 2 >= Config::GRID_Y) continue;
-                                uint8_t bf = world.get_block(mwx, ty - 1, mwz);
-                                uint8_t bt = world.get_block(mwx, ty, mwz);
-                                uint8_t bh = world.get_block(mwx, ty + 1, mwz);
-                                if (Config::is_fluid_block(bf) || Config::is_fluid_block(bt) || Config::is_fluid_block(bh)) continue;
+                                if (is_fluid_spawn_blocked(mx, static_cast<float>(ty), mz)) continue;
                                 if (is_solid_for_mob(world, mx, static_cast<float>(ty) - 0.5f, mz) &&
                                     !is_solid_for_mob(world, mx, static_cast<float>(ty) + 0.35f, mz) &&
                                     !is_solid_for_mob(world, mx, static_cast<float>(ty) + 1.45f, mz)) {
@@ -1255,7 +1452,23 @@ void MobSystem::update(float dt,
     }
 }
 
-void MobSystem::draw(const Camera3D& camera, World& world, float day_light_intensity, float partial_ticks) const {
+bool MobSystem::has_nearby_hostile(Vector3 pos, float radius) const {
+    float r2 = radius * radius;
+    for (const auto& m : mobs) {
+        if (m.is_dying || m.def_idx < 0) continue;
+        if (!MobRegistry::get(m.def_idx).hostile) continue;
+        float dx = m.pos.x - pos.x;
+        float dy = (m.pos.y + m.height * 0.5f) - pos.y;
+        float dz = m.pos.z - pos.z;
+        if (dx * dx + dy * dy + dz * dz <= r2) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void MobSystem::draw(const Camera3D& camera, World& world, float day_light_intensity, float partial_ticks,
+                     Vector3 dyn_light_pos, Vector3 /*dyn_light_col*/, float dyn_light_radius) const {
     if (mobs.empty()) return;
 
     rlSetTexture(0);
@@ -1270,11 +1483,18 @@ void MobSystem::draw(const Camera3D& camera, World& world, float day_light_inten
         uint8_t raw = world.get_light(wx, wy, wz);
         float sun_l = (static_cast<float>(VoxelLighting::get_sunlight(raw)) / 15.0f) * day_light_intensity;
         float blk_l = static_cast<float>(VoxelLighting::get_blocklight(raw)) / 15.0f;
-        return std::clamp(std::max(sun_l, blk_l), 0.16f, 1.0f);
+        float dyn_l = 0.0f;
+        if (dyn_light_radius > 0.1f) {
+            float d = Vector3Distance(p, dyn_light_pos);
+            float att = std::clamp(1.0f - d / dyn_light_radius, 0.0f, 1.0f);
+            dyn_l = att * att;
+        }
+        return std::clamp(std::max({ sun_l, blk_l, dyn_l }), 0.16f, 1.0f);
     };
 
     auto draw_pass = [&](bool translucent_pass) {
         unsigned int bound_tex = 0;
+        rlSetTexture(0);
         for (const auto& m : mobs) {
             const MobDefinition& def = MobRegistry::get(m.def_idx);
             bool has_pass_groups = false;
@@ -1291,6 +1511,7 @@ void MobSystem::draw(const Camera3D& camera, World& world, float day_light_inten
 
             unsigned int want_tex = def.has_texture ? def.texture.id : 0;
             if (want_tex != bound_tex) {
+                rlDrawRenderBatchActive();
                 rlSetTexture(want_tex);
                 bound_tex = want_tex;
             }
@@ -1301,7 +1522,12 @@ void MobSystem::draw(const Camera3D& camera, World& world, float day_light_inten
                 ? std::clamp((m.prev_death_timer + (m.death_timer - m.prev_death_timer) * partial_ticks) / kDeathDuration, 0.0f, 1.0f)
                 : 0.0f;
             float death_roll = m.is_dying ? ((1.0f - (1.0f - death_u) * (1.0f - death_u)) * 90.0f * m.death_fall_dir) : 0.0f;
-            float hurt_mix = (m.is_dying || m.hurt_timer > 0.20f) ? (translucent_pass ? 0.55f : 0.68f) : 0.0f;
+            float hurt_mix = 0.0f;
+            if (!m.is_dying && m.hurt_timer > 0.33f) {
+                hurt_mix = translucent_pass ? 1.65f : 1.82f;
+            } else if (m.is_dying || m.hurt_timer > 0.20f) {
+                hurt_mix = translucent_pass ? 0.55f : 0.68f;
+            }
 
             rlPushMatrix();
                 rlTranslatef(rpos.x, rpos.y, rpos.z);
@@ -1325,9 +1551,48 @@ void MobSystem::draw(const Camera3D& camera, World& world, float day_light_inten
     draw_pass(false);
 
     // Pass 2: Grupos translucidos (ej. capa externa del Slime)
+    rlDrawRenderBatchActive();
     rlDisableDepthMask();
     rlEnableColorBlend();
     draw_pass(true);
+
+    // Pass 3: Planos animados de fuego estilo Minecraft sobre mobs incendiados
+    Texture2D fire_tex = get_mob_fire_tex();
+    float fire_time = static_cast<float>(GetTime());
+    bool drew_fire = false;
+    for (const auto& m : mobs) {
+        if (m.burn_timer <= 0.0f) continue;
+        Vector3 rpos = Vector3Lerp(m.prev_pos, m.pos, partial_ticks);
+        if (Vector3DistanceSqr(rpos, camera.position) > 84.0f * 84.0f) continue;
+
+        if (!drew_fire) {
+            rlDrawRenderBatchActive();
+            rlDisableBackfaceCulling();
+            rlSetTexture(fire_tex.id);
+            drew_fire = true;
+        }
+        const MobDefinition& def = MobRegistry::get(m.def_idx);
+        float ryaw = lerp_angle_deg(m.prev_yaw, m.yaw, partial_ticks);
+        float death_u = m.is_dying
+            ? std::clamp((m.prev_death_timer + (m.death_timer - m.prev_death_timer) * partial_ticks) / kDeathDuration, 0.0f, 1.0f)
+            : 0.0f;
+        float death_roll = m.is_dying ? ((1.0f - (1.0f - death_u) * (1.0f - death_u)) * 90.0f * m.death_fall_dir) : 0.0f;
+
+        rlPushMatrix();
+            rlTranslatef(rpos.x, rpos.y, rpos.z);
+            rlRotatef(ryaw, 0.0f, 1.0f, 0.0f);
+            if (death_roll != 0.0f) rlRotatef(death_roll, 0.0f, 0.0f, 1.0f);
+            if (def.squash_stretch) {
+                float rsq = m.prev_squash_y + (m.squash_y - m.prev_squash_y) * partial_ticks;
+                float inv_xz = 1.0f / std::sqrt(std::max(0.35f, rsq));
+                rlScalef(inv_xz, rsq, inv_xz);
+            }
+            draw_mob_fire_planes(m, fire_time);
+        rlPopMatrix();
+    }
+    if (drew_fire) {
+        rlDrawRenderBatchActive();
+    }
 
     rlEnableDepthMask();
     rlEnableBackfaceCulling();

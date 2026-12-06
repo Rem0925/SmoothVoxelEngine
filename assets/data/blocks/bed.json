@@ -1,0 +1,29 @@
+{
+  "id": 34,
+  "name": "Cama",
+  "shape": "bed",
+  "hardness": 0.4,
+  "transparent": true,
+  "is_waving": false,
+  "light_filter": 1,
+  "tool": {
+    "ideal": "axe",
+    "required_tool": "none",
+    "required_tier": 0
+  },
+  "drop": {
+    "id": 34,
+    "is_item": false
+  },
+  "icon": "block/bed_icon",
+  "textures": {
+    "default": "block/bed_foot_top",
+    "top": "block/bed_foot_top",
+    "bottom": "block/oak_planks",
+    "head_top": "block/bed_head_top",
+    "side_foot": "block/bed_side_foot",
+    "side_head": "block/bed_side_head",
+    "front": "block/bed_front",
+    "back": "block/bed_back"
+  }
+}

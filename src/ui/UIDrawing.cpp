@@ -1,8 +1,54 @@
 #include "ui/UI.hpp"
+#include "ui/KenneyUI.hpp"
+#include "core/AudioManager.hpp"
 #include <algorithm>
+#include <cmath>
 #include "rlgl.h"
 
 using namespace Config;
+
+namespace {
+static void draw_kenney_panel(int px, int py, int pw, int ph, const char* title, Color header_col) {
+    KenneyUI::draw_panel({ (float)px, (float)py, (float)pw, (float)ph }, false);
+    Color b_tint = {
+        (unsigned char)std::clamp((int)header_col.r + 30, 80, 255),
+        (unsigned char)std::clamp((int)header_col.g + 30, 80, 255),
+        (unsigned char)std::clamp((int)header_col.b + 30, 80, 255),
+        255
+    };
+    KenneyUI::draw_banner({ (float)px + 8, (float)py + 6, (float)pw - 16, 32.0f }, b_tint);
+
+    DrawText(title, px + 21, py + 15, 16, Color{ 12, 16, 24, 200 });
+    DrawText(title, px + 20, py + 14, 16, WHITE);
+}
+
+static bool draw_kenney_close_btn(int bx, int by, int size, Vector2 m, bool is_l_click) {
+    return KenneyUI::draw_close_button({ (float)bx, (float)by, (float)size, (float)size }, m, is_l_click);
+}
+
+static void draw_kenney_slot(int sx, int sy, int size, bool hovered, bool selected,
+                             Color sel_col = Color{ 250, 204, 58, 255 },
+                             bool craftable_tint = false, bool dim_tint = false) {
+    (void)sel_col;
+    KenneyUI::draw_slot({ (float)sx, (float)sy, (float)size, (float)size }, hovered, selected, craftable_tint, dim_tint);
+}
+
+static void draw_kenney_btn(int bx, int by, int bw, int bh, const char* label, int font_sz,
+                            Color base_col, Color lip_col, Color border_col, bool hovered, bool enabled) {
+    (void)lip_col;
+    (void)border_col;
+    bool green_acc = (base_col.g >= base_col.r + 20 && base_col.g >= base_col.b);
+    KenneyUI::draw_button({ (float)bx, (float)by, (float)bw, (float)bh }, hovered, green_acc, !enabled);
+    int tw = MeasureText(label, font_sz);
+    int tx = bx + (bw - tw) / 2;
+    int ty = by + (bh - font_sz) / 2 - 1;
+    DrawText(label, tx + 1, ty + 1, font_sz, Color{ 10, 14, 20, 190 });
+    DrawText(label, tx, ty, font_sz, enabled ? WHITE : Color{ 165, 174, 188, 255 });
+    if (enabled && hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        AudioManager::get().play(SoundType::UI_CLICK, 0.45f, 0.05f);
+    }
+}
+} // namespace
 
 void UI::draw_block_icon(uint8_t block_id, int x, int y, int size) {
     if (block_id == Config::AIR) return;
@@ -75,12 +121,12 @@ static void draw_beta_heart(int px, int py, int state, bool flash) {
         { 0, 0, 0, 0, 1, 0, 0, 0, 0 }
     };
 
-    Color border_col = Color{ 35, 5, 5, 240 };
-    Color red_col    = flash ? Color{ 255, 255, 255, 255 } : Color{ 220, 20, 20, 255 };
-    Color dark_red   = flash ? Color{ 240, 240, 240, 255 } : Color{ 160, 12, 12, 255 };
-    Color shine_col  = flash ? Color{ 255, 255, 255, 255 } : Color{ 255, 185, 185, 255 };
-    Color empty_col  = Color{ 48, 48, 54, 200 };
-    Color empty_dk   = Color{ 32, 34, 38, 200 };
+    Color border_col = Color{ 32, 39, 51, 245 };
+    Color red_col    = flash ? Color{ 255, 255, 255, 255 } : Color{ 232, 69, 69, 255 };
+    Color dark_red   = flash ? Color{ 240, 240, 240, 255 } : Color{ 182, 46, 46, 255 };
+    Color shine_col  = flash ? Color{ 255, 255, 255, 255 } : Color{ 255, 178, 178, 255 };
+    Color empty_col  = Color{ 52, 62, 78, 210 };
+    Color empty_dk   = Color{ 37, 44, 56, 210 };
 
     for (int r = 0; r < 9; ++r) {
         for (int c = 0; c < 9; ++c) {
@@ -105,17 +151,54 @@ static void draw_beta_heart(int px, int py, int state, bool flash) {
     }
 }
 
-static void draw_bubble(int px, int py, bool filled) {
-    if (filled) {
-        DrawCircle(px + 8, py + 8, 7.0f, Color{ 15, 45, 80, 220 });
-        DrawCircle(px + 8, py + 8, 5.5f, Color{ 60, 190, 255, 240 });
-        DrawCircle(px + 6, py + 6, 2.0f, Color{ 230, 250, 255, 255 });
-    } else {
-        DrawCircleLines(px + 8, py + 8, 6.0f, Color{ 30, 70, 110, 120 });
+static void draw_beta_heart_heal_overlay(int px, int py, int cur_state, int preview_state, float pulse) {
+    if (preview_state <= cur_state) return;
+    static const uint8_t heart_map[9][9] = {
+        { 0, 1, 1, 0, 0, 0, 1, 1, 0 },
+        { 1, 2, 4, 1, 0, 1, 3, 3, 1 },
+        { 1, 5, 2, 2, 1, 3, 3, 3, 1 },
+        { 1, 2, 2, 2, 2, 3, 3, 3, 1 },
+        { 1, 2, 2, 2, 2, 3, 3, 3, 1 },
+        { 0, 1, 2, 2, 2, 3, 3, 1, 0 },
+        { 0, 0, 1, 2, 2, 3, 1, 0, 0 },
+        { 0, 0, 0, 1, 2, 1, 0, 0, 0 },
+        { 0, 0, 0, 0, 1, 0, 0, 0, 0 }
+    };
+
+    Color fill_col = Color{ 255, 175, 145, static_cast<unsigned char>(std::clamp(pulse * 225.0f, 0.0f, 255.0f)) };
+    Color edge_col = Color{ 255, 225, 120, static_cast<unsigned char>(std::clamp(pulse * 140.0f, 0.0f, 255.0f)) };
+
+    for (int r = 0; r < 9; ++r) {
+        for (int c = 0; c < 9; ++c) {
+            uint8_t val = heart_map[r][c];
+            if (val == 0) continue;
+            bool draw_fill = false;
+            if ((val == 2 || val == 4 || val == 5) && cur_state == 0 && preview_state >= 1) {
+                draw_fill = true;
+            } else if (val == 3 && cur_state < 2 && preview_state == 2) {
+                draw_fill = true;
+            }
+            if (draw_fill) {
+                DrawRectangle(px + c * 2, py + r * 2, 2, 2, fill_col);
+            } else if (val == 1) {
+                DrawRectangle(px + c * 2, py + r * 2, 2, 2, edge_col);
+            }
+        }
     }
 }
 
-void UI::draw_survival_hud(int health, int max_health, float air_supply, float max_air, bool in_water, float hurt_flash_timer) {
+static void draw_bubble(int px, int py, bool filled) {
+    if (filled) {
+        DrawCircle(px + 8, py + 8, 7.0f, Color{ 32, 78, 122, 225 });
+        DrawCircle(px + 8, py + 8, 5.5f, Color{ 60, 174, 232, 245 });
+        DrawCircle(px + 6, py + 6, 2.0f, Color{ 186, 236, 255, 255 });
+    } else {
+        DrawCircleLines(px + 8, py + 8, 6.0f, Color{ 66, 114, 158, 140 });
+    }
+}
+
+void UI::draw_survival_hud(int health, int max_health, float air_supply, float max_air, bool in_water, float hurt_flash_timer,
+                           float stamina, float max_stamina, bool stamina_exhausted, float stamina_alpha) {
     int sw = GetScreenWidth();
     int sh = GetScreenHeight();
     int slot_size = 50;
@@ -124,12 +207,36 @@ void UI::draw_survival_hud(int health, int max_health, float air_supply, float m
     int start_x = (sw - total_width) / 2;
     int start_y = sh - slot_size - 18;
 
-    // Corazones en el lado DERECHO de la hotbar, elevados para dar espacio limpio
+    float s_alpha = std::clamp(stamina_alpha, 0.0f, 1.0f);
+    int hearts_lift = static_cast<int>(std::lround(11.0f * s_alpha));
+
+    // Corazones en el lado DERECHO de la hotbar, elevados suavemente cuando aparece la barra de estamina
     int hearts_total_w = 9 * 20 + 18; // 198 px
     int hearts_x = start_x + total_width - hearts_total_w;
-    int hearts_y = start_y - 34; // Elevado para no tocar el marco ni solapar popups
+    int hearts_y = start_y - 34 - hearts_lift;
+
+    if (s_alpha > 0.01f && max_stamina > 0.0f) {
+        int bar_w = hearts_total_w;
+        int bar_h = 8;
+        int bar_x = hearts_x;
+        int bar_y = start_y - 22;
+        float s_pct = std::clamp(stamina / max_stamina, 0.0f, 1.0f);
+        int bar_style = (stamina_exhausted || s_pct < 0.22f) ? 2 : 1;
+        float bar_alpha = s_alpha;
+        if (stamina_exhausted) {
+            float pulse = 0.65f + 0.35f * std::sin(static_cast<float>(GetTime()) * 14.0f);
+            bar_alpha *= pulse;
+        }
+        KenneyUI::draw_progress_bar({ (float)bar_x, (float)bar_y, (float)bar_w, (float)bar_h }, s_pct, bar_style, bar_alpha);
+    }
 
     bool flash = (hurt_flash_timer > 0.0f);
+    int preview_heal = (selected_slot >= 1 && selected_slot < (int)slots.size() && slots[selected_slot].count > 0)
+        ? get_slot_heal_amount(slots[selected_slot])
+        : 0;
+    bool show_heal_preview = (preview_heal > 0 && health > 0 && health < max_health);
+    int preview_hp = show_heal_preview ? std::min(max_health, health + preview_heal) : health;
+    float heal_pulse = show_heal_preview ? (0.30f + 0.55f * (0.5f + 0.5f * std::sin(static_cast<float>(GetTime()) * 6.5f))) : 0.0f;
 
     // 10 corazones (2 HP cada uno = 20 HP máx)
     for (int i = 0; i < 10; ++i) {
@@ -147,6 +254,13 @@ void UI::draw_survival_hud(int health, int max_health, float air_supply, float m
         }
 
         draw_beta_heart(hx, hy, state, flash);
+        if (show_heal_preview) {
+            int p_val = preview_hp - (i * 2);
+            int p_state = (p_val >= 2) ? 2 : ((p_val == 1) ? 1 : 0);
+            if (p_state > state) {
+                draw_beta_heart_heal_overlay(hx, hy, state, p_state, heal_pulse);
+            }
+        }
     }
 
     // Burbujas de oxígeno apiladas justo ENCIMA de los corazones en el lado derecho
@@ -173,52 +287,82 @@ void UI::draw_hotbar() {
     int start_x = (sw - total_width) / 2;
     int start_y = sh - slot_size - 18;
     
-    DrawRectangleRounded({ (float)start_x - 8, (float)start_y - 8, (float)total_width + 16, (float)slot_size + 16 }, 0.2f, 4, Fade(Color{16, 20, 26, 255}, 0.85f));
-    DrawRectangleRoundedLines({ (float)start_x - 8, (float)start_y - 8, (float)total_width + 16, (float)slot_size + 16 }, 0.2f, 4, Fade(Color{80, 100, 130, 255}, 0.6f));
+    KenneyUI::draw_panel({ (float)start_x - 10, (float)start_y - 10, (float)total_width + 20, (float)slot_size + 20 }, false, Color{ 208, 216, 228, 240 });
     
-    for (int i = 0; i < 10; i++) {
-        int x = start_x + i * (slot_size + spacing);
-        int y = start_y;
-        
+    static float sel_anim[10] = {};
+    static bool sel_anim_init = false;
+    if (!sel_anim_init) {
+        for (int i = 0; i < 10; ++i) sel_anim[i] = (i == selected_slot) ? 1.0f : 0.0f;
+        sel_anim_init = true;
+    }
+    float dt = std::clamp(GetFrameTime(), 0.0f, 0.05f);
+    float anim_rate = std::min(1.0f, dt * 18.0f);
+    for (int i = 0; i < 10; ++i) {
+        float target = (i == selected_slot) ? 1.0f : 0.0f;
+        sel_anim[i] += (target - sel_anim[i]) * anim_rate;
+        if (std::abs(target - sel_anim[i]) < 0.002f) sel_anim[i] = target;
+    }
+
+    auto draw_slot_entry = [&](int i) {
+        int base_x = start_x + i * (slot_size + spacing);
         bool is_sel = (i == selected_slot);
-        Color slot_bg = is_sel ? Fade(Color{255, 215, 0, 255}, 0.25f) : Fade(Color{30, 36, 46, 255}, 0.9f);
-        DrawRectangle(x, y, slot_size, slot_size, slot_bg);
-        
-        Color border_col = is_sel ? Color{255, 215, 0, 255} : Fade(Color{100, 120, 150, 255}, 0.5f);
-        DrawRectangleLines(x, y, slot_size, slot_size, border_col);
-        if (is_sel) {
-            DrawRectangleLines(x - 1, y - 1, slot_size + 2, slot_size + 2, Color{255, 230, 80, 180});
-        }
-        
+        float t = sel_anim[i];
+
+        float sx = (float)base_x - 2.0f * t;
+        float sy = (float)start_y - 4.0f * t;
+        float s_sz = (float)slot_size + 4.0f * t;
+        KenneyUI::draw_slot({ sx, sy, s_sz, s_sz }, false, is_sel, false, false);
+
+        int icon_sz = (int)std::lround(40.0f - 4.0f * t);
+        int ix = (int)std::lround((float)base_x + 5.0f + 2.0f * t);
+        int iy = (int)std::lround((float)start_y + 5.0f - 2.0f * t);
+
         if (i == 0) {
             ToolSlot* tool = get_active_tool();
             if (tool) {
-                draw_tool_icon(tool->type, tool->tier, x + 5, y + 5, 40);
+                draw_tool_icon(tool->type, tool->tier, ix, iy, icon_sz);
                 float pct = (float)tool->durability_current / (float)tool->durability_max;
                 Color dur_col = pct > 0.5f ? Color{50, 220, 80, 255} : (pct > 0.25f ? Color{240, 190, 40, 255} : Color{235, 50, 50, 255});
-                DrawRectangle(x + 5, y + 42, (int)(40 * pct), 4, dur_col);
-                DrawRectangleLines(x + 5, y + 42, 40, 4, Fade(BLACK, 0.6f));
+                int dur_y = (int)std::lround((float)start_y + 42.0f - 8.0f * t);
+                DrawRectangle(ix, dur_y, (int)(icon_sz * pct), 4, dur_col);
+                DrawRectangleLines(ix, dur_y, icon_sz, 4, Fade(BLACK, 0.6f));
             } else {
-                DrawText("Mano", x + 8, y + 20, 12, Fade(WHITE, 0.7f));
+                int mano_y = (int)std::lround((float)start_y + 20.0f - 4.0f * t);
+                Color mano_col = is_sel ? Color{ 48, 54, 68, 245 } : Fade(WHITE, 0.75f);
+                if (!is_sel) {
+                    DrawText("Mano", base_x + 9, mano_y + 1, 12, Fade(BLACK, 0.5f));
+                }
+                DrawText("Mano", base_x + 8, mano_y, 12, mano_col);
             }
         } else if (slots[i].count > 0) {
             if (slots[i].id == 254) {
                 for (auto& [iid, itype] : Config::ITEMS) {
                     if (itype.name == slots[i].name) {
-                        draw_item_icon(iid, x + 5, y + 5, 40);
+                        draw_item_icon(iid, ix, iy, icon_sz);
                         break;
                     }
                 }
             } else {
-                draw_block_icon(slots[i].id, x + 5, y + 5, 40);
+                draw_block_icon(slots[i].id, ix, iy, icon_sz);
             }
-            DrawText(TextFormat("%d", slots[i].count), x + 29, y + 34, 14, BLACK);
-            DrawText(TextFormat("%d", slots[i].count), x + 28, y + 33, 14, WHITE);
+            int cnt_x = (int)std::lround((float)base_x + 28.0f + 1.0f * t);
+            int cnt_y = (int)std::lround((float)start_y + 33.0f - 6.0f * t);
+            DrawText(TextFormat("%d", slots[i].count), cnt_x + 1, cnt_y + 1, 14, BLACK);
+            DrawText(TextFormat("%d", slots[i].count), cnt_x, cnt_y, 14, WHITE);
         }
 
         int key_num = (i < 9) ? (i + 1) : 0;
-        DrawText(TextFormat("%d", key_num), x + 5, y + 4, 10, BLACK);
-        DrawText(TextFormat("%d", key_num), x + 4, y + 3, 10, is_sel ? Color{255, 230, 80, 255} : Color{220, 230, 245, 255});
+        int key_x = (int)std::lround((float)base_x + 4.0f + 2.0f * t);
+        int key_y = (int)std::lround((float)start_y + 3.0f + 1.0f * t);
+        DrawText(TextFormat("%d", key_num), key_x + 1, key_y + 1, 10, BLACK);
+        DrawText(TextFormat("%d", key_num), key_x, key_y, 10, is_sel ? Color{255, 230, 80, 255} : Color{220, 230, 245, 255});
+    };
+
+    for (int i = 0; i < 10; i++) {
+        if (i != selected_slot) draw_slot_entry(i);
+    }
+    if (selected_slot >= 0 && selected_slot < 10) {
+        draw_slot_entry(selected_slot);
     }
 }
 
@@ -247,47 +391,41 @@ void UI::draw_tool_hud() {
                 }
             }
             if (info) {
-                DrawRectangleRounded({ (float)hud_x - 6, (float)hud_y - 4, (float)hud_w, (float)hud_h }, 0.25f, 4, Fade(Color{16, 20, 26, 255}, 0.85f));
-                DrawRectangleRoundedLines({ (float)hud_x - 6, (float)hud_y - 4, (float)hud_w, (float)hud_h }, 0.25f, 4, Fade(Color{80, 100, 130, 255}, 0.5f));
+                KenneyUI::draw_panel({ (float)hud_x - 6, (float)hud_y - 4, (float)hud_w, (float)hud_h }, false, Color{ 208, 216, 228, 238 });
                 
                 draw_tool_icon(tool->type, tool->tier, hud_x, hud_y + 1, 34);
                 DrawText(info->name.c_str(), hud_x + 40, hud_y + 4, 13, WHITE);
                 
                 float pct = (float)tool->durability_current / (float)tool->durability_max;
                 int bar_w = 95;
-                int bar_h = 5;
+                int bar_h = 8;
                 int bar_x = hud_x + 40;
-                int bar_y = hud_y + 24;
+                int bar_y = hud_y + 23;
                 
-                DrawRectangle(bar_x, bar_y, bar_w, bar_h, Fade(BLACK, 0.8f));
-                Color dur_col = pct > 0.5f ? Color{50, 220, 80, 255} : (pct > 0.25f ? Color{240, 190, 40, 255} : Color{235, 50, 50, 255});
-                DrawRectangle(bar_x, bar_y, (int)(bar_w * pct), bar_h, dur_col);
-                DrawRectangleLines(bar_x, bar_y, bar_w, bar_h, Fade(BLACK, 0.6f));
+                int style = (pct > 0.5f) ? 0 : ((pct > 0.25f) ? 1 : 2);
+                KenneyUI::draw_progress_bar({ (float)bar_x, (float)bar_y, (float)bar_w, (float)bar_h }, pct, style);
                 
-                DrawText(TextFormat("%d/%d", tool->durability_current, tool->durability_max), bar_x + bar_w + 6, bar_y - 2, 10, Color{200, 210, 225, 255});
+                DrawText(TextFormat("%d/%d", tool->durability_current, tool->durability_max), bar_x + bar_w + 6, bar_y - 1, 10, Color{208, 220, 238, 255});
 
                 if (tool->type == Config::TOOL_HAMMER) {
                     bool dens = (hammer_mode == 1);
                     const char* mode_txt = dens ? "Modo: Densidad / Suavizar  [R / Clic Der]" : "Modo: Aplanar  [R / Clic Der]";
                     Color mode_col = dens ? Color{70, 205, 250, 255} : Color{245, 175, 50, 255};
                     int tw_mode = MeasureText(mode_txt, 12);
-                    Rectangle badge = { (float)hud_x - 6, (float)hud_y - 28, (float)tw_mode + 20, 20 };
-                    DrawRectangleRounded(badge, 0.4f, 4, Fade(Color{16, 20, 26, 255}, 0.85f));
-                    DrawRectangleRoundedLines(badge, 0.4f, 4, Fade(mode_col, 0.7f));
-                    DrawCircle(hud_x + 4, hud_y - 18, 4, mode_col);
-                    DrawText(mode_txt, hud_x + 14, hud_y - 24, 12, mode_col);
+                    Rectangle badge = { (float)hud_x - 6, (float)hud_y - 30, (float)tw_mode + 20, 22 };
+                    KenneyUI::draw_panel(badge, false, Color{ 195, 205, 220, 236 });
+                    DrawCircle(hud_x + 4, hud_y - 19, 4, mode_col);
+                    DrawText(mode_txt, hud_x + 14, hud_y - 25, 12, mode_col);
                 }
             }
         } else {
-            DrawRectangleRounded({ (float)hud_x - 6, (float)hud_y - 4, (float)hud_w, (float)hud_h }, 0.25f, 4, Fade(Color{16, 20, 26, 255}, 0.85f));
-            DrawRectangleRoundedLines({ (float)hud_x - 6, (float)hud_y - 4, (float)hud_w, (float)hud_h }, 0.25f, 4, Fade(Color{80, 100, 130, 255}, 0.4f));
-            DrawText("Mano (Sin herramienta)", hud_x + 12, hud_y + 14, 12, Color{180, 195, 210, 255});
+            KenneyUI::draw_panel({ (float)hud_x - 6, (float)hud_y - 4, (float)hud_w, (float)hud_h }, false, Color{ 208, 216, 228, 230 });
+            DrawText("Mano (Sin herramienta)", hud_x + 12, hud_y + 14, 12, Color{200, 214, 232, 255});
         }
     } else {
         const auto& slot = slots[selected_slot];
         if (slot.count > 0) {
-            DrawRectangleRounded({ (float)hud_x - 6, (float)hud_y - 4, (float)hud_w, (float)hud_h }, 0.25f, 4, Fade(Color{16, 20, 26, 255}, 0.85f));
-            DrawRectangleRoundedLines({ (float)hud_x - 6, (float)hud_y - 4, (float)hud_w, (float)hud_h }, 0.25f, 4, Fade(Color{80, 100, 130, 255}, 0.5f));
+            KenneyUI::draw_panel({ (float)hud_x - 6, (float)hud_y - 4, (float)hud_w, (float)hud_h }, false, Color{ 208, 216, 228, 235 });
             
             if (slot.id == 254) {
                 for (auto& [iid, itype] : Config::ITEMS) {
@@ -314,9 +452,9 @@ void UI::draw_player_inventory_section(int px, int py, int mouse_x, int mouse_y,
         int hx = px + slot_total;
         int hy = cur_y;
         bool hover_mano = (mouse_x >= hx && mouse_x <= hx + slot_size && mouse_y >= hy && mouse_y <= hy + slot_size);
-        DrawRectangle(hx, hy, slot_size, slot_size, hover_mano ? Color{60, 75, 95, 255} : Color{35, 42, 52, 255});
-        DrawRectangleLines(hx, hy, slot_size, slot_size, (selected_slot == 0 && selected_tool_idx == -1) ? GOLD : Color{70, 80, 95, 255});
-        DrawText("Mano", hx + 5, hy + 14, 10, WHITE);
+        bool sel_mano = (selected_slot == 0 && selected_tool_idx == -1);
+        draw_kenney_slot(sel_mano ? hx - 1 : hx, sel_mano ? hy - 2 : hy, sel_mano ? slot_size + 2 : slot_size, hover_mano, sel_mano, Color{ 250, 204, 58, 255 });
+        DrawText("Mano", hx + 5, hy + (sel_mano ? 11 : 14), 10, sel_mano ? Color{ 48, 54, 68, 245 } : WHITE);
         if (hover_mano) {
             tooltip_text = "Mano vacía / Golpe básico";
             if (is_l_click && !is_dragging) {
@@ -329,25 +467,26 @@ void UI::draw_player_inventory_section(int px, int py, int mouse_x, int mouse_y,
             int tx = hx + (i + 1) * slot_total;
             int ty = hy;
             bool hover = (mouse_x >= tx && mouse_x <= tx + slot_size && mouse_y >= ty && mouse_y <= ty + slot_size);
-            DrawRectangle(tx, ty, slot_size, slot_size, hover ? Color{60, 75, 95, 255} : Color{35, 42, 52, 255});
-            DrawRectangleLines(tx, ty, slot_size, slot_size, (selected_slot == 0 && selected_tool_idx == i) ? GOLD : Color{70, 80, 95, 255});
+            bool sel_tool = (selected_slot == 0 && selected_tool_idx == i);
+            draw_kenney_slot(sel_tool ? tx - 1 : tx, sel_tool ? ty - 2 : ty, sel_tool ? slot_size + 2 : slot_size, hover, sel_tool, Color{ 250, 204, 58, 255 });
             
             if (i < (int)tool_inventory.size()) {
                 const auto& t = tool_inventory[i];
-                draw_tool_icon(t.type, t.tier, tx + 4, ty + 4, slot_size - 8);
+                int ix = sel_tool ? (tx + 6) : (tx + 4);
+                int iy = sel_tool ? (ty + 3) : (ty + 4);
+                int isz = sel_tool ? (slot_size - 12) : (slot_size - 8);
+                draw_tool_icon(t.type, t.tier, ix, iy, isz);
                 if (t.durability_max > 0) {
                     float pct = (float)t.durability_current / (float)t.durability_max;
                     Color dur_col = (pct > 0.5f) ? GREEN : ((pct > 0.2f) ? ORANGE : RED);
-                    DrawRectangle(tx + 4, ty + slot_size - 6, (int)((slot_size - 8) * pct), 3, dur_col);
+                    DrawRectangle(ix, ty + slot_size - (sel_tool ? 11 : 6), (int)(isz * pct), 3, dur_col);
                 }
             }
             
             if (hover) {
                 if (i < (int)tool_inventory.size()) {
                     const auto& t = tool_inventory[i];
-                    static const char* TIER_N[] = { "Madera", "Piedra", "Hierro", "Plata", "Oro", "Diamante" };
-                    static const char* TYPE_N[] = { "Pico", "Hacha", "Pala", "Martillo", "Espada" };
-                    tooltip_text = std::string(TYPE_N[t.type]) + " de " + TIER_N[t.tier] + "\nDurabilidad: " + std::to_string(t.durability_current) + "/" + std::to_string(t.durability_max);
+                    tooltip_text = build_tool_tooltip(t.type, t.tier, t.durability_current, t.durability_max);
                 }
 
                 if (is_l_click) {
@@ -409,8 +548,7 @@ void UI::draw_player_inventory_section(int px, int py, int mouse_x, int mouse_y,
         int sy = st_y + row * slot_total;
         
         bool hover = (mouse_x >= sx && mouse_x <= sx + slot_size && mouse_y >= sy && mouse_y <= sy + slot_size);
-        DrawRectangle(sx, sy, slot_size, slot_size, hover ? Color{60, 75, 95, 255} : Color{35, 42, 52, 255});
-        DrawRectangleLines(sx, sy, slot_size, slot_size, Color{70, 80, 95, 255});
+        draw_kenney_slot(sx, sy, slot_size, hover, false);
         
         if (i < (int)storage.size() && storage[i].count > 0) {
             const auto& s = storage[i];
@@ -426,7 +564,7 @@ void UI::draw_player_inventory_section(int px, int py, int mouse_x, int mouse_y,
         
         if (hover) {
             if (i < (int)storage.size() && storage[i].count > 0) {
-                tooltip_text = storage[i].name + " (x" + std::to_string(storage[i].count) + ")";
+                tooltip_text = build_slot_tooltip(storage[i]);
             }
 
             for (int k = 1; k <= 9; k++) {
@@ -527,30 +665,33 @@ void UI::draw_player_inventory_section(int px, int py, int mouse_x, int mouse_y,
 
     // 3. Barra Rápida (Hotbar: slots 1..9)
     int hb_y = st_y + 3 * slot_total + 8;
-    DrawLine(px, hb_y - 4, px + 9 * slot_total - slot_pad, hb_y - 4, Color{55, 68, 85, 255});
+    DrawRectangle(px, hb_y - 5, 9 * slot_total - slot_pad, 2, Color{ 98, 122, 152, 160 });
     for (int i = 1; i < 10; i++) {
         int sx = px + (i - 1) * slot_total;
         int sy = hb_y;
         
         bool hover = (mouse_x >= sx && mouse_x <= sx + slot_size && mouse_y >= sy && mouse_y <= sy + slot_size);
-        DrawRectangle(sx, sy, slot_size, slot_size, hover ? Color{60, 75, 95, 255} : Color{35, 42, 52, 255});
-        DrawRectangleLines(sx, sy, slot_size, slot_size, (selected_slot == i) ? GOLD : Color{70, 80, 95, 255});
+        bool is_sel = (selected_slot == i);
+        draw_kenney_slot(is_sel ? sx - 1 : sx, is_sel ? sy - 2 : sy, is_sel ? slot_size + 2 : slot_size, hover, is_sel, Color{ 250, 204, 58, 255 });
         
         if (slots[i].count > 0) {
             const auto& s = slots[i];
+            int ix = is_sel ? (sx + 6) : (sx + 4);
+            int iy = is_sel ? (sy + 3) : (sy + 4);
+            int isz = is_sel ? (slot_size - 12) : (slot_size - 8);
             if (s.id == 254) {
                 for (auto& [iid, itype] : Config::ITEMS) {
-                    if (itype.name == s.name) { draw_item_icon(iid, sx + 4, sy + 4, slot_size - 8); break; }
+                    if (itype.name == s.name) { draw_item_icon(iid, ix, iy, isz); break; }
                 }
             } else if (s.id != Config::AIR) {
-                draw_block_icon(s.id, sx + 4, sy + 4, slot_size - 8);
+                draw_block_icon(s.id, ix, iy, isz);
             }
-            DrawText(TextFormat("%d", s.count), sx + slot_size - 18, sy + slot_size - 13, 11, WHITE);
+            DrawText(TextFormat("%d", s.count), sx + slot_size - 18, sy + slot_size - (is_sel ? 16 : 13), 11, WHITE);
         }
         
         if (hover) {
             if (slots[i].count > 0) {
-                tooltip_text = slots[i].name + " (x" + std::to_string(slots[i].count) + ")";
+                tooltip_text = build_slot_tooltip(slots[i]);
             }
 
             if (is_l_click) {
@@ -652,23 +793,16 @@ void UI::draw_chest_panel() {
     int px = (sw - panel_w) / 2;
     int py = (sh - panel_h) / 2;
     
-    DrawRectangle(px, py, panel_w, panel_h, Color{22, 26, 33, 250});
-    DrawRectangleLines(px, py, panel_w, panel_h, Color{70, 85, 110, 255});
-    
-    DrawText("Cofre", px + 20, py + 15, 16, Color{255, 215, 0, 255});
+    draw_kenney_panel(px, py, panel_w, panel_h, "Cofre", Color{ 208, 140, 46, 255 });
     
     Vector2 m = GetMousePosition();
     bool is_l_click = IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
     bool is_r_click = IsMouseButtonPressed(MOUSE_RIGHT_BUTTON);
     bool is_shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
     
-    if (m.x >= px + panel_w - 35 && m.x <= px + panel_w - 10 && m.y >= py + 10 && m.y <= py + 35) {
-        DrawRectangle(px + panel_w - 35, py + 10, 25, 25, RED);
-        DrawText("X", px + panel_w - 28, py + 14, 14, WHITE);
-        if (is_l_click) { close_ui(); return; }
-    } else {
-        DrawRectangle(px + panel_w - 35, py + 10, 25, 25, Color{50, 60, 75, 255});
-        DrawText("X", px + panel_w - 28, py + 14, 14, WHITE);
+    if (draw_kenney_close_btn(px + panel_w - 38, py + 9, 26, m, is_l_click)) {
+        close_ui();
+        return;
     }
     
     auto key = std::make_tuple((int)active_container_pos.x, (int)active_container_pos.y, (int)active_container_pos.z);
@@ -687,8 +821,7 @@ void UI::draw_chest_panel() {
         int sy = chest_y + row * slot_total;
         
         bool hover = (m.x >= sx && m.x <= sx + slot_size && m.y >= sy && m.y <= sy + slot_size);
-        DrawRectangle(sx, sy, slot_size, slot_size, hover ? Color{65, 80, 105, 255} : Color{28, 34, 44, 255});
-        DrawRectangleLines(sx, sy, slot_size, slot_size, Color{80, 95, 120, 255});
+        draw_kenney_slot(sx, sy, slot_size, hover, false);
         
         if (i < (int)chest.slots.size()) {
             auto& cs = chest.slots[i];
@@ -715,11 +848,9 @@ void UI::draw_chest_panel() {
             if (i < (int)chest.slots.size()) {
                 auto& cs = chest.slots[i];
                 if (cs.is_tool) {
-                    static const char* TIER_N[] = { "Madera", "Piedra", "Hierro", "Plata", "Oro", "Diamante" };
-                    static const char* TYPE_N[] = { "Pico", "Hacha", "Pala", "Martillo", "Espada" };
-                    tooltip_text = std::string(TYPE_N[cs.tool.type]) + " de " + TIER_N[cs.tool.tier] + "\nDurabilidad: " + std::to_string(cs.tool.durability_current) + "/" + std::to_string(cs.tool.durability_max);
+                    tooltip_text = build_tool_tooltip(cs.tool.type, cs.tool.tier, cs.tool.durability_current, cs.tool.durability_max);
                 } else if (cs.item.count > 0 && cs.item.id != Config::AIR) {
-                    tooltip_text = cs.item.name + " (x" + std::to_string(cs.item.count) + ")";
+                    tooltip_text = build_slot_tooltip(cs.item);
                 }
             }
 
@@ -828,23 +959,16 @@ void UI::draw_furnace_panel() {
     int px = (sw - panel_w) / 2;
     int py = (sh - panel_h) / 2;
     
-    DrawRectangle(px, py, panel_w, panel_h, Color{22, 26, 33, 250});
-    DrawRectangleLines(px, py, panel_w, panel_h, Color{70, 85, 110, 255});
-    
-    DrawText("Horno", px + 20, py + 15, 16, Color{255, 160, 40, 255});
+    draw_kenney_panel(px, py, panel_w, panel_h, "Horno", Color{ 216, 114, 46, 255 });
     
     Vector2 m = GetMousePosition();
     bool is_l_click = IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
     bool is_r_click = IsMouseButtonPressed(MOUSE_RIGHT_BUTTON);
     bool is_shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
     
-    if (m.x >= px + panel_w - 35 && m.x <= px + panel_w - 10 && m.y >= py + 10 && m.y <= py + 35) {
-        DrawRectangle(px + panel_w - 35, py + 10, 25, 25, RED);
-        DrawText("X", px + panel_w - 28, py + 14, 14, WHITE);
-        if (is_l_click) { close_ui(); return; }
-    } else {
-        DrawRectangle(px + panel_w - 35, py + 10, 25, 25, Color{50, 60, 75, 255});
-        DrawText("X", px + panel_w - 28, py + 14, 14, WHITE);
+    if (draw_kenney_close_btn(px + panel_w - 38, py + 9, 26, m, is_l_click)) {
+        close_ui();
+        return;
     }
     
     auto key = std::make_tuple((int)active_container_pos.x, (int)active_container_pos.y, (int)active_container_pos.z);
@@ -859,8 +983,7 @@ void UI::draw_furnace_panel() {
     int out_y = py + 70;
     
     bool hover_in = (m.x >= in_x && m.x <= in_x + slot_size && m.y >= in_y && m.y <= in_y + slot_size);
-    DrawRectangle(in_x, in_y, slot_size, slot_size, hover_in ? Color{65, 80, 105, 255} : Color{30, 36, 46, 255});
-    DrawRectangleLines(in_x, in_y, slot_size, slot_size, Color{85, 100, 125, 255});
+    draw_kenney_slot(in_x, in_y, slot_size, hover_in, false);
     if (furnace.input.count > 0) {
         if (furnace.input.id == 254) {
             for (auto& [iid, itype] : Config::ITEMS) {
@@ -872,7 +995,7 @@ void UI::draw_furnace_panel() {
         DrawText(TextFormat("%d", furnace.input.count), in_x + slot_size - 18, in_y + slot_size - 13, 11, WHITE);
     }
     if (hover_in) {
-        if (furnace.input.count > 0) tooltip_text = furnace.input.name + " (x" + std::to_string(furnace.input.count) + ")";
+        if (furnace.input.count > 0) tooltip_text = build_slot_tooltip(furnace.input);
         if (is_l_click) {
             if (is_dragging && !dragging_tool) {
                 if (furnace.input.count == 0) {
@@ -911,16 +1034,18 @@ void UI::draw_furnace_panel() {
     int fire_x = in_x + 12;
     int fire_y = in_y + 43;
     float fire_pct = (furnace.max_burn_ticks > 0) ? ((float)furnace.burn_ticks / (float)furnace.max_burn_ticks) : 0.0f;
-    DrawRectangle(fire_x, fire_y, 16, 18, Color{40, 40, 40, 255});
+    DrawRectangleRounded({ (float)fire_x, (float)fire_y, 16.0f, 18.0f }, 0.3f, 4, Color{ 26, 30, 38, 255 });
+    DrawRectangleRoundedLines({ (float)fire_x, (float)fire_y, 16.0f, 18.0f }, 0.3f, 4, Color{ 78, 96, 122, 200 });
     if (fire_pct > 0.0f) {
         int fh = (int)(18.0f * fire_pct);
-        DrawRectangle(fire_x, fire_y + (18 - fh), 16, fh, ORANGE);
-        DrawRectangle(fire_x + 3, fire_y + (18 - fh) + 3, 10, fh - 3, YELLOW);
+        DrawRectangleRounded({ (float)fire_x + 1, (float)fire_y + (18 - fh), 14.0f, (float)fh }, 0.3f, 4, Color{ 242, 126, 36, 255 });
+        if (fh > 4) {
+            DrawRectangleRounded({ (float)fire_x + 3, (float)fire_y + (18 - fh) + 3, 10.0f, (float)(fh - 3) }, 0.3f, 4, Color{ 252, 212, 68, 255 });
+        }
     }
     
     bool hover_fuel = (m.x >= fuel_x && m.x <= fuel_x + slot_size && m.y >= fuel_y && m.y <= fuel_y + slot_size);
-    DrawRectangle(fuel_x, fuel_y, slot_size, slot_size, hover_fuel ? Color{65, 80, 105, 255} : Color{30, 36, 46, 255});
-    DrawRectangleLines(fuel_x, fuel_y, slot_size, slot_size, Color{85, 100, 125, 255});
+    draw_kenney_slot(fuel_x, fuel_y, slot_size, hover_fuel, false);
     if (furnace.fuel.count > 0) {
         if (furnace.fuel.id == 254) {
             for (auto& [iid, itype] : Config::ITEMS) {
@@ -932,7 +1057,7 @@ void UI::draw_furnace_panel() {
         DrawText(TextFormat("%d", furnace.fuel.count), fuel_x + slot_size - 18, fuel_y + slot_size - 13, 11, WHITE);
     }
     if (hover_fuel) {
-        if (furnace.fuel.count > 0) tooltip_text = furnace.fuel.name + " (x" + std::to_string(furnace.fuel.count) + ")";
+        if (furnace.fuel.count > 0) tooltip_text = build_slot_tooltip(furnace.fuel);
         if (is_l_click) {
             if (is_dragging && !dragging_tool) {
                 if (furnace.fuel.count == 0) {
@@ -969,16 +1094,13 @@ void UI::draw_furnace_panel() {
     }
     
     int arrow_x = in_x + 55;
-    int arrow_y = py + 78;
+    int arrow_y = py + 77;
     float cook_pct = (float)furnace.cook_ticks / 200.0f;
-    DrawRectangle(arrow_x, arrow_y, 45, 14, Color{45, 52, 65, 255});
-    DrawRectangle(arrow_x, arrow_y, (int)(45.0f * cook_pct), 14, Color{255, 215, 0, 255});
-    DrawRectangleLines(arrow_x, arrow_y, 45, 14, Color{80, 95, 120, 255});
-    DrawText(">>>", arrow_x + 12, arrow_y + 1, 12, WHITE);
+    KenneyUI::draw_progress_bar({ (float)arrow_x, (float)arrow_y, 46.0f, 18.0f }, cook_pct, 0);
+    DrawText(">>>", arrow_x + 12, arrow_y + 3, 12, WHITE);
     
     bool hover_out = (m.x >= out_x && m.x <= out_x + slot_size + 6 && m.y >= out_y && m.y <= out_y + slot_size + 6);
-    DrawRectangle(out_x, out_y, slot_size + 6, slot_size + 6, hover_out ? Color{70, 90, 115, 255} : Color{35, 42, 55, 255});
-    DrawRectangleLines(out_x, out_y, slot_size + 6, slot_size + 6, GOLD);
+    draw_kenney_slot(out_x, out_y, slot_size + 6, hover_out, true, Color{ 250, 204, 58, 255 });
     if (furnace.output.count > 0) {
         if (furnace.output.id == 254) {
             for (auto& [iid, itype] : Config::ITEMS) {
@@ -990,7 +1112,7 @@ void UI::draw_furnace_panel() {
         DrawText(TextFormat("%d", furnace.output.count), out_x + slot_size - 12, out_y + slot_size - 9, 12, WHITE);
     }
     if (hover_out) {
-        if (furnace.output.count > 0) tooltip_text = furnace.output.name + " (x" + std::to_string(furnace.output.count) + ")";
+        if (furnace.output.count > 0) tooltip_text = build_slot_tooltip(furnace.output);
         if (is_l_click && furnace.output.count > 0) {
             if (is_shift) {
                 // Shift+Click furnace output into player inventory
@@ -1029,23 +1151,16 @@ void UI::draw_inventory_panel() {
     int px = (sw - panel_w) / 2;
     int py = (sh - panel_h) / 2;
     
-    DrawRectangle(px, py, panel_w, panel_h, Color{22, 26, 33, 250});
-    DrawRectangleLines(px, py, panel_w, panel_h, Color{70, 85, 110, 255});
-    
-    DrawText("Inventario", px + 20, py + 15, 16, Color{200, 220, 255, 255});
+    draw_kenney_panel(px, py, panel_w, panel_h, "Inventario", Color{ 56, 138, 208, 255 });
     
     Vector2 m = GetMousePosition();
     bool is_l_click = IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
     bool is_r_click = IsMouseButtonPressed(MOUSE_RIGHT_BUTTON);
     bool is_shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
     
-    if (m.x >= px + panel_w - 35 && m.x <= px + panel_w - 10 && m.y >= py + 10 && m.y <= py + 35) {
-        DrawRectangle(px + panel_w - 35, py + 10, 25, 25, RED);
-        DrawText("X", px + panel_w - 28, py + 14, 14, WHITE);
-        if (is_l_click) { close_ui(); return; }
-    } else {
-        DrawRectangle(px + panel_w - 35, py + 10, 25, 25, Color{50, 60, 75, 255});
-        DrawText("X", px + panel_w - 28, py + 14, 14, WHITE);
+    if (draw_kenney_close_btn(px + panel_w - 38, py + 9, 26, m, is_l_click)) {
+        close_ui();
+        return;
     }
     
     // Crafteo Básico (Centrado y limpio)
@@ -1073,8 +1188,7 @@ void UI::draw_inventory_panel() {
         bool craftable = can_craft(r_idx);
         bool hover = (m.x >= sx && m.x <= sx + slot_size && m.y >= sy && m.y <= sy + slot_size);
         
-        DrawRectangle(sx, sy, slot_size, slot_size, craftable ? (hover ? Color{50, 80, 65, 255} : Color{30, 48, 40, 255}) : (hover ? Color{45, 55, 70, 255} : Color{28, 34, 44, 255}));
-        DrawRectangleLines(sx, sy, slot_size, slot_size, craftable ? (hover ? GREEN : Color{80, 160, 90, 255}) : Color{60, 70, 85, 255});
+        draw_kenney_slot(sx, sy, slot_size, hover, craftable && hover, Color{ 98, 212, 112, 255 }, craftable, false);
         
         if (rec.result_is_tool) {
             draw_tool_icon(rec.result_tool_type, rec.result_tool_tier, sx + 4, sy + 4, slot_size - 8);
@@ -1089,14 +1203,36 @@ void UI::draw_inventory_panel() {
         }
         
         if (hover) {
-            std::string ttip = rec.result_name;
-            if (rec.result_count > 1) ttip += " (x" + std::to_string(rec.result_count) + ")";
+            std::string ttip;
+            if (rec.result_is_tool) {
+                int max_dur = 100;
+                for (const auto& t : Config::TOOLS) {
+                    if (t.type == rec.result_tool_type && t.tier == rec.result_tool_tier) {
+                        max_dur = t.durability;
+                        break;
+                    }
+                }
+                ttip = build_tool_tooltip(rec.result_tool_type, rec.result_tool_tier, max_dur, max_dur);
+            } else {
+                ttip = rec.result_name;
+                if (rec.result_count > 1) ttip += " (x" + std::to_string(rec.result_count) + ")";
+                InventorySlot tmp = { rec.result_is_block ? rec.result_id : (uint8_t)254, rec.result_name, 1 };
+                int heal = get_slot_heal_amount(tmp);
+                if (heal > 0) {
+                    ttip += TextFormat("\nRestaura: +%d Vida", heal);
+                }
+            }
             ttip += "\nMateriales: ";
             for (size_t j = 0; j < rec.ingredients.size(); j++) {
                 if (j > 0) ttip += ", ";
-                std::string iname = rec.ingredients[j].is_item ? Config::ITEMS.at(rec.ingredients[j].id).name : Config::BLOCKS.at(rec.ingredients[j].id).name;
-                int player_has = rec.ingredients[j].is_item ? count_item(rec.ingredients[j].id) : count_block(rec.ingredients[j].id);
-                ttip += std::to_string(rec.ingredients[j].count) + " " + iname + " (" + std::to_string(player_has) + "/" + std::to_string(rec.ingredients[j].count) + ")";
+                const auto& ing = rec.ingredients[j];
+                std::string iname = ing.is_item
+                    ? Config::ITEMS.at(ing.id).name
+                    : (ing.any_planks ? std::string("Tablas de Madera/Abedul") : Config::BLOCKS.at(ing.id).name);
+                int player_has = ing.is_item
+                    ? count_item(ing.id)
+                    : (ing.any_planks ? (count_block(Config::PLANKS_CUBE) + count_block(Config::BIRCH_PLANKS)) : count_block(ing.id));
+                ttip += std::to_string(ing.count) + " " + iname + " (" + std::to_string(player_has) + "/" + std::to_string(ing.count) + ")";
             }
             if (craftable) ttip += "\n[Clic: Craftear x1 | Shift+Clic: Craftear x5]";
             tooltip_text = ttip;
@@ -1119,36 +1255,29 @@ void UI::draw_crafting_table_panel() {
     int px = (sw - panel_w) / 2;
     int py = (sh - panel_h) / 2;
     
-    DrawRectangle(px, py, panel_w, panel_h, Color{22, 26, 33, 250});
-    DrawRectangleLines(px, py, panel_w, panel_h, Color{70, 85, 110, 255});
-    
-    DrawText("Mesa de Crafteo", px + 20, py + 15, 16, GOLD);
+    draw_kenney_panel(px, py, panel_w, panel_h, "Mesa de Crafteo", Color{ 196, 134, 48, 255 });
     
     Vector2 m = GetMousePosition();
     bool is_l_click = IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
     bool is_r_click = IsMouseButtonPressed(MOUSE_RIGHT_BUTTON);
     bool is_shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
     
-    if (m.x >= px + panel_w - 35 && m.x <= px + panel_w - 10 && m.y >= py + 10 && m.y <= py + 35) {
-        DrawRectangle(px + panel_w - 35, py + 10, 25, 25, RED);
-        DrawText("X", px + panel_w - 28, py + 14, 14, WHITE);
-        if (is_l_click) { close_ui(); return; }
-    } else {
-        DrawRectangle(px + panel_w - 35, py + 10, 25, 25, Color{50, 60, 75, 255});
-        DrawText("X", px + panel_w - 28, py + 14, 14, WHITE);
+    if (draw_kenney_close_btn(px + panel_w - 38, py + 9, 26, m, is_l_click)) {
+        close_ui();
+        return;
     }
     
     // Left: Player Inventory with tools
     draw_player_inventory_section(px + 20, py + 45, (int)m.x, (int)m.y, is_l_click, is_r_click, is_shift, true /* show_tools */);
     
     // Vertical separator
-    DrawLine(px + 430, py + 40, px + 430, py + panel_h - 20, Color{60, 75, 95, 255});
+    DrawRectangle(px + 429, py + 44, 2, panel_h - 62, Color{ 92, 114, 144, 175 });
     
     // Right: Recipe Catalog
     int craft_x = px + 445;
-    int craft_y = py + 80;
+    int craft_y = py + 82;
     int craft_w = panel_w - 465;
-    int craft_h = panel_h - 100;
+    int craft_h = panel_h - 102;
     
     static const char* CAT_NAMES[] = { "Todos", "Herramientas", "Bloques", "Listos" };
     for (int t = 0; t < 4; t++) {
@@ -1156,23 +1285,17 @@ void UI::draw_crafting_table_panel() {
         int ty = py + 45;
         bool active = (craft_category == t);
         bool hover = (m.x >= tx && m.x <= tx + 105 && m.y >= ty && m.y <= ty + 28);
-        DrawRectangle(tx, ty, 105, 28, active ? Color{70, 95, 130, 255} : (hover ? Color{50, 60, 75, 255} : Color{32, 38, 48, 255}));
-        DrawRectangleLines(tx, ty, 105, 28, active ? GOLD : Color{70, 80, 95, 255});
-        DrawText(CAT_NAMES[t], tx + 14, ty + 7, 12, active ? WHITE : Color{200, 205, 215, 255});
+        Color tab_col = active ? Color{ 56, 146, 218, 255 } : (hover ? Color{ 72, 88, 114, 255 } : Color{ 50, 62, 82, 255 });
+        Color tab_lip = active ? Color{ 34, 96, 154, 255 } : Color{ 30, 38, 52, 255 };
+        Color tab_brd = active ? Color{ 168, 218, 255, 255 } : Color{ 96, 118, 148, 255 };
+        draw_kenney_btn(tx, ty, 105, 28, CAT_NAMES[t], 12, tab_col, tab_lip, tab_brd, hover, true);
         if (hover && is_l_click) {
             craft_category = t;
             craft_scroll_offset = 0;
         }
     }
     
-    DrawRectangle(craft_x, craft_y, craft_w, craft_h, Color{18, 21, 27, 255});
-    DrawRectangleLines(craft_x, craft_y, craft_w, craft_h, Color{60, 70, 85, 255});
-    
-    float wheel = GetMouseWheelMove();
-    if (wheel != 0 && m.x >= craft_x && m.x <= craft_x + craft_w && m.y >= craft_y && m.y <= craft_y + craft_h) {
-        craft_scroll_offset -= (int)(wheel * 2);
-        if (craft_scroll_offset < 0) craft_scroll_offset = 0;
-    }
+    KenneyUI::draw_panel({ (float)craft_x, (float)craft_y, (float)craft_w, (float)craft_h }, false, Color{ 150, 160, 178, 250 });
     
     std::vector<int> visible_recipes;
     for (size_t i = 0; i < Config::RECIPES.size(); i++) {
@@ -1185,55 +1308,89 @@ void UI::draw_crafting_table_panel() {
     
     int card_h = 58;
     int card_pad = 6;
+    int max_visible = std::max(1, craft_h / (card_h + card_pad));
+    int max_scroll = std::max(0, (int)visible_recipes.size() - max_visible);
+
+    float wheel = GetMouseWheelMove();
+    if (wheel != 0 && m.x >= craft_x && m.x <= craft_x + craft_w && m.y >= craft_y && m.y <= craft_y + craft_h) {
+        int step = (wheel > 0.0f) ? -1 : 1;
+        craft_scroll_offset += step * std::max(1, (int)std::round(std::abs(wheel)));
+    }
+    craft_scroll_offset = std::clamp(craft_scroll_offset, 0, max_scroll);
     int start_idx = craft_scroll_offset;
-    int max_visible = craft_h / (card_h + card_pad);
     
     for (int vi = 0; vi < max_visible && (start_idx + vi) < (int)visible_recipes.size(); vi++) {
         int r_idx = visible_recipes[start_idx + vi];
         const auto& rec = Config::RECIPES[r_idx];
         int ry = craft_y + 8 + vi * (card_h + card_pad);
         int rx = craft_x + 8;
-        int rw = craft_w - 16;
+        int rw = (max_scroll > 0) ? (craft_w - 24) : (craft_w - 16);
         
         bool craftable = can_craft(r_idx);
         bool hover = (m.x >= rx && m.x <= rx + rw && m.y >= ry && m.y <= ry + card_h);
         
-        DrawRectangle(rx, ry, rw, card_h, craftable ? (hover ? Color{45, 60, 75, 255} : Color{30, 38, 48, 255}) : Color{24, 28, 34, 200});
-        DrawRectangleLines(rx, ry, rw, card_h, craftable ? Color{80, 110, 140, 255} : Color{50, 55, 65, 255});
+        Color card_tint = craftable
+            ? (hover ? Color{ 238, 245, 255, 250 } : Color{ 205, 215, 230, 245 })
+            : Color{ 150, 158, 170, 215 };
+        KenneyUI::draw_panel({ (float)rx, (float)ry, (float)rw, (float)card_h }, false, card_tint);
+        draw_kenney_slot(rx + 6, ry + 8, 42, false, false);
         
         if (rec.result_is_tool) {
-            draw_tool_icon(rec.result_tool_type, rec.result_tool_tier, rx + 6, ry + 10, 38);
+            draw_tool_icon(rec.result_tool_type, rec.result_tool_tier, rx + 9, ry + 11, 36);
         } else if (rec.result_is_block) {
-            draw_block_icon(rec.result_id, rx + 6, ry + 10, 38);
+            draw_block_icon(rec.result_id, rx + 9, ry + 11, 36);
         } else {
-            draw_item_icon(rec.result_id, rx + 6, ry + 10, 38);
+            draw_item_icon(rec.result_id, rx + 9, ry + 11, 36);
         }
         
-        DrawText(rec.result_name.c_str(), rx + 52, ry + 8, 12, craftable ? WHITE : Color{140, 140, 140, 255});
+        DrawText(rec.result_name.c_str(), rx + 56, ry + 9, 13, craftable ? WHITE : Color{140, 148, 160, 255});
         
-        int ing_x = rx + 52;
-        int ing_y = ry + 26;
+        int ing_x = rx + 56;
+        int ing_y = ry + 29;
         for (const auto& ing : rec.ingredients) {
-            std::string ing_name = ing.is_item ? Config::ITEMS.at(ing.id).name : Config::BLOCKS.at(ing.id).name;
-            int player_has = ing.is_item ? count_item(ing.id) : count_block(ing.id);
+            std::string ing_name = ing.is_item
+                ? Config::ITEMS.at(ing.id).name
+                : (ing.any_planks ? std::string("Tablas") : Config::BLOCKS.at(ing.id).name);
+            int player_has = ing.is_item
+                ? count_item(ing.id)
+                : (ing.any_planks ? (count_block(Config::PLANKS_CUBE) + count_block(Config::BIRCH_PLANKS)) : count_block(ing.id));
             Color ing_col = (player_has >= ing.count) ? Color{150, 230, 150, 255} : Color{230, 120, 120, 255};
             DrawText(TextFormat("%s x%d", ing_name.c_str(), ing.count), ing_x, ing_y, 10, ing_col);
             ing_x += (int)ing_name.length() * 6 + 32;
         }
         
-        int btn_w = 70;
+        int btn_w = 74;
         int btn_h = 32;
         int btn_x = rx + rw - btn_w - 8;
-        int btn_y = ry + 13;
+        int btn_y = ry + 12;
         bool hover_btn = (m.x >= btn_x && m.x <= btn_x + btn_w && m.y >= btn_y && m.y <= btn_y + btn_h);
         
-        DrawRectangle(btn_x, btn_y, btn_w, btn_h, craftable ? (hover_btn ? Color{40, 160, 60, 255} : Color{30, 120, 45, 255}) : Color{50, 50, 50, 255});
-        DrawRectangleLines(btn_x, btn_y, btn_w, btn_h, craftable ? GREEN : Color{70, 70, 70, 255});
-        DrawText("Crear", btn_x + 16, btn_y + 10, 11, craftable ? WHITE : Color{150, 150, 150, 255});
+        draw_kenney_btn(btn_x, btn_y, btn_w, btn_h, "Crear", 12,
+                        hover_btn ? Color{ 94, 204, 88, 255 } : Color{ 72, 178, 68, 255 },
+                        Color{ 44, 122, 42, 255 },
+                        hover_btn ? Color{ 170, 245, 165, 255 } : Color{ 118, 218, 114, 255 },
+                        hover_btn, craftable);
         
         if (hover) {
-            std::string ttip = rec.result_name;
-            if (rec.result_count > 1) ttip += " (x" + std::to_string(rec.result_count) + ")";
+            std::string ttip;
+            if (rec.result_is_tool) {
+                int max_dur = 100;
+                for (const auto& t : Config::TOOLS) {
+                    if (t.type == rec.result_tool_type && t.tier == rec.result_tool_tier) {
+                        max_dur = t.durability;
+                        break;
+                    }
+                }
+                ttip = build_tool_tooltip(rec.result_tool_type, rec.result_tool_tier, max_dur, max_dur);
+            } else {
+                ttip = rec.result_name;
+                if (rec.result_count > 1) ttip += " (x" + std::to_string(rec.result_count) + ")";
+                InventorySlot tmp = { rec.result_is_block ? rec.result_id : (uint8_t)254, rec.result_name, 1 };
+                int heal = get_slot_heal_amount(tmp);
+                if (heal > 0) {
+                    ttip += TextFormat("\nRestaura: +%d Vida", heal);
+                }
+            }
             ttip += "\nMateriales: ";
             for (size_t j = 0; j < rec.ingredients.size(); j++) {
                 if (j > 0) ttip += ", ";
@@ -1248,13 +1405,25 @@ void UI::draw_crafting_table_panel() {
             craft(r_idx, is_shift ? 5 : 1);
         }
     }
+
+    if (max_scroll > 0) {
+        int track_x = craft_x + craft_w - 11;
+        int track_y = craft_y + 8;
+        int track_h = craft_h - 16;
+        DrawRectangleRounded({ (float)track_x, (float)track_y, 5.0f, (float)track_h }, 0.5f, 4, Color{ 38, 46, 60, 180 });
+        float thumb_ratio = (float)max_visible / (float)visible_recipes.size();
+        int thumb_h = std::max(24, (int)(track_h * thumb_ratio));
+        float scroll_t = (float)craft_scroll_offset / (float)max_scroll;
+        int thumb_y = track_y + (int)(scroll_t * (float)(track_h - thumb_h));
+        DrawRectangleRounded({ (float)track_x, (float)thumb_y, 5.0f, (float)thumb_h }, 0.5f, 4, Color{ 212, 168, 72, 235 });
+    }
 }
 
 void UI::draw() {
     tooltip_text = "";
 
     // 1. Mira en el centro de la pantalla
-    if (!is_open) {
+    if (!is_open && !hide_crosshair) {
         int cx = GetScreenWidth() / 2;
         int cy = GetScreenHeight() / 2;
         DrawRectangle(cx - 1, cy - 6, 2, 12, Fade(WHITE, 0.8f));
@@ -1324,14 +1493,30 @@ void UI::draw() {
         if (tx + ttip_w > GetScreenWidth() - 10) tx = GetScreenWidth() - ttip_w - 10;
         if (ty + ttip_h > GetScreenHeight() - 10) ty = GetScreenHeight() - ttip_h - 10;
         
-        DrawRectangleRounded({ (float)tx, (float)ty, (float)ttip_w, (float)ttip_h }, 0.15f, 4, Color{ 14, 18, 24, 250 });
-        DrawRectangleRoundedLines({ (float)tx, (float)ty, (float)ttip_w, (float)ttip_h }, 0.15f, 4, Color{ 80, 105, 140, 255 });
+        KenneyUI::draw_panel({ (float)tx, (float)ty, (float)ttip_w, (float)ttip_h }, false, Color{ 185, 196, 214, 250 });
         
         int curr_y = ty + pad;
+        int line_idx = 0;
+        auto pick_line_color = [](const std::string& ln, int idx) -> Color {
+            if (idx == 0) return Color{ 255, 232, 135, 255 };
+            if (ln.rfind("Daño:", 0) == 0 || ln.rfind("Restaura:", 0) == 0) return Color{ 135, 235, 155, 255 };
+            if (ln.rfind("Eficiencia", 0) == 0 || ln.rfind("Luz emitida:", 0) == 0) return Color{ 140, 210, 255, 255 };
+            if (ln.rfind("Durabilidad:", 0) == 0) {
+                size_t p_open = ln.rfind('(');
+                if (p_open != std::string::npos) {
+                    int pct = std::atoi(ln.c_str() + p_open + 1);
+                    if (pct <= 20) return Color{ 255, 95, 95, 255 };
+                    if (pct <= 50) return Color{ 255, 190, 85, 255 };
+                }
+                return Color{ 140, 230, 175, 255 };
+            }
+            if (ln.rfind("[Clic:", 0) == 0) return Color{ 170, 200, 240, 255 };
+            return Color{ 230, 236, 248, 255 };
+        };
         cur_line.clear();
         for (char c : tooltip_text) {
             if (c == '\n') {
-                DrawText(cur_line.c_str(), tx + pad, curr_y, font_size, Color{ 240, 245, 255, 255 });
+                DrawText(cur_line.c_str(), tx + pad, curr_y, font_size, pick_line_color(cur_line, line_idx++));
                 cur_line.clear();
                 curr_y += 16;
             } else {
@@ -1339,7 +1524,74 @@ void UI::draw() {
             }
         }
         if (!cur_line.empty()) {
-            DrawText(cur_line.c_str(), tx + pad, curr_y, font_size, Color{ 240, 245, 255, 255 });
+            DrawText(cur_line.c_str(), tx + pad, curr_y, font_size, pick_line_color(cur_line, line_idx));
         }
+    }
+}
+
+void UI::update_and_draw_pickup_toasts(float dt) {
+    if (dt > 0.0f) {
+        for (size_t i = 0; i < pickup_toasts.size();) {
+            pickup_toasts[i].timer -= dt;
+            pickup_toasts[i].pop_anim = std::max(0.0f, pickup_toasts[i].pop_anim - dt * 5.0f);
+            if (pickup_toasts[i].timer <= 0.0f) {
+                pickup_toasts.erase(pickup_toasts.begin() + i);
+            } else {
+                ++i;
+            }
+        }
+    }
+    if (pickup_toasts.empty() || is_open) return;
+
+    int sw = GetScreenWidth();
+    int sh = GetScreenHeight();
+    int slot_size = 50;
+    int spacing = 6;
+    int hotbar_w = 10 * slot_size + 9 * spacing;
+    int hotbar_right = (sw + hotbar_w) / 2 + 8;
+
+    int toast_h = 26;
+    int gap = 6;
+    int font_sz = 13;
+    int margin_r = 16;
+
+    for (size_t idx = 0; idx < pickup_toasts.size(); ++idx) {
+        const auto& t = pickup_toasts[pickup_toasts.size() - 1 - idx];
+        float elapsed = t.max_timer - t.timer;
+        float slide_u = std::clamp(elapsed / 0.18f, 0.0f, 1.0f);
+        float slide_ease = 1.0f - (1.0f - slide_u) * (1.0f - slide_u);
+        float fade_u = (t.timer < 0.45f) ? std::clamp(t.timer / 0.45f, 0.0f, 1.0f) : 1.0f;
+        float alpha = slide_u * fade_u;
+
+        std::string qty = "+" + std::to_string(t.count) + " ";
+        int qty_w = MeasureText(qty.c_str(), font_sz);
+        int lbl_w = MeasureText(t.label.c_str(), font_sz);
+        int card_w = std::max(132, 34 + qty_w + lbl_w + 14);
+
+        int base_x = sw - margin_r - card_w;
+        int slide_off = static_cast<int>((1.0f - slide_ease) * 42.0f);
+        int tx = base_x + slide_off;
+
+        int base_y = sh - 22 - toast_h;
+        if (base_x < hotbar_right + 12) {
+            base_y = (sh - slot_size - 18) - 62 - toast_h;
+        }
+        int ty = base_y - static_cast<int>(idx) * (toast_h + gap) - static_cast<int>(t.pop_anim * 3.0f);
+
+        KenneyUI::draw_panel({ (float)tx, (float)ty, (float)card_w, (float)toast_h }, false,
+                             Color{ 205, 214, 228, static_cast<unsigned char>(242.0f * alpha) });
+
+        if (t.is_tool) {
+            draw_tool_icon(t.tool_type, t.tool_tier, tx + 6, ty + 3, 20);
+        } else if (t.is_item) {
+            draw_item_icon(t.id, tx + 6, ty + 3, 20);
+        } else {
+            draw_block_icon(t.id, tx + 6, ty + 3, 20);
+        }
+
+        Color qty_col = Color{ 255, 220, 95, static_cast<unsigned char>(255.0f * alpha) };
+        Color txt_col = Color{ 238, 243, 252, static_cast<unsigned char>(255.0f * alpha) };
+        DrawText(qty.c_str(), tx + 32, ty + 6, font_sz, qty_col);
+        DrawText(t.label.c_str(), tx + 32 + qty_w, ty + 6, font_sz, txt_col);
     }
 }

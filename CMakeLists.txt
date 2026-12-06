@@ -74,6 +74,7 @@ set(SOURCES
     src/ui/MenuPause.cpp
     src/ui/MenuOptions.cpp
     src/ui/MenuResourcePacks.cpp
+    src/ui/KenneyUI.cpp
     src/ui/DebugOverlay.cpp
     src/rendering/Raycast.cpp
     src/rendering/Skybox.cpp
@@ -81,6 +82,7 @@ set(SOURCES
     src/rendering/BlockHighlight.cpp
     src/rendering/CelestialRenderer.cpp
     src/rendering/ChunkDebugDraw.cpp
+    src/rendering/CozyParticles.cpp
     src/main.cpp
 )
 

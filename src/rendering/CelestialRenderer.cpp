@@ -13,7 +13,8 @@ void DrawCelestialScene(Camera3D camera, float day_time, float light_intensity,
                         Shader skyboxShader, int skyboxSunDirLoc, int skyboxViewRotLoc, int skyboxCamPosLoc,
                         Material mat_solid, int solidSunDirLoc,
                         Material mat_plants, int plantsSunDirLoc,
-                        Material mat_water, int waterSunDirLoc)
+                        Material mat_water, int waterSunDirLoc,
+                        float rain_intensity)
 {
     float orbit_r = std::max(400.0f, Config::get_fog_end() * 1.05f);
     Vector3 sun_center = { camera.position.x + orbit_r * std::cos(day_time), camera.position.y + orbit_r * std::sin(day_time), camera.position.z };
@@ -44,8 +45,9 @@ void DrawCelestialScene(Camera3D camera, float day_time, float light_intensity,
     rlDisableBackfaceCulling();
 
     float sun_y = std::sin(day_time);
-    float sun_alpha = std::clamp((sun_y + 0.15f) / 0.05f, 0.0f, 1.0f);
-    float moon_alpha = std::clamp((-sun_y + 0.15f) / 0.05f, 0.0f, 1.0f);
+    float rf = std::clamp(rain_intensity, 0.0f, 1.0f);
+    float sun_alpha = std::clamp((sun_y + 0.15f) / 0.05f, 0.0f, 1.0f) * (1.0f - rf * 0.95f);
+    float moon_alpha = std::clamp((-sun_y + 0.15f) / 0.05f, 0.0f, 1.0f) * (1.0f - rf * 0.85f);
 
     rlEnableColorBlend();
 
@@ -90,6 +92,10 @@ void DrawCelestialScene(Camera3D camera, float day_time, float light_intensity,
     rlPopMatrix();
 
     float cloud_offset = GetTime() * 0.02f;
+    unsigned char cloud_r = (unsigned char)std::clamp((int)(255.0f - 125.0f * rf), 90, 255);
+    unsigned char cloud_g = (unsigned char)std::clamp((int)(255.0f - 120.0f * rf), 95, 255);
+    unsigned char cloud_b = (unsigned char)std::clamp((int)(255.0f - 106.0f * rf), 105, 255);
+    float cloud_alpha_max = 220.0f + 32.0f * rf;
     rlPushMatrix();
         rlTranslatef(camera.position.x, 250.0f, camera.position.z);
         rlRotatef(90, 1, 0, 0);
@@ -124,13 +130,13 @@ void DrawCelestialScene(Camera3D camera, float day_time, float light_intensity,
                     float tex_v1 = cloud_offset + ((x1 + size) / (size*2)) * uv_c;
                     float tex_v2 = cloud_offset + ((x2 + size) / (size*2)) * uv_c;
 
-                    rlColor4ub(255, 255, 255, (unsigned char)(f11 * 220));
+                    rlColor4ub(cloud_r, cloud_g, cloud_b, (unsigned char)(f11 * cloud_alpha_max));
                     rlTexCoord2f(tex_u1, tex_v1); rlVertex3f(x1, y1, 0.0f);
-                    rlColor4ub(255, 255, 255, (unsigned char)(f21 * 220));
+                    rlColor4ub(cloud_r, cloud_g, cloud_b, (unsigned char)(f21 * cloud_alpha_max));
                     rlTexCoord2f(tex_u1, tex_v2); rlVertex3f(x2, y1, 0.0f);
-                    rlColor4ub(255, 255, 255, (unsigned char)(f22 * 220));
+                    rlColor4ub(cloud_r, cloud_g, cloud_b, (unsigned char)(f22 * cloud_alpha_max));
                     rlTexCoord2f(tex_u2, tex_v2); rlVertex3f(x2, y2, 0.0f);
-                    rlColor4ub(255, 255, 255, (unsigned char)(f12 * 220));
+                    rlColor4ub(cloud_r, cloud_g, cloud_b, (unsigned char)(f12 * cloud_alpha_max));
                     rlTexCoord2f(tex_u2, tex_v1); rlVertex3f(x1, y2, 0.0f);
                 }
             }
@@ -138,6 +144,7 @@ void DrawCelestialScene(Camera3D camera, float day_time, float light_intensity,
         rlSetTexture(0);
     rlPopMatrix();
 
+    rlDrawRenderBatchActive();
     rlEnableBackfaceCulling();
     rlEnableDepthTest();
     rlEnableDepthMask();
