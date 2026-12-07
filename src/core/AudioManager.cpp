@@ -3,6 +3,10 @@
 #include <filesystem>
 #include <algorithm>
 #include <cmath>
+#include <chrono>
+#include <numeric>
+#include <random>
+#include <cstdint>
 
 AudioManager& AudioManager::get() {
     static AudioManager instance;
@@ -105,6 +109,17 @@ void AudioManager::init() {
         rain_indoor_music = LoadMusicStream(rain_indoor_path);
         rain_indoor_music.looping = true;
         rain_indoor_loaded = (rain_indoor_music.stream.buffer != nullptr);
+    }
+
+    {
+        std::random_device rd;
+        auto t_hr = static_cast<uint64_t>(std::chrono::high_resolution_clock::now().time_since_epoch().count());
+        auto t_sys = static_cast<uint64_t>(std::chrono::system_clock::now().time_since_epoch().count());
+        std::seed_seq seq{ rd(), rd(),
+                           static_cast<uint32_t>(t_hr), static_cast<uint32_t>(t_hr >> 32),
+                           static_cast<uint32_t>(t_sys), static_cast<uint32_t>(t_sys >> 32),
+                           static_cast<uint32_t>(reinterpret_cast<uintptr_t>(this)) };
+        music_rng.seed(seq);
     }
 
     rescan_music_tracks();
@@ -448,6 +463,7 @@ void AudioManager::update_rain_ambient(float dt, float target_rain, float target
 
 void AudioManager::rescan_music_tracks() {
     music_tracks.clear();
+    music_queue.clear();
     std::error_code ec;
     std::filesystem::create_directories("assets/audio/music", ec);
     if (!std::filesystem::exists("assets/audio/music", ec)) return;
@@ -484,6 +500,22 @@ bool AudioManager::skip_music_track() {
     return true;
 }
 
+int AudioManager::pick_next_music_track() {
+    int n = static_cast<int>(music_tracks.size());
+    if (n <= 0) return -1;
+    if (n == 1) return 0;
+    if (music_queue.empty()) {
+        music_queue.resize(n);
+        std::iota(music_queue.begin(), music_queue.end(), 0);
+        std::shuffle(music_queue.begin(), music_queue.end(), music_rng);
+        // Evitar repetir la ultima pista al empezar una nueva vuelta (se toma desde back())
+        if (music_queue.back() == bg_track_idx) std::swap(music_queue.front(), music_queue.back());
+    }
+    int idx = music_queue.back();
+    music_queue.pop_back();
+    return std::clamp(idx, 0, n - 1);
+}
+
 void AudioManager::update_ambient_music(float dt, bool in_world, bool is_paused) {
     if (!initialized || music_tracks.empty()) return;
     float cdt = std::clamp(dt, 0.0f, 0.1f);
@@ -502,13 +534,8 @@ void AudioManager::update_ambient_music(float dt, bool in_world, bool is_paused)
     if (!bg_music_playing) {
         bg_music_wait -= cdt;
         if (bg_music_wait <= 0.0f) {
-            int n = static_cast<int>(music_tracks.size());
-            int next_idx = 0;
-            if (n > 1) {
-                do {
-                    next_idx = Config::rand_int(0, n - 1);
-                } while (next_idx == bg_track_idx);
-            }
+            int next_idx = pick_next_music_track();
+            if (next_idx < 0) return;
             bg_music = LoadMusicStream(music_tracks[next_idx].c_str());
             bg_music.looping = false;
             if (bg_music.stream.buffer != nullptr) {

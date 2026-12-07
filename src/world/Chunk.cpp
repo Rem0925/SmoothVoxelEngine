@@ -1617,7 +1617,9 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
     if (neighbors[1][2]) n_data[1] = neighbors[1][2]->voxels.data();
     if (neighbors[0][1]) n_data[2] = neighbors[0][1]->voxels.data();
     if (neighbors[2][1]) n_data[3] = neighbors[2][1]->voxels.data();
-    build_construction_mesh(voxels_ptr, local_light_grid.data(), sub_mask, n_data[0], n_data[1], n_data[2], n_data[3]);
+    build_construction_mesh(voxels_ptr, local_light_grid.data(), sub_mask,
+                            n_data[0], n_data[1], n_data[2], n_data[3],
+                            grass_tint_cache.data(), foliage_tint_cache.data());
     build_water_mesh(voxels_ptr, lod, sub_mask, local_light_grid.data());
     compute_subchunk_visibility(voxels_ptr, sub_mask);
     {
@@ -1760,7 +1762,8 @@ void Chunk::compute_subchunk_visibility(const Config::VoxelData* voxels_ptr, uin
 
 void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const uint8_t* light_grid, uint8_t sub_mask,
                                      const Config::VoxelData* n_north, const Config::VoxelData* n_south,
-                                     const Config::VoxelData* n_west, const Config::VoxelData* n_east) {
+                                     const Config::VoxelData* n_west, const Config::VoxelData* n_east,
+                                     const Color* grass_tint_cache, const Color* foliage_tint_cache) {
     int min_sub = 0;
     while (min_sub < Config::NUM_SUBCHUNKS && !(sub_mask & (1 << min_sub))) min_sub++;
     int max_sub = Config::NUM_SUBCHUNKS - 1;
@@ -1771,7 +1774,7 @@ void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const u
     int ly_end = (max_sub + 1) * Config::SUBCHUNK_SIZE;
 
     std::vector<Vector3> lb_vertices, lb_normals;
-    std::vector<Vector2> lb_uvs;
+    std::vector<Vector2> lb_uvs, lb_uvs2;
     std::vector<Color> lb_colors;
 
     std::vector<Vector3> lt_vertices, lt_normals;
@@ -1781,6 +1784,7 @@ void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const u
     lb_vertices.reserve(512);
     lb_normals.reserve(512);
     lb_uvs.reserve(512);
+    lb_uvs2.reserve(512);
     lb_colors.reserve(512);
     
     lt_vertices.reserve(512);
@@ -1900,6 +1904,11 @@ void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const u
         n_vec.push_back({ ao0, sun, block }); n_vec.push_back({ ao2, sun, block }); n_vec.push_back({ ao3, sun, block });
         u_vec.push_back(uvs[0]); u_vec.push_back(uvs[2]); u_vec.push_back(uvs[3]);
         c_vec.push_back(white); c_vec.push_back(white); c_vec.push_back(white);
+
+        if (!is_trans) {
+            lb_uvs2.push_back(uvs[0]); lb_uvs2.push_back(uvs[1]); lb_uvs2.push_back(uvs[2]);
+            lb_uvs2.push_back(uvs[0]); lb_uvs2.push_back(uvs[2]); lb_uvs2.push_back(uvs[3]);
+        }
     };
 
     auto add_quad_sub = [&](Vector3 v0, Vector3 v1, Vector3 v2, Vector3 v3, float ao0, float ao1, float ao2, float ao3, float sun, float block, int tx, int ty, float u0_16, float v0_16, float u1_16, float v1_16, bool is_trans = false) {
@@ -1922,6 +1931,11 @@ void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const u
         n_vec.push_back({ ao0, sun, block }); n_vec.push_back({ ao2, sun, block }); n_vec.push_back({ ao3, sun, block });
         u_vec.push_back(uvs[0]); u_vec.push_back(uvs[2]); u_vec.push_back(uvs[3]);
         c_vec.push_back(white); c_vec.push_back(white); c_vec.push_back(white);
+
+        if (!is_trans) {
+            lb_uvs2.push_back(uvs[0]); lb_uvs2.push_back(uvs[1]); lb_uvs2.push_back(uvs[2]);
+            lb_uvs2.push_back(uvs[0]); lb_uvs2.push_back(uvs[2]); lb_uvs2.push_back(uvs[3]);
+        }
     };
 
     auto add_box = [&](int lx, int ly, int lz,
@@ -1986,6 +2000,190 @@ void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const u
         }
     };
 
+    auto get_neighbor_voxel_safe = [&](int x, int y, int z) -> Config::VoxelData {
+        Config::VoxelData fallback{};
+        fallback.block = Config::AIR;
+        fallback.density = -1.0f;
+        if (y < 0 || y >= Config::GRID_Y) return fallback;
+        if (x >= 0 && x <= Config::CHUNK_SIZE && z >= 0 && z <= Config::CHUNK_SIZE) {
+            return voxels_ptr[get_idx(x, y, z)];
+        }
+        bool oob_x = (x < 0 || x > Config::CHUNK_SIZE);
+        bool oob_z = (z < 0 || z > Config::CHUNK_SIZE);
+        if (oob_x && oob_z) { fallback.density = 0.0f; return fallback; }
+        const Config::VoxelData* n_ptr = nullptr;
+        int nx = x, nz = z;
+        if (x < 0) { n_ptr = n_west; nx = x + Config::CHUNK_SIZE; }
+        else if (x > Config::CHUNK_SIZE) { n_ptr = n_east; nx = x - Config::CHUNK_SIZE; }
+        else if (z < 0) { n_ptr = n_north; nz = z + Config::CHUNK_SIZE; }
+        else if (z > Config::CHUNK_SIZE) { n_ptr = n_south; nz = z - Config::CHUNK_SIZE; }
+        if (!n_ptr) { fallback.density = 0.0f; return fallback; }
+        return n_ptr[y * (Config::CHUNK_SIZE + 1) * (Config::CHUNK_SIZE + 1) + nz * (Config::CHUNK_SIZE + 1) + nx];
+    };
+
+    auto emit_foundation_skirt = [&](int lx, int ly, int lz, float gx, float gy, float gz, const Config::BlockType& bt, uint8_t rot) {
+        if (ly < 1) return;
+        bool eligible = (bt.shape == Config::SHAPE_CUBE || bt.shape == Config::SHAPE_GLASS ||
+                         bt.shape == Config::SHAPE_STAIRS || bt.shape == Config::SHAPE_FURNACE ||
+                         bt.shape == Config::SHAPE_CRAFTING_TABLE || bt.shape == Config::SHAPE_CHEST ||
+                         bt.shape == Config::SHAPE_BED || (bt.shape == Config::SHAPE_DOOR && (rot & 8) == 0));
+        if (!eligible) return;
+
+        auto is_terr = [&](uint8_t b) -> bool {
+            return b != Config::AIR && !Config::is_fluid_block(b) &&
+                   Config::BLOCKS.count(b) && Config::BLOCKS.at(b).shape == Config::SHAPE_TERRAIN;
+        };
+
+        const auto& below_v = voxels_ptr[get_idx(lx, ly - 1, lz)];
+        uint8_t below_b = below_v.block;
+        if (!is_terr(below_b) || below_v.density < Config::ISO_SURFACE) return;
+
+        bool already_flat = true;
+        for (int dx = -1; dx <= 1 && already_flat; ++dx) {
+            for (int dz = -1; dz <= 1; ++dz) {
+                if (get_neighbor_voxel_safe(lx + dx, ly - 1, lz + dz).density < 0.999f) {
+                    already_flat = false;
+                    break;
+                }
+            }
+        }
+        if (already_flat) return;
+
+        auto pick_corner_block = [&](int sx, int sz) -> uint8_t {
+            auto chk = [&](int ox, int oy, int oz) -> uint8_t {
+                Config::VoxelData v = get_neighbor_voxel_safe(lx + ox, oy, lz + oz);
+                return (is_terr(v.block) && v.density >= Config::ISO_SURFACE) ? v.block : (uint8_t)Config::AIR;
+            };
+            uint8_t b = chk(sx, ly - 1, sz);
+            if (b == Config::AIR) b = chk(sx, ly - 1, 0);
+            if (b == Config::AIR) b = chk(0, ly - 1, sz);
+            if (b == Config::AIR) b = chk(sx, ly - 2, sz);
+            return (b != Config::AIR) ? b : below_b;
+        };
+
+        auto resolve_mat = [&](uint8_t mat_b, int& out_tx, int& out_ty, bool& out_foliage, bool& out_is_leaves) {
+            const auto& mbt = Config::BLOCKS.at(mat_b);
+            out_tx = mbt.tex_x;
+            out_ty = mbt.tex_y;
+            out_is_leaves = (mat_b == Config::LEAVES);
+            out_foliage = mbt.is_grass || mbt.is_foliage || mat_b == Config::GRASS || out_is_leaves;
+        };
+
+        auto tint_for = [&](bool need_tint, bool leaves_hint) -> Color {
+            Color c = { 255, 255, 255, 255 };
+            if (!need_tint) return c;
+            constexpr int CACHE_SIZE = Config::CHUNK_SIZE + 1;
+            if (leaves_hint && foliage_tint_cache) {
+                c = foliage_tint_cache[lz * CACHE_SIZE + lx];
+            } else if (grass_tint_cache) {
+                c = grass_tint_cache[lz * CACHE_SIZE + lx];
+            }
+            c.a = 255;
+            return c;
+        };
+
+        bool full_footprint = (bt.shape != Config::SHAPE_CHEST);
+        float sx0 = full_footprint ? gx : (gx + 1.0f / 16.0f);
+        float sx1 = full_footprint ? (gx + 1.0f) : (gx + 15.0f / 16.0f);
+        float sz0 = full_footprint ? gz : (gz + 1.0f / 16.0f);
+        float sz1 = full_footprint ? (gz + 1.0f) : (gz + 15.0f / 16.0f);
+
+        // Acampanar suavemente hacia afuera salvo en lados compartidos con otro bloque adyacente
+        bool adj_s = full_footprint && is_opaque_cube(lx, ly, lz + 1);
+        bool adj_n = full_footprint && is_opaque_cube(lx, ly, lz - 1);
+        bool adj_e = full_footprint && is_opaque_cube(lx + 1, ly, lz);
+        bool adj_w = full_footprint && is_opaque_cube(lx - 1, ly, lz);
+        const float flare = full_footprint ? 0.28f : 0.14f;
+
+        float bx0 = sx0 - (adj_w ? 0.0f : flare);
+        float bx1 = sx1 + (adj_e ? 0.0f : flare);
+        float bz0 = sz0 - (adj_n ? 0.0f : flare);
+        float bz1 = sz1 + (adj_s ? 0.0f : flare);
+        float sy1 = gy;
+        float sy0 = gy - 1.0f;
+
+        auto push_blend_quad = [&](Vector3 v0, Vector3 v1, Vector3 v2, Vector3 v3,
+                                   uint8_t pri_b, uint8_t sec_b,
+                                   uint8_t a0, uint8_t a1, uint8_t a2, uint8_t a3,
+                                   float ao_bot, float ao_top, float sun, float blk) {
+            int p_tx, p_ty, s_tx, s_ty;
+            bool p_fol, p_lvs, s_fol, s_lvs;
+            resolve_mat(pri_b, p_tx, p_ty, p_fol, p_lvs);
+            resolve_mat(sec_b, s_tx, s_ty, s_fol, s_lvs);
+
+            auto uv1 = get_face_uv(p_tx, p_ty);
+            auto uv2 = get_face_uv(s_tx, s_ty);
+            if (p_fol) { for (int k = 0; k < 4; ++k) uv1[k].y += 10.0f; }
+            if (s_fol) { for (int k = 0; k < 4; ++k) uv2[k].y += 10.0f; }
+
+            Color base_c = tint_for(p_fol || s_fol, p_lvs || s_lvs);
+            Color c0 = base_c; c0.a = a0;
+            Color c1 = base_c; c1.a = a1;
+            Color c2 = base_c; c2.a = a2;
+            Color c3 = base_c; c3.a = a3;
+
+            lb_vertices.push_back(v0); lb_vertices.push_back(v1); lb_vertices.push_back(v2);
+            lb_normals.push_back({ ao_bot, sun, blk }); lb_normals.push_back({ ao_bot, sun, blk }); lb_normals.push_back({ ao_top, sun, blk });
+            lb_uvs.push_back(uv1[0]); lb_uvs.push_back(uv1[1]); lb_uvs.push_back(uv1[2]);
+            lb_uvs2.push_back(uv2[0]); lb_uvs2.push_back(uv2[1]); lb_uvs2.push_back(uv2[2]);
+            lb_colors.push_back(c0); lb_colors.push_back(c1); lb_colors.push_back(c2);
+
+            lb_vertices.push_back(v0); lb_vertices.push_back(v2); lb_vertices.push_back(v3);
+            lb_normals.push_back({ ao_bot, sun, blk }); lb_normals.push_back({ ao_top, sun, blk }); lb_normals.push_back({ ao_top, sun, blk });
+            lb_uvs.push_back(uv1[0]); lb_uvs.push_back(uv1[2]); lb_uvs.push_back(uv1[3]);
+            lb_uvs2.push_back(uv2[0]); lb_uvs2.push_back(uv2[2]); lb_uvs2.push_back(uv2[3]);
+            lb_colors.push_back(c0); lb_colors.push_back(c2); lb_colors.push_back(c3);
+        };
+
+        auto add_skirt_side = [&](Vector3 v0, Vector3 v1, Vector3 v2, Vector3 v3,
+                                  int nx, int nz, uint8_t b_left, uint8_t b_right) {
+            auto ls_hi = sample_face_light(lx, ly, lz, nx, ly, nz);
+            auto ls_lo = sample_face_light(lx, ly - 1, lz, nx, ly - 1, nz);
+            float sun = std::max(ls_hi.sunlight, ls_lo.sunlight);
+            float blk = std::max(ls_hi.blocklight, ls_lo.blocklight);
+
+            uint8_t pri_b = below_b;
+            uint8_t sec_b = (b_left != pri_b) ? b_left : ((b_right != pri_b) ? b_right : pri_b);
+            uint8_t a0 = 255, a1 = 255, a2 = 255, a3 = 255;
+            if (sec_b != pri_b) {
+                if (b_left == sec_b)  { a0 = 0; a3 = 90; }
+                if (b_right == sec_b) { a1 = 0; a2 = 90; }
+            }
+            push_blend_quad(v0, v1, v2, v3, pri_b, sec_b, a0, a1, a2, a3, 0.90f, 0.97f, sun, blk);
+        };
+
+        auto should_cull_side = [&](int nx, int nz) -> bool {
+            if (!full_footprint) return false;
+            if (is_opaque_cube(nx, ly - 1, nz)) return true;
+            return get_neighbor_voxel_safe(nx, ly - 1, nz).density >= 0.999f && is_opaque_cube(nx, ly, nz);
+        };
+
+        uint8_t c_sw = pick_corner_block(-1, +1);
+        uint8_t c_se = pick_corner_block(+1, +1);
+        uint8_t c_ne = pick_corner_block(+1, -1);
+        uint8_t c_nw = pick_corner_block(-1, -1);
+
+        if (bt.transparent) {
+            auto ls_top = sample_face_light(lx, ly, lz, lx, ly, lz);
+            float ty = sy1 - 0.001f;
+            uint8_t sec_top = below_b;
+            for (uint8_t cb : { c_sw, c_se, c_ne, c_nw }) {
+                if (cb != below_b) { sec_top = cb; break; }
+            }
+            uint8_t a_sw = (sec_top != below_b && c_sw == sec_top) ? 70 : 255;
+            uint8_t a_se = (sec_top != below_b && c_se == sec_top) ? 70 : 255;
+            uint8_t a_ne = (sec_top != below_b && c_ne == sec_top) ? 70 : 255;
+            uint8_t a_nw = (sec_top != below_b && c_nw == sec_top) ? 70 : 255;
+            push_blend_quad({ sx0, ty, sz1 }, { sx1, ty, sz1 }, { sx1, ty, sz0 }, { sx0, ty, sz0 },
+                            below_b, sec_top, a_sw, a_se, a_ne, a_nw, 0.98f, 0.98f, ls_top.sunlight, ls_top.blocklight);
+        }
+
+        if (!should_cull_side(lx, lz + 1)) add_skirt_side({ bx0, sy0, bz1 }, { bx1, sy0, bz1 }, { sx1, sy1, sz1 }, { sx0, sy1, sz1 }, lx, lz + 1, c_sw, c_se);
+        if (!should_cull_side(lx, lz - 1)) add_skirt_side({ bx1, sy0, bz0 }, { bx0, sy0, bz0 }, { sx0, sy1, sz0 }, { sx1, sy1, sz0 }, lx, lz - 1, c_ne, c_nw);
+        if (!should_cull_side(lx + 1, lz)) add_skirt_side({ bx1, sy0, bz1 }, { bx1, sy0, bz0 }, { sx1, sy1, sz0 }, { sx1, sy1, sz1 }, lx + 1, lz, c_se, c_ne);
+        if (!should_cull_side(lx - 1, lz)) add_skirt_side({ bx0, sy0, bz0 }, { bx0, sy0, bz1 }, { sx0, sy1, sz1 }, { sx0, sy1, sz0 }, lx - 1, lz, c_nw, c_sw);
+    };
+
     for (int lz = 0; lz < Config::CHUNK_SIZE; ++lz) {
         for (int ly = ly_start; ly < ly_end; ++ly) {
             for (int lx = 0; lx < Config::CHUNK_SIZE; ++lx) {
@@ -2002,6 +2200,8 @@ void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const u
 
                 int def_tx = bt.tex_x, def_ty = bt.tex_y;
                 uint8_t rot = voxels_ptr[idx].rotation;
+
+                emit_foundation_skirt(lx, ly, lz, gx, gy, gz, bt, rot);
 
                 if (bt.shape != Config::SHAPE_TORCH && !bt.elements.empty()) {
                     // Modelos 3D nativos definidos por JSON con rotacion
@@ -2472,12 +2672,14 @@ void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const u
                             lb_normals.push_back({ 1.0f, ls.sunlight, ls.blocklight });
                             lb_normals.push_back({ 1.0f, ls.sunlight, ls.blocklight });
                             lb_uvs.push_back(q0); lb_uvs.push_back(q1); lb_uvs.push_back(q2);
+                            lb_uvs2.push_back(q0); lb_uvs2.push_back(q1); lb_uvs2.push_back(q2);
                             lb_colors.push_back(white); lb_colors.push_back(white); lb_colors.push_back(white);
                             lb_vertices.push_back(v0); lb_vertices.push_back(v2); lb_vertices.push_back(v3);
                             lb_normals.push_back({ 1.0f, ls.sunlight, ls.blocklight });
                             lb_normals.push_back({ 1.0f, ls.sunlight, ls.blocklight });
                             lb_normals.push_back({ 1.0f, ls.sunlight, ls.blocklight });
                             lb_uvs.push_back(q0); lb_uvs.push_back(q2); lb_uvs.push_back(q3);
+                            lb_uvs2.push_back(q0); lb_uvs2.push_back(q2); lb_uvs2.push_back(q3);
                             lb_colors.push_back(white); lb_colors.push_back(white); lb_colors.push_back(white);
                         };
 
@@ -2547,6 +2749,7 @@ void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const u
                 subchunks[s].b_vertices.clear();
                 subchunks[s].b_normals.clear();
                 subchunks[s].b_uvs.clear();
+                subchunks[s].b_uvs2.clear();
                 subchunks[s].b_colors.clear();
             }
         }
@@ -2566,6 +2769,10 @@ void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const u
                 subchunks[s].b_uvs.push_back(lb_uvs[i]);
                 subchunks[s].b_uvs.push_back(lb_uvs[i+1]);
                 subchunks[s].b_uvs.push_back(lb_uvs[i+2]);
+
+                subchunks[s].b_uvs2.push_back(lb_uvs2[i]);
+                subchunks[s].b_uvs2.push_back(lb_uvs2[i+1]);
+                subchunks[s].b_uvs2.push_back(lb_uvs2[i+2]);
 
                 subchunks[s].b_colors.push_back(lb_colors[i]);
                 subchunks[s].b_colors.push_back(lb_colors[i+1]);
@@ -3465,11 +3672,12 @@ void Chunk::pack_meshes(int mask, uint8_t /*sub_mask*/) {
             }
 
             if (!sc.b_vertices.empty()) {
-                append_packed_terrain_tris(raw_solid, sc.b_vertices, sc.b_normals, sc.b_uvs, sc.b_uvs, sc.b_colors);
+                append_packed_terrain_tris(raw_solid, sc.b_vertices, sc.b_normals, sc.b_uvs, sc.b_uvs2, sc.b_colors);
                 pack_raycast_mesh(sc.b_vertices, sc.next_build_mesh);
                 std::vector<Vector3>().swap(sc.b_vertices);
                 std::vector<Vector3>().swap(sc.b_normals);
                 std::vector<Vector2>().swap(sc.b_uvs);
+                std::vector<Vector2>().swap(sc.b_uvs2);
                 std::vector<Color>().swap(sc.b_colors);
             } else {
                 free_raycast_mesh(sc.next_build_mesh);
@@ -3814,9 +4022,14 @@ void Chunk::rebuild_mesh(bool water_only, uint8_t sub_mask) {
     rebuild_mode.store(want);
     rebuild_running.store(true);
     std::shared_ptr<Chunk> holder = shared_from_this();
-    global_thread_pool.enqueue([holder] {
+    auto task_fn = [holder] {
         holder->rebuild_thread();
-    });
+    };
+    if (urgent_upload.load(std::memory_order_relaxed)) {
+        global_thread_pool.enqueue_priority(std::move(task_fn));
+    } else {
+        global_thread_pool.enqueue(std::move(task_fn));
+    }
 }
 
 void Chunk::save_to_disk() {
