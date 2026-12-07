@@ -92,10 +92,17 @@ void DrawCelestialScene(Camera3D camera, float day_time, float light_intensity,
     rlPopMatrix();
 
     float cloud_offset = GetTime() * 0.02f;
-    unsigned char cloud_r = (unsigned char)std::clamp((int)(255.0f - 125.0f * rf), 90, 255);
-    unsigned char cloud_g = (unsigned char)std::clamp((int)(255.0f - 120.0f * rf), 95, 255);
-    unsigned char cloud_b = (unsigned char)std::clamp((int)(255.0f - 106.0f * rf), 105, 255);
-    float cloud_alpha_max = 220.0f + 32.0f * rf;
+    // Mismo factor dia/noche que skybox.fs (dayFactor) para que las nubes se oscurezcan de noche
+    float cloud_day = std::clamp(sun_y * 2.0f + 0.2f, 0.0f, 1.0f);
+    cloud_day = cloud_day * cloud_day * (3.0f - 2.0f * cloud_day);
+    float day_r = 255.0f - 125.0f * rf;
+    float day_g = 255.0f - 120.0f * rf;
+    float day_b = 255.0f - 106.0f * rf;
+    const float night_r = 30.0f, night_g = 36.0f, night_b = 54.0f; // Gris azulado tenue
+    unsigned char cloud_r = (unsigned char)std::clamp((int)(night_r + (day_r - night_r) * cloud_day), 0, 255);
+    unsigned char cloud_g = (unsigned char)std::clamp((int)(night_g + (day_g - night_g) * cloud_day), 0, 255);
+    unsigned char cloud_b = (unsigned char)std::clamp((int)(night_b + (day_b - night_b) * cloud_day), 0, 255);
+    float cloud_alpha_max = (220.0f + 32.0f * rf) * (0.60f + 0.40f * cloud_day);
     rlPushMatrix();
         rlTranslatef(camera.position.x, 250.0f, camera.position.z);
         rlRotatef(90, 1, 0, 0);

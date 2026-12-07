@@ -80,7 +80,7 @@ struct SubChunk {
     std::vector<Color> s_colors;
 
     std::vector<Vector3> b_vertices, b_normals;
-    std::vector<Vector2> b_uvs;
+    std::vector<Vector2> b_uvs, b_uvs2;
     std::vector<Color> b_colors;
 
     std::vector<Vector3> w_vertices, w_normals;
@@ -210,7 +210,8 @@ private:
     void build_mesh_data(const Config::VoxelData* voxels_ptr, int lod = 1, uint8_t sub_mask = 0xFF);
     void build_construction_mesh(const Config::VoxelData* voxels_ptr, const uint8_t* light_grid = nullptr, uint8_t sub_mask = 0xFF,
                                  const Config::VoxelData* north = nullptr, const Config::VoxelData* south = nullptr,
-                                 const Config::VoxelData* west = nullptr, const Config::VoxelData* east = nullptr);
+                                 const Config::VoxelData* west = nullptr, const Config::VoxelData* east = nullptr,
+                                 const Color* grass_tint_cache = nullptr, const Color* foliage_tint_cache = nullptr);
     void build_water_mesh(const Config::VoxelData* voxels_ptr, int lod = 1, uint8_t sub_mask = 0xFF, const uint8_t* light_grid_ptr = nullptr);
     void pack_meshes(int mask, uint8_t sub_mask = 0xFF);
 };

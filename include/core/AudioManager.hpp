@@ -5,6 +5,7 @@
 #include <vector>
 #include <unordered_map>
 #include <cstdint>
+#include <random>
 #include "core/Config.hpp"
 
 enum class SoundType {
@@ -124,6 +125,8 @@ private:
     float rain_shelter_smooth = 0.0f;
 
     std::vector<std::string> music_tracks;
+    std::vector<int> music_queue;   // Bolsa barajada de pistas pendientes
+    std::mt19937 music_rng;
     Music bg_music = {};
     bool bg_music_loaded = false;
     bool bg_music_playing = false;
@@ -132,6 +135,7 @@ private:
     float bg_music_fade = 0.0f;
     bool bg_fading_out = false;
 
+    int pick_next_music_track();
     void load_sound(SoundType type, const std::string& filepath);
     void load_sound_prefer(SoundType type, const std::string& preferred_path, const std::string& fallback_path);
     MaterialCategory get_block_material(uint8_t block_id) const;
