@@ -11,6 +11,7 @@ Makefile
 *.lo
 *.o
 *.obj
+!assets/models/*.obj
 
 # Compiled Dynamic libraries
 *.so

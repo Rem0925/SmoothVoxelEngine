@@ -33,6 +33,7 @@
   ],
   "model": {
     "texture": "assets/minecraft/textures/entity/deer.png",
+    "mesh_model": "assets/models/deer.obj",
     "palette": {
       "coat": [255, 255, 255, 255],
       "belly": [255, 255, 255, 255],

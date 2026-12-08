@@ -43,6 +43,7 @@
   ],
   "model": {
     "texture": "assets/minecraft/textures/entity/zombie.png",
+    "mesh_model": "assets/models/zombie.obj",
     "scale_by_half_width": false,
     "squash_stretch": false,
     "palette": {

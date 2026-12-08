@@ -300,6 +300,7 @@ int UI::get_slot_heal_amount(const InventorySlot& s) const {
 }
 
 int UI::get_tool_melee_damage(Config::ToolType type, Config::ToolTier tier) {
+    if (type == TOOL_BOW) return 1;
     if (type == TOOL_SWORD) {
         if (tier == TIER_WOOD) return 4;
         if (tier == TIER_STONE) return 5;
@@ -316,6 +317,7 @@ int UI::get_tool_melee_damage(Config::ToolType type, Config::ToolTier tier) {
 }
 
 float UI::get_tool_attack_speed(Config::ToolType type, Config::ToolTier tier) {
+    if (type == TOOL_BOW) return 1.60f;
     if (type == TOOL_SWORD) return 1.60f;
     if (type == TOOL_PICKAXE) return 1.20f;
     if (type == TOOL_SHOVEL) return 1.00f;
@@ -355,11 +357,17 @@ std::string UI::build_tool_tooltip(Config::ToolType type, Config::ToolTier tier,
     int pct = (max_dur > 0) ? (int)std::round(((float)cur_dur / (float)max_dur) * 100.0f) : 100;
 
     std::string out = title;
-    out += TextFormat("\nDaño: %d  |  Vel. Ataque: %.2f/s", dmg, atk_spd);
-    if (type != TOOL_SWORD) {
-        out += TextFormat("\nEficiencia de minado: x%.1f", mine_spd);
-        if (type == TOOL_HAMMER) {
-            out += "  |  Modos: Aplanar / Densidad";
+    if (type == TOOL_BOW) {
+        int arrows = count_item(Config::ITEM_ARROW);
+        out += "\nDaño a distancia: 2 - 9 (Crítico: 11)";
+        out += TextFormat("\nMunición: %d flechas  |  Mantener Clic Der", arrows);
+    } else {
+        out += TextFormat("\nDaño: %d  |  Vel. Ataque: %.2f/s", dmg, atk_spd);
+        if (type != TOOL_SWORD) {
+            out += TextFormat("\nEficiencia de minado: x%.1f", mine_spd);
+            if (type == TOOL_HAMMER) {
+                out += "  |  Modos: Aplanar / Densidad";
+            }
         }
     }
     out += TextFormat("\nDurabilidad: %d / %d (%d%%)", cur_dur, max_dur, pct);

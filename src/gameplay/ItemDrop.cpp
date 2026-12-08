@@ -297,8 +297,9 @@ void ItemDropManager::draw(Texture2D spritesheet_tiles, float light, float alpha
                 // === ÍTEM EXTRUIDO 3D FLOTANTE ===
                 unsigned char c = (unsigned char)(255 * light);
                 Color tint = { c, c, c, 255 };
-                float s = (d.id == Config::ITEM_STICK) ? 0.30f : 0.26f;
-                Vector3 pos = (d.id == Config::ITEM_STICK) ? Vector3{ -0.15f, -0.15f, 0.0f } : Vector3{ 0.0f, 0.0f, 0.0f };
+                bool is_rod = (d.id == Config::ITEM_STICK || d.id == Config::ITEM_BONE || d.id == Config::ITEM_ARROW);
+                float s = is_rod ? 0.30f : 0.26f;
+                Vector3 pos = is_rod ? Vector3{ -0.15f, -0.15f, 0.0f } : Vector3{ 0.0f, 0.0f, 0.0f };
                 ItemModel3D::get().draw_item(d.id, pos, { 0.0f, 0.0f, 0.0f }, { s, s, s }, tint);
             } else {
                 // === BLOQUE ===

@@ -1,0 +1,65 @@
+{
+  "id": "skeleton",
+  "name": "Esqueleto",
+  "aliases": ["esqueleto", "calavera"],
+  "hostile": true,
+  "behavior": "walker",
+  "health": 20,
+  "half_width": 0.32,
+  "height": 1.84,
+  "movement": {
+    "idle_speed": 1.50,
+    "active_speed": 3.25,
+    "can_graze_pause": false
+  },
+  "combat": {
+    "ranged_attack": true,
+    "preferred_min_dist": 5.5,
+    "preferred_max_dist": 11.5,
+    "bow_draw_duration": 0.65,
+    "arrow_speed": 23.5,
+    "attack_damage": 4,
+    "attack_cooldown": 1.9,
+    "attack_reach": 0.92,
+    "aggro_start": 18.0,
+    "aggro_lose": 26.0,
+    "burns_in_daylight": true,
+    "death_message": "Abatido por una flecha de Esqueleto",
+    "hit_particle_color": [228, 214, 178, 255]
+  },
+  "spawn": {
+    "enabled": true,
+    "weight": 0.55,
+    "pack_sizes": [
+      { "count": 1, "weight": 0.45 },
+      { "count": 2, "weight": 0.55 }
+    ]
+  },
+  "audio": {
+    "hurt": "hit_stone",
+    "death": "zombie_death",
+    "base_pitch": 1.28
+  },
+  "drops": [
+    { "type": "item", "item": "bone", "min": 1, "max": 2, "chance": 0.85 },
+    { "type": "item", "item": "arrow", "min": 1, "max": 3, "chance": 0.80 }
+  ],
+  "model": {
+    "texture": "",
+    "mesh_model": "assets/models/skeleton.obj",
+    "scale_by_half_width": false,
+    "squash_stretch": false,
+    "palette": {
+      "bone": [244, 224, 186, 255]
+    },
+    "groups": [
+      {
+        "name": "fallback_body",
+        "anim": "none",
+        "parts": [
+          { "type": "taper", "base": [0.0, 0.76, 0.0], "top": [0.0, 1.40, 0.0], "r_bot": [0.16, 0.10], "r_top": [0.22, 0.12], "segs": 6, "color": "bone" }
+        ]
+      }
+    ]
+  }
+}

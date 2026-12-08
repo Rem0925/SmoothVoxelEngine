@@ -114,6 +114,8 @@ namespace Config {
         ITEM_WOOL = 14,
         ITEM_LEATHER = 15,
         ITEM_SLIMEBALL = 16,
+        ITEM_BONE = 17,
+        ITEM_ARROW = 18,
         ITEM_COUNT
     };
 
@@ -215,6 +217,7 @@ namespace Config {
         TOOL_SHOVEL,
         TOOL_HAMMER,
         TOOL_SWORD,
+        TOOL_BOW,
         TOOL_COUNT
     };
 
@@ -234,6 +237,8 @@ namespace Config {
     inline int TILES_ATLAS_ROWS = 10;
     inline int ITEMS_ATLAS_COLS = 7;
     inline int ITEMS_ATLAS_ROWS = 8;
+    inline int BOW_PULL_TEX_X[3] = { -1, -1, -1 };
+    inline int BOW_PULL_TEX_Y[3] = { -1, -1, -1 };
 
     inline std::array<Vector2, 4> get_tile_uv(int tx, int ty, float u0_sub = 0.0f, float v0_sub = 0.0f, float u1_sub = 1.0f, float v1_sub = 1.0f) {
         float tw = 1.0f / (float)TILES_ATLAS_COLS;
@@ -350,7 +355,7 @@ namespace Config {
     };
 
     inline const char* TOOL_TYPE_NAMES[] = {
-        "Pico", "Hacha", "Pala", "Martillo", "Espada"
+        "Pico", "Hacha", "Pala", "Martillo", "Espada", "Arco"
     };
 
     struct ToolInfo {

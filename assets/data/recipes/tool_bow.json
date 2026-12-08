@@ -1,0 +1,21 @@
+{
+  "name": "Arco",
+  "result": {
+    "type": "tool",
+    "tool_type": "bow",
+    "tool_tier": "wood",
+    "count": 1
+  },
+  "ingredients": [
+    {
+      "type": "item",
+      "id": 0,
+      "count": 3
+    },
+    {
+      "type": "item",
+      "id": 14,
+      "count": 2
+    }
+  ]
+}

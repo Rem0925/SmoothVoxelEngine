@@ -416,6 +416,17 @@ void UI::draw_tool_hud() {
                     KenneyUI::draw_panel(badge, false, Color{ 195, 205, 220, 236 });
                     DrawCircle(hud_x + 4, hud_y - 19, 4, mode_col);
                     DrawText(mode_txt, hud_x + 14, hud_y - 25, 12, mode_col);
+                } else if (tool->type == Config::TOOL_BOW) {
+                    int arrows = count_item(Config::ITEM_ARROW);
+                    const char* bow_txt = (arrows > 0)
+                        ? TextFormat("Flechas: %d  [Mantener Clic Der]", arrows)
+                        : "Sin flechas (craftea o vence Esqueletos)";
+                    Color bow_col = (arrows > 0) ? Color{ 238, 245, 255, 255 } : Color{ 255, 120, 110, 255 };
+                    int tw_bow = MeasureText(bow_txt, 12);
+                    Rectangle badge = { (float)hud_x - 6, (float)hud_y - 30, (float)tw_bow + 20, 22 };
+                    KenneyUI::draw_panel(badge, false, Color{ 195, 205, 220, 236 });
+                    DrawCircle(hud_x + 4, hud_y - 19, 4, (arrows > 0) ? Color{ 120, 235, 140, 255 } : Color{ 240, 85, 80, 255 });
+                    DrawText(bow_txt, hud_x + 14, hud_y - 25, 12, bow_col);
                 }
             }
         } else {

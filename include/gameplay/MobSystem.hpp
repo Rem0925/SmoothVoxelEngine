@@ -8,6 +8,7 @@
 
 class World;
 class ItemDropManager;
+class UI;
 
 struct MobEntity {
     int id = 0;
@@ -56,6 +57,28 @@ struct MobEntity {
     float prev_death_timer = 0.0f;
     float death_fall_dir = 1.0f;
     bool is_aggro = false;
+
+    float ranged_charge = 0.0f;
+    float prev_ranged_charge = 0.0f;
+    float ranged_cooldown = 0.55f;
+    float strafe_dir = 1.0f;
+    float strafe_timer = 1.6f;
+    bool has_los = false;
+};
+
+struct ArrowProjectile {
+    Vector3 pos = { 0.0f, 0.0f, 0.0f };
+    Vector3 prev_pos = { 0.0f, 0.0f, 0.0f };
+    Vector3 vel = { 0.0f, 0.0f, 0.0f };
+    Vector3 dir = { 0.0f, 0.0f, 1.0f };
+    int damage = 4;
+    int shooter_id = -1;
+    bool from_player = false;
+    bool crit = false;
+    bool stuck = false;
+    float age = 0.0f;
+    float stuck_timer = 18.0f;
+    float shake_timer = 0.0f;
 };
 
 struct MobHitResult {
@@ -68,6 +91,7 @@ struct MobHitResult {
 class MobSystem {
 public:
     std::vector<MobEntity> mobs;
+    std::vector<ArrowProjectile> arrows;
     int next_id = 1;
     float spawn_timer = 0.0f;
 
@@ -78,6 +102,8 @@ public:
     bool spawn_mob(const std::string& id_or_alias, Vector3 feet_pos, int size_override = 0);
     void spawn_mob_idx(int def_idx, Vector3 feet_pos, int size_override = 0);
     void on_definitions_reloaded();
+
+    void spawn_arrow(Vector3 origin, Vector3 velocity, int damage, bool from_player, bool crit = false, int shooter_id = -1);
 
     MobHitResult raycast(Vector3 origin, Vector3 dir, float max_dist) const;
     const MobEntity* find_mob(int mob_id) const;
@@ -99,7 +125,9 @@ public:
                 float day_time,
                 ItemDropManager& drops,
                 const std::function<void(int, const std::string&)>& damage_player_cb,
-                std::vector<Vector3>* out_death_poofs = nullptr);
+                std::vector<Vector3>* out_death_poofs = nullptr,
+                UI* player_ui = nullptr,
+                const std::function<void(Vector3, Color, bool)>& on_player_arrow_hit_cb = nullptr);
 
     bool has_nearby_hostile(Vector3 pos, float radius) const;
 

@@ -446,6 +446,17 @@ void ResourcePackManager::apply_item_texture_mapping() {
             }
         }
     }
+
+    static const char* kBowPullNames[3] = {
+        "item/bow_pulling_0",
+        "item/bow_pulling_1",
+        "item/bow_pulling_2"
+    };
+    for (int i = 0; i < 3; ++i) {
+        auto c = resolve_tex_item(*this, kBowPullNames[i], { "item/bow" });
+        Config::BOW_PULL_TEX_X[i] = c.first;
+        Config::BOW_PULL_TEX_Y[i] = c.second;
+    }
 }
 
 bool ResourcePackManager::apply_pack(const std::string& pack_path) {

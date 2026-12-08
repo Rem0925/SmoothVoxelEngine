@@ -91,6 +91,8 @@ int main(int argc, char** argv) {
     bool cli_panorama_custom_dir = false;
     bool cli_capture_mobs = false;
     std::string cli_capture_mobs_out = "capture_mobs.png";
+    std::string cli_capture_hand_out;
+    std::string cli_capture_held_dir;
     std::string cli_pack_path;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
@@ -119,6 +121,12 @@ int main(int argc, char** argv) {
         } else if (arg.rfind("--capture-mobs=", 0) == 0) {
             cli_capture_mobs = true;
             cli_capture_mobs_out = arg.substr(15);
+        } else if (arg.rfind("--capture-hand=", 0) == 0) {
+            cli_capture_mobs = true;
+            cli_capture_hand_out = arg.substr(15);
+        } else if (arg.rfind("--capture-held=", 0) == 0) {
+            cli_capture_mobs = true;
+            cli_capture_held_dir = arg.substr(15);
         } else if (arg.rfind("--pack=", 0) == 0) {
             cli_pack_path = arg.substr(7);
         } else if (arg.rfind("--backend=", 0) == 0) {
@@ -973,12 +981,14 @@ int main(int argc, char** argv) {
                 m.grounded = true;
             }
         };
-        add_mob("boar",   stage_cx - 2.95f, stage_cz + 0.25f,  24.0f, 0.6f);
-        add_mob("deer",   stage_cx - 1.35f, stage_cz - 0.10f,  30.0f, 0.9f);
-        add_mob("sheep",  stage_cx + 0.25f, stage_cz + 0.15f, -18.0f, 0.5f);
-        add_mob("slime",  stage_cx + 1.75f, stage_cz + 0.05f, -14.0f, 0.0f, 3);
-        add_mob("slime",  stage_cx + 2.40f, stage_cz + 0.72f, -24.0f, 0.0f, 1);
-        add_mob("zombie", stage_cx + 3.45f, stage_cz - 0.10f, -22.0f, 1.1f);
+        add_mob("boar",     stage_cx - 3.05f, stage_cz + 0.20f,  24.0f, 0.6f);
+        add_mob("deer",     stage_cx - 1.55f, stage_cz - 0.12f,  28.0f, 0.9f);
+        add_mob("sheep",    stage_cx - 0.05f, stage_cz + 0.12f, -16.0f, 0.5f);
+        add_mob("cow",      stage_cx + 1.45f, stage_cz + 0.05f, -22.0f, 0.4f);
+        add_mob("slime",    stage_cx + 2.85f, stage_cz + 0.10f, -14.0f, 0.0f, 3);
+        add_mob("slime",    stage_cx + 3.55f, stage_cz + 0.72f, -24.0f, 0.0f, 1);
+        add_mob("zombie",   stage_cx + 4.55f, stage_cz - 0.10f, -22.0f, 1.1f);
+        add_mob("skeleton", stage_cx + 5.75f, stage_cz + 0.05f, -26.0f, 0.8f);
 
         UI showcase_ui(spritesheet, spritesheet_items);
         showcase_ui.selected_slot = 0;
@@ -999,10 +1009,10 @@ int main(int argc, char** argv) {
 
         float base_y = static_cast<float>(floor_y) + 0.5f;
         Camera3D mcam = { 0 };
-        mcam.position = { stage_cx - 0.45f, base_y + 1.65f, stage_cz + 7.75f };
-        mcam.target = { stage_cx - 0.45f, base_y + 1.08f, stage_cz };
+        mcam.position = { stage_cx + 0.65f, base_y + 1.95f, stage_cz + 10.25f };
+        mcam.target = { stage_cx + 0.65f, base_y + 1.02f, stage_cz };
         mcam.up = { 0.0f, 1.0f, 0.0f };
-        mcam.fovy = 49.0f;
+        mcam.fovy = 50.0f;
         mcam.projection = CAMERA_PERSPECTIVE;
 
         float day_time = 1.45f;
@@ -1062,6 +1072,168 @@ int main(int argc, char** argv) {
         UnloadImage(img);
         std::cout << "[CaptureMobs] Saved " << cli_capture_mobs_out
                   << " (" << showcase.mobs.size() << " mobs)" << std::endl;
+
+        if (!cli_capture_hand_out.empty()) {
+            UI hand_ui(spritesheet, spritesheet_items);
+            hand_ui.selected_slot = 9;
+            ViewmodelState hand_vm;
+            hand_vm.prev_slot = 9;
+            hand_vm.prev_tool_idx = -2;
+            hand_vm.equip_anim = 1.0f;
+            BeginTextureMode(rt);
+            ClearBackground(sky_color);
+            rlSetClipPlanes(0.05, static_cast<double>(Config::get_far_clip()));
+            BeginMode3D(mcam);
+            DrawCelestialScene(mcam, day_time, light_intensity, tex_sun, tex_moon, tex_clouds,
+                               sky_side, sky_top, sky_bottom, skyboxShader, skyboxSunDirLoc, skyboxViewRotLoc, skyboxCamPosLoc,
+                               mob_world.mat_solid, terrainSolidSunDirLoc, mob_world.mat_plants, terrainPlantsSunDirLoc,
+                               mob_world.mat_water, waterSunDirLoc);
+            mob_world.draw(mcam, false, true);
+            EndMode3D();
+            DrawFirstPersonViewmodel(hand_vm, hand_ui, spritesheet, spritesheet_items, light_intensity,
+                                     false, 0.0f, true, 0.016f, 1.0f, true, 0.0f, 0.0f, 0.0f);
+            EndTextureMode();
+
+            Image himg = LoadImageFromTexture(rt.texture);
+            ImageFlipVertical(&himg);
+            auto hout_parent = std::filesystem::path(cli_capture_hand_out).parent_path();
+            if (!hout_parent.empty()) std::filesystem::create_directories(hout_parent);
+            ExportImage(himg, cli_capture_hand_out.c_str());
+            UnloadImage(himg);
+            std::cout << "[CaptureHand] Saved " << cli_capture_hand_out << std::endl;
+        }
+
+        if (!cli_capture_held_dir.empty()) {
+            std::filesystem::create_directories(cli_capture_held_dir);
+            auto save_rt_to = [&](const std::string& filename) {
+                Image img_c = LoadImageFromTexture(rt.texture);
+                ImageFlipVertical(&img_c);
+                std::string full = cli_capture_held_dir + "/" + filename;
+                ExportImage(img_c, full.c_str());
+                UnloadImage(img_c);
+                std::cout << "[CaptureHeld] Saved " << full << std::endl;
+            };
+
+            auto cap_fp = [&](const std::string& filename, auto setup_ui_fn) {
+                UI tui(spritesheet, spritesheet_items);
+                ViewmodelState tvm;
+                setup_ui_fn(tui, tvm);
+                tvm.prev_slot = tui.selected_slot;
+                tvm.prev_tool_idx = (tui.selected_slot == 0) ? tui.selected_tool_idx : -2;
+                tvm.equip_anim = 1.0f;
+                BeginTextureMode(rt);
+                ClearBackground(sky_color);
+                rlSetClipPlanes(0.05, static_cast<double>(Config::get_far_clip()));
+                BeginMode3D(mcam);
+                DrawCelestialScene(mcam, day_time, light_intensity, tex_sun, tex_moon, tex_clouds,
+                                   sky_side, sky_top, sky_bottom, skyboxShader, skyboxSunDirLoc, skyboxViewRotLoc, skyboxCamPosLoc,
+                                   mob_world.mat_solid, terrainSolidSunDirLoc, mob_world.mat_plants, terrainPlantsSunDirLoc,
+                                   mob_world.mat_water, waterSunDirLoc);
+                mob_world.draw(mcam, false, true);
+                EndMode3D();
+                DrawFirstPersonViewmodel(tvm, tui, spritesheet, spritesheet_items, light_intensity,
+                                         false, 0.0f, true, 0.016f, 1.0f, true, 0.0f, 0.0f, 0.0f);
+                EndTextureMode();
+                save_rt_to(filename);
+            };
+
+            cap_fp("fp_sword.png", [](UI& tui, ViewmodelState&) {
+                tui.add_tool(Config::TOOL_SWORD, Config::TIER_WOOD);
+                tui.selected_slot = 0;
+                tui.selected_tool_idx = 0;
+            });
+            cap_fp("fp_stick.png", [](UI& tui, ViewmodelState&) {
+                tui.add_item(Config::ITEM_STICK, 4);
+                tui.selected_slot = 1;
+            });
+            cap_fp("fp_planks.png", [](UI& tui, ViewmodelState&) {
+                tui.add_resource(Config::PLANKS_CUBE, 8);
+                tui.selected_slot = 1;
+            });
+            cap_fp("fp_dirt.png", [](UI& tui, ViewmodelState&) {
+                tui.add_resource(Config::DIRT, 8);
+                tui.selected_slot = 1;
+            });
+            cap_fp("fp_plant.png", [](UI& tui, ViewmodelState&) {
+                tui.add_resource(Config::FIREFLY_GRASS, 2);
+                tui.selected_slot = 1;
+            });
+            cap_fp("fp_bow_idle.png", [](UI& tui, ViewmodelState& tvm) {
+                tui.add_tool(Config::TOOL_BOW, Config::TIER_WOOD);
+                tui.selected_slot = 0;
+                tui.selected_tool_idx = 0;
+                tvm.is_drawing_bow = false;
+                tvm.bow_draw_progress = 0.0f;
+            });
+            cap_fp("fp_bow_mid.png", [](UI& tui, ViewmodelState& tvm) {
+                tui.add_tool(Config::TOOL_BOW, Config::TIER_WOOD);
+                tui.selected_slot = 0;
+                tui.selected_tool_idx = 0;
+                tvm.is_drawing_bow = true;
+                tvm.bow_draw_progress = 0.55f;
+            });
+            cap_fp("fp_bow_draw.png", [](UI& tui, ViewmodelState& tvm) {
+                tui.add_tool(Config::TOOL_BOW, Config::TIER_WOOD);
+                tui.selected_slot = 0;
+                tui.selected_tool_idx = 0;
+                tvm.is_drawing_bow = true;
+                tvm.bow_draw_progress = 1.0f;
+            });
+
+            // 3rd person showcase: Player holding Sword, Player aiming Bow, Skeleton aiming Bow
+            MobSystem tp_mobs;
+            if (tp_mobs.spawn_mob("skeleton", { stage_cx + 1.10f, find_surface(stage_cx + 1.10f, stage_cz + 1.2f), stage_cz + 1.2f })) {
+                auto& sk = tp_mobs.mobs.back();
+                sk.yaw = -16.0f;
+                sk.prev_yaw = -16.0f;
+                sk.is_aggro = true;
+                sk.has_los = true;
+                sk.ranged_charge = 0.92f;
+                sk.prev_ranged_charge = 0.92f;
+                sk.grounded = true;
+                tp_mobs.spawn_arrow({ sk.pos.x - 0.15f, sk.pos.y + 1.36f, sk.pos.z + 1.35f },
+                                    { -4.0f, 0.5f, 14.0f }, 4, false, true, sk.id);
+            }
+            UI ui_sword(spritesheet, spritesheet_items);
+            ui_sword.add_tool(Config::TOOL_SWORD, Config::TIER_WOOD);
+            ui_sword.selected_slot = 0;
+            ui_sword.selected_tool_idx = 0;
+            ViewmodelState vm_sword;
+
+            UI ui_bow(spritesheet, spritesheet_items);
+            ui_bow.add_tool(Config::TOOL_BOW, Config::TIER_WOOD);
+            ui_bow.selected_slot = 0;
+            ui_bow.selected_tool_idx = 0;
+            ViewmodelState vm_bow;
+            vm_bow.is_drawing_bow = true;
+            vm_bow.bow_draw_progress = 1.0f;
+
+            ThirdPersonPlayerParams p1 = player_p;
+            p1.feet_pos = { stage_cx - 1.35f, find_surface(stage_cx - 1.35f, stage_cz + 1.3f), stage_cz + 1.3f };
+            p1.body_yaw_deg = 22.0f; p1.head_yaw_deg = 16.0f; p1.walk_amount = 0.0f;
+            ThirdPersonPlayerParams p2 = player_p;
+            p2.feet_pos = { stage_cx - 0.15f, find_surface(stage_cx - 0.15f, stage_cz + 1.4f), stage_cz + 1.4f };
+            p2.body_yaw_deg = 18.0f; p2.head_yaw_deg = 18.0f; p2.head_pitch_deg = -4.0f; p2.walk_amount = 0.0f;
+
+            Camera3D tp_cam = mcam;
+            tp_cam.position = { stage_cx - 0.10f, base_y + 1.45f, stage_cz + 5.20f };
+            tp_cam.target = { stage_cx - 0.10f, base_y + 1.05f, stage_cz + 1.25f };
+            BeginTextureMode(rt);
+            ClearBackground(sky_color);
+            rlSetClipPlanes(0.05, static_cast<double>(Config::get_far_clip()));
+            BeginMode3D(tp_cam);
+            DrawCelestialScene(tp_cam, day_time, light_intensity, tex_sun, tex_moon, tex_clouds,
+                               sky_side, sky_top, sky_bottom, skyboxShader, skyboxSunDirLoc, skyboxViewRotLoc, skyboxCamPosLoc,
+                               mob_world.mat_solid, terrainSolidSunDirLoc, mob_world.mat_plants, terrainPlantsSunDirLoc,
+                               mob_world.mat_water, waterSunDirLoc);
+            mob_world.draw(tp_cam, false, true);
+            DrawThirdPersonPlayer(p1, vm_sword, ui_sword, spritesheet, spritesheet_items);
+            DrawThirdPersonPlayer(p2, vm_bow, ui_bow, spritesheet, spritesheet_items);
+            tp_mobs.draw(tp_cam, mob_world, light_intensity, 1.0f);
+            EndMode3D();
+            EndTextureMode();
+            save_rt_to("tp_held_and_bow.png");
+        }
 
         UnloadRenderTexture(rt);
         mob_world.stop_simulation();
@@ -1157,6 +1329,8 @@ int main(int argc, char** argv) {
         float attack_cooldown_elapsed = 10.0f;
         float attack_cooldown_duration = 0.25f;
         int last_weapon_key = -1;
+        bool is_drawing_bow = false;
+        float bow_charge_time = 0.0f;
 
         // Game Juice (hitstop, trauma shake, FOV dinámico, tilt y hitmarker)
         float hitstop_timer = 0.0f;
@@ -1792,6 +1966,7 @@ int main(int argc, char** argv) {
                         return 1.0f / 0.9f;
                     }
                     if (t->type == TOOL_HAMMER) return 1.0f / 0.8f;
+                    if (t->type == TOOL_BOW) return 1.0f / 1.6f;
                 }
             }
             return 0.25f;
@@ -1876,6 +2051,62 @@ int main(int argc, char** argv) {
                     }
                 }
             }
+
+            // === ARCO: mantener Clic Derecho para tensar, soltar para disparar flecha ===
+            ToolSlot* bow_tool = (ui.selected_slot == 0) ? ui.get_active_tool() : nullptr;
+            bool holding_bow = (bow_tool != nullptr && bow_tool->type == TOOL_BOW);
+            if (holding_bow) {
+                bool start_blocked_by_container = false;
+                if (IsMouseButtonPressed(MOUSE_RIGHT_BUTTON) && ray_hit_valid) {
+                    uint8_t lb = world.get_block((int)std::round(target_solid.x), (int)std::round(target_solid.y), (int)std::round(target_solid.z));
+                    start_blocked_by_container = (lb == Config::CHEST || lb == Config::CRAFTING_TABLE ||
+                                                  lb == Config::FURNACE || lb == Config::DOOR_WOOD ||
+                                                  lb == Config::DOOR_BIRCH || lb == Config::FENCE_GATE_WOOD ||
+                                                  lb == Config::FENCE_GATE_BIRCH || lb == Config::BED);
+                }
+
+                if (IsMouseButtonDown(MOUSE_RIGHT_BUTTON)) {
+                    if (!gs.is_drawing_bow && !start_blocked_by_container) {
+                        if (ui.count_item(Config::ITEM_ARROW) > 0) {
+                            gs.is_drawing_bow = true;
+                            gs.bow_charge_time = 0.0f;
+                            AudioManager::get().play(SoundType::BOW_DRAW, 0.52f, 0.08f, 1.0f);
+                        } else if (IsMouseButtonPressed(MOUSE_RIGHT_BUTTON)) {
+                            chat.add_message("[Arco] No tienes flechas en el inventario.");
+                        }
+                    }
+                    if (gs.is_drawing_bow) {
+                        gs.bow_charge_time = std::min(1.25f, gs.bow_charge_time + dt_frame);
+                    }
+                } else if (gs.is_drawing_bow) {
+                    float pull = std::clamp(gs.bow_charge_time / 0.85f, 0.0f, 1.0f);
+                    if (pull >= 0.14f && ui.remove_item(Config::ITEM_ARROW, 1)) {
+                        Vector3 aim_right = Vector3Normalize(Vector3CrossProduct(forward, { 0.0f, 1.0f, 0.0f }));
+                        Vector3 aim_up = Vector3CrossProduct(aim_right, forward);
+                        Vector3 spawn_pos = Vector3Add(ray_origin, Vector3Add(Vector3Scale(forward, 0.42f),
+                                                       Vector3Add(Vector3Scale(aim_right, 0.11f), Vector3Scale(aim_up, -0.05f))));
+                        float arrow_spd = 12.0f + 26.0f * pull;
+                        int dmg = 2 + static_cast<int>(std::round(pull * pull * 7.0f));
+                        bool is_crit_shot = (pull >= 0.96f);
+                        mob_system.spawn_arrow(spawn_pos, Vector3Scale(forward, arrow_spd), dmg, true, is_crit_shot, -1);
+
+                        bow_tool->durability_current--;
+                        if (bow_tool->durability_current <= 0) {
+                            ui.remove_active_tool();
+                        }
+                        g_viewmodel_state.hit_recoil = 0.032f;
+                        g_viewmodel_state.swing_timer = 0.01f;
+                        AudioManager::get().play(SoundType::BOW_SHOOT, 0.88f, 0.08f, 0.96f + pull * 0.16f);
+                    }
+                    gs.is_drawing_bow = false;
+                    gs.bow_charge_time = 0.0f;
+                }
+            } else {
+                gs.is_drawing_bow = false;
+                gs.bow_charge_time = 0.0f;
+            }
+            g_viewmodel_state.is_drawing_bow = gs.is_drawing_bow;
+            g_viewmodel_state.bow_draw_progress = gs.is_drawing_bow ? std::clamp(gs.bow_charge_time / 0.85f, 0.0f, 1.0f) : 0.0f;
 
             // === CUBO DE AGUA: Click derecho recoge agua fuente o la vierte a cualquier altura ===
             if (IsMouseButtonPressed(MOUSE_RIGHT_BUTTON) && ui.selected_slot > 0 &&
@@ -2345,6 +2576,12 @@ int main(int argc, char** argv) {
         
         chat.update();
         if (!chat.is_open) ui.update();
+        if (ui.is_open || chat.is_open || menu.is_paused() || gs.is_dead) {
+            gs.is_drawing_bow = false;
+            gs.bow_charge_time = 0.0f;
+            g_viewmodel_state.is_drawing_bow = false;
+            g_viewmodel_state.bow_draw_progress = 0.0f;
+        }
         
         CommandHandler::process(chat, gs.day_time, camera, gs.spectator_mode, gs.player_vel_y, ui, gs.show_chunks, &mob_system, &g_cozy_system);
         if (Vector3DistanceSqr(camera.position, gs.curr_player_pos) > 1e-4f) {
@@ -2392,6 +2629,9 @@ int main(int argc, char** argv) {
         float target_fov = base_fov;
         if (gs.is_zooming) {
             target_fov = std::clamp(base_fov * 0.28f, 16.0f, 30.0f);
+        } else if (gs.is_drawing_bow) {
+            float pull = std::clamp(gs.bow_charge_time / 0.85f, 0.0f, 1.0f);
+            target_fov = std::max(45.0f, base_fov - 12.0f * (pull * pull));
         } else if (gs.head_in_lava) {
             target_fov = std::max(55.0f, base_fov - 5.0f);
         } else if (gs.head_in_water) {
@@ -2771,7 +3011,16 @@ int main(int argc, char** argv) {
             // 3. Procesamiento de hornos en tiempo real, mobs y peligro por contacto con cactus
             ui.tick_furnaces();
             std::vector<Vector3> death_poofs;
-            mob_system.update(TICK_TIME, world, camera.position, !gs.is_dead, gs.spectator_mode, gs.day_time, item_drops, apply_damage, &death_poofs);
+            auto on_arrow_hit_mob = [&](Vector3 hit_pt, Color hit_col, bool is_crit) {
+                gs.hitmarker_timer = 0.14f;
+                gs.hitmarker_crit = is_crit;
+                g_cozy_system.spawn_hit_sparks(hit_pt, hit_col, is_crit);
+                if (is_crit) {
+                    AudioManager::get().play(SoundType::HIT_STONE, 0.30f, 0.08f, 1.90f);
+                }
+            };
+            mob_system.update(TICK_TIME, world, camera.position, !gs.is_dead, gs.spectator_mode, gs.day_time,
+                              item_drops, apply_damage, &death_poofs, &ui, on_arrow_hit_mob);
             for (const Vector3& poof : death_poofs) {
                 for (int pi = 0; pi < 10; ++pi) {
                     MiningChip chip;
@@ -3769,11 +4018,20 @@ int main(int argc, char** argv) {
             DrawLineEx({ (float)(cx + g1), (float)(cy + g1) }, { (float)(cx + g0), (float)(cy + g0) }, 2.0f, hcol);
         }
 
-        // Indicador de cooldown de ataque estilo Minecraft 1.9+ debajo de la mira
+        // Indicador de cooldown de ataque o carga de arco debajo de la mira
         if (!ui.is_open && !chat.is_open && !menu.is_paused() && !gs.is_dead && !gs.spectator_mode) {
             int cx = GetScreenWidth() / 2;
             int cy = GetScreenHeight() / 2 + 16;
-            if (attack_charge < 0.999f) {
+            if (gs.is_drawing_bow) {
+                float pull = std::clamp(gs.bow_charge_time / 0.85f, 0.0f, 1.0f);
+                int bar_w = 38;
+                int bar_h = 5;
+                int x0 = cx - bar_w / 2;
+                DrawRectangle(x0 - 1, cy - 1, bar_w + 2, bar_h + 2, Fade(BLACK, 0.78f));
+                DrawRectangle(x0, cy, bar_w, bar_h, Color{ 45, 45, 50, 195 });
+                Color fill_c = (pull >= 0.96f) ? Color{ 255, 212, 72, 245 } : Color{ 225, 240, 255, 235 };
+                DrawRectangle(x0, cy, static_cast<int>(bar_w * pull), bar_h, fill_c);
+            } else if (attack_charge < 0.999f) {
                 int bar_w = 32;
                 int bar_h = 4;
                 int x0 = cx - bar_w / 2;

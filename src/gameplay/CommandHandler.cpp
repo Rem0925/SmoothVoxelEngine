@@ -35,8 +35,32 @@ namespace CommandHandler {
         }
         else if (cmd.find("/give ") == 0) {
             std::string arg = cmd.substr(6);
+            // /give bow [arrows] — dar arco (y flechas opcionales)
+            if (arg == "bow" || arg.find("bow ") == 0 || arg == "arco" || arg.find("arco ") == 0) {
+                int arrow_cnt = 16;
+                if (arg.find(' ') != std::string::npos) {
+                    sscanf(arg.c_str(), "%*s %d", &arrow_cnt);
+                }
+                ui.add_tool(Config::TOOL_BOW, Config::TIER_WOOD);
+                if (arrow_cnt > 0) ui.add_item(Config::ITEM_ARROW, arrow_cnt);
+                chat.add_message("Arco anadido" + (arrow_cnt > 0 ? (" + x" + std::to_string(arrow_cnt) + " Flechas") : ""));
+            }
+            // /give arrow [cantidad]
+            else if (arg == "arrow" || arg.find("arrow ") == 0 || arg == "flecha" || arg.find("flecha ") == 0) {
+                int cnt = 16;
+                if (arg.find(' ') != std::string::npos) sscanf(arg.c_str(), "%*s %d", &cnt);
+                ui.add_item(Config::ITEM_ARROW, std::max(1, cnt));
+                chat.add_message("Flechas anadidas x" + std::to_string(std::max(1, cnt)));
+            }
+            // /give bone [cantidad]
+            else if (arg == "bone" || arg.find("bone ") == 0 || arg == "hueso" || arg.find("hueso ") == 0) {
+                int cnt = 4;
+                if (arg.find(' ') != std::string::npos) sscanf(arg.c_str(), "%*s %d", &cnt);
+                ui.add_item(Config::ITEM_BONE, std::max(1, cnt));
+                chat.add_message("Huesos anadidos x" + std::to_string(std::max(1, cnt)));
+            }
             // /give tool <type> <tier> — dar herramienta
-            if (arg.find("tool ") == 0) {
+            else if (arg.find("tool ") == 0) {
                 int ttype, ttier;
                 if (sscanf(arg.c_str(), "tool %d %d", &ttype, &ttier) == 2) {
                     if (ttype >= 0 && ttype < (int)Config::TOOL_COUNT && ttier >= 0 && ttier < (int)Config::TIER_COUNT) {
@@ -46,7 +70,7 @@ namespace CommandHandler {
                         chat.add_message("Valores fuera de rango");
                     }
                 } else {
-                    chat.add_message("Uso: /give tool <tipo> <tier>  (tipos: 0-5, tiers: 0-5)");
+                    chat.add_message("Uso: /give tool <tipo> <tier>  (0=Pico 1=Hacha 2=Pala 3=Martillo 4=Espada 5=Arco)");
                 }
             }
             // /give item <id> [cantidad] — dar item (stick=0, coal=1, planks=2, etc.)

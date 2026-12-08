@@ -34,6 +34,7 @@
   ],
   "model": {
     "texture": "assets/minecraft/textures/entity/sheep.png",
+    "mesh_model": "assets/models/sheep.obj",
     "palette": {
       "wool": [255, 255, 255, 255],
       "wool_warm": [244, 247, 250, 255],

@@ -219,10 +219,11 @@ void ItemModel3D::rebuild(const Image& img, Texture2D items_texture, const std::
 
         std::vector<Config::CuboidElement> custom_elems;
         Mesh m;
+        float tool_thickness = (ti.type == Config::TOOL_BOW) ? 0.034f : thickness;
         if (try_load_item_json_elements(pack_path, mc_name, custom_elems)) {
             m = generate_elements_mesh(custom_elems, ix, iy, cols, rows, false);
         } else {
-            m = generate_pixel_extruded_mesh(img, ix, iy, cols, rows, thickness, false);
+            m = generate_pixel_extruded_mesh(img, ix, iy, cols, rows, tool_thickness, false);
         }
         if (m.vertexCount > 0) {
             Model mdl = LoadModelFromMesh(m);
@@ -235,7 +236,7 @@ void ItemModel3D::rebuild(const Image& img, Texture2D items_texture, const std::
     for (const auto& [id, itype] : Config::ITEMS) {
         int ix = itype.item_tex_x;
         int iy = itype.item_tex_y;
-        bool center = (id != Config::ITEM_STICK);
+        bool center = (id != Config::ITEM_STICK && id != Config::ITEM_BONE && id != Config::ITEM_ARROW);
         std::string mc_name = itype.texture_mc;
         if (mc_name.rfind("item/", 0) == 0) mc_name = mc_name.substr(5);
         if (mc_name.rfind("minecraft:item/", 0) == 0) mc_name = mc_name.substr(15);
@@ -251,6 +252,27 @@ void ItemModel3D::rebuild(const Image& img, Texture2D items_texture, const std::
             Model mdl = LoadModelFromMesh(m);
             mdl.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = texture_items;
             item_models[id] = mdl;
+        }
+    }
+
+    // 3. Generate 3D pull-stage models for Bow
+    static const char* kBowPullMc[3] = { "bow_pulling_0", "bow_pulling_1", "bow_pulling_2" };
+    for (int p = 0; p < 3; ++p) {
+        int bx = Config::BOW_PULL_TEX_X[p];
+        int by = Config::BOW_PULL_TEX_Y[p];
+        if (bx < 0 || by < 0) continue;
+        std::vector<Config::CuboidElement> custom_elems;
+        Mesh m = { 0 };
+        float bow_thickness = 0.034f;
+        if (try_load_item_json_elements(pack_path, kBowPullMc[p], custom_elems)) {
+            m = generate_elements_mesh(custom_elems, bx, by, cols, rows, false);
+        } else {
+            m = generate_pixel_extruded_mesh(img, bx, by, cols, rows, bow_thickness, false);
+        }
+        if (m.vertexCount > 0) {
+            Model mdl = LoadModelFromMesh(m);
+            mdl.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = texture_items;
+            bow_pull_models[p] = mdl;
         }
     }
 
@@ -538,6 +560,32 @@ void ItemModel3D::draw_tool(Config::ToolType type, Config::ToolTier tier, Vector
     rlEnableBackfaceCulling();
 }
 
+void ItemModel3D::draw_bow(float draw_progress, Vector3 pos, Vector3 rot, Vector3 scale, Color tint) {
+    Model mdl = {};
+    if (draw_progress > 0.001f) {
+        int stage = (draw_progress >= 0.85f) ? 2 : ((draw_progress >= 0.42f) ? 1 : 0);
+        if (bow_pull_models[stage].meshCount > 0) {
+            mdl = bow_pull_models[stage];
+        }
+    }
+    if (mdl.meshCount == 0) {
+        auto it = tool_models.find({ (int)Config::TOOL_BOW, (int)Config::TIER_WOOD });
+        if (it == tool_models.end() || it->second.meshCount == 0) return;
+        mdl = it->second;
+    }
+
+    rlDisableBackfaceCulling();
+    rlPushMatrix();
+        rlTranslatef(pos.x, pos.y, pos.z);
+        if (rot.x != 0.0f) rlRotatef(rot.x, 1.0f, 0.0f, 0.0f);
+        if (rot.y != 0.0f) rlRotatef(rot.y, 0.0f, 1.0f, 0.0f);
+        if (rot.z != 0.0f) rlRotatef(rot.z, 0.0f, 0.0f, 1.0f);
+        rlScalef(scale.x, scale.y, scale.z);
+        DrawModel(mdl, {0, 0, 0}, 1.0f, tint);
+    rlPopMatrix();
+    rlEnableBackfaceCulling();
+}
+
 void ItemModel3D::draw_item(uint8_t item_id, Vector3 pos, Vector3 rot, Vector3 scale, Color tint) {
     auto it = item_models.find(item_id);
     if (it == item_models.end() || it->second.meshCount == 0) return;
@@ -565,6 +613,13 @@ void ItemModel3D::cleanup() {
         UnloadModel(mdl);
     }
     item_models.clear();
+
+    for (int p = 0; p < 3; ++p) {
+        if (bow_pull_models[p].meshCount > 0) {
+            UnloadModel(bow_pull_models[p]);
+        }
+        bow_pull_models[p] = {};
+    }
 
     is_initialized = false;
 }

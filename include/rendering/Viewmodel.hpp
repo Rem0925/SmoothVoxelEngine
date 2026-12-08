@@ -15,6 +15,8 @@ struct ViewmodelState {
     float sway_x = 0.0f, sway_y = 0.0f;
     float land_dip = 0.0f;
     float hit_recoil = 0.0f;
+    bool is_drawing_bow = false;
+    float bow_draw_progress = 0.0f;
 };
 
 struct ThirdPersonPlayerParams {

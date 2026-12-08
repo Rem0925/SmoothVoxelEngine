@@ -1,0 +1,228 @@
+# SmoothVoxelEngine Low-Poly Mobs & Player Palette (sRGB calibrated)
+newmtl B_Coat
+Kd 0.7674 0.6180 0.4492
+d 1.0000
+newmtl B_Dark
+Kd 0.5926 0.4614 0.3227
+d 1.0000
+newmtl B_EarIn
+Kd 0.8650 0.7220 0.6262
+d 1.0000
+newmtl B_Eye
+Kd 0.2209 0.1897 0.1897
+d 1.0000
+newmtl B_Glint
+Kd 0.9912 0.9912 0.9912
+d 1.0000
+Ke 0.4000 0.4000 0.4000
+newmtl B_Hoof
+Kd 0.4100 0.3492 0.3133
+d 1.0000
+newmtl B_Nostril
+Kd 0.5271 0.3811 0.3811
+d 1.0000
+newmtl B_Snout
+Kd 0.9357 0.7736 0.7611
+d 1.0000
+newmtl B_Stripe
+Kd 0.8489 0.7220 0.5371
+d 1.0000
+newmtl B_Tusk
+Kd 0.9822 0.9593 0.9063
+d 1.0000
+newmtl C_Coat
+Kd 0.9777 0.9640 0.9405
+d 1.0000
+newmtl C_EyeP
+Kd 0.2478 0.2478 0.2717
+d 1.0000
+newmtl C_EyeW
+Kd 0.9912 0.9912 0.9912
+d 1.0000
+newmtl C_Glint
+Kd 1.0000 1.0000 1.0000
+d 1.0000
+Ke 0.4000 0.4000 0.4000
+newmtl C_Hoof
+Kd 0.4236 0.3959 0.4100
+d 1.0000
+newmtl C_Horn
+Kd 0.9453 0.9063 0.8095
+d 1.0000
+newmtl C_Muzzle
+Kd 0.9593 0.8323 0.8210
+d 1.0000
+newmtl C_Nostril
+Kd 0.5657 0.4100 0.4236
+d 1.0000
+newmtl C_Spot
+Kd 0.4366 0.4366 0.4731
+d 1.0000
+newmtl C_Udder
+Kd 0.9777 0.8379 0.8543
+d 1.0000
+newmtl D_Antler
+Kd 0.9453 0.8962 0.7736
+d 1.0000
+newmtl D_Coat
+Kd 0.8962 0.6422 0.3227
+d 1.0000
+newmtl D_CoatDark
+Kd 0.7858 0.5371 0.2601
+d 1.0000
+newmtl D_Cream
+Kd 0.9777 0.9593 0.9163
+d 1.0000
+newmtl D_Eye
+Kd 0.2209 0.1897 0.1718
+d 1.0000
+newmtl D_Glint
+Kd 0.9956 0.9956 0.9956
+d 1.0000
+Ke 0.4500 0.4500 0.4500
+newmtl D_Hoof
+Kd 0.4236 0.3656 0.3318
+d 1.0000
+newmtl D_Nose
+Kd 0.3656 0.2934 0.2478
+d 1.0000
+newmtl D_Spot
+Kd 0.9867 0.9731 0.9405
+d 1.0000
+newmtl P_Belt
+Kd 0.6343 0.4492 0.2601
+d 1.0000
+newmtl P_Blush
+Kd 0.9640 0.7152 0.6343
+d 1.0000
+newmtl P_Boot
+Kd 0.7084 0.5169 0.3133
+d 1.0000
+newmtl P_BootCuff
+Kd 0.8323 0.6500 0.4366
+d 1.0000
+newmtl P_Buckle
+Kd 0.9822 0.8267 0.3318
+d 1.0000
+newmtl P_Collar
+Kd 0.9777 0.9261 0.8434
+d 1.0000
+newmtl P_Eye
+Kd 0.4100 0.2717 0.1897
+d 1.0000
+newmtl P_EyeGlint
+Kd 0.9912 0.9912 0.9956
+d 1.0000
+Ke 0.4000 0.4000 0.4000
+newmtl P_Hair
+Kd 0.7736 0.5749 0.3318
+d 1.0000
+newmtl P_HairHi
+Kd 0.8434 0.6500 0.4100
+d 1.0000
+newmtl P_Pants
+Kd 0.9063 0.8210 0.6872
+d 1.0000
+newmtl P_Skin
+Kd 0.9731 0.8210 0.7014
+d 1.0000
+newmtl P_SkinShade
+Kd 0.9163 0.7484 0.6262
+d 1.0000
+newmtl P_Sole
+Kd 0.5064 0.3656 0.2348
+d 1.0000
+newmtl P_Tunic
+Kd 0.9453 0.5564 0.2348
+d 1.0000
+newmtl P_TunicCuff
+Kd 0.8434 0.4492 0.1718
+d 1.0000
+newmtl SK_Bone
+Kd 0.9822 0.9063 0.7611
+d 1.0000
+newmtl SK_BoneShade
+Kd 0.8860 0.7918 0.6343
+d 1.0000
+newmtl SK_Crack
+Kd 0.6012 0.5371 0.4492
+d 1.0000
+newmtl SK_Hollow
+Kd 0.3133 0.3133 0.3492
+d 1.0000
+newmtl SL_Bubble
+Kd 0.9453 0.9912 1.0000
+d 0.6800
+newmtl SL_CoreBody
+Kd 0.4366 0.8650 0.6944
+d 1.0000
+Ke 0.0574 0.1157 0.0910
+newmtl SL_CoreTone
+Kd 0.3318 0.7220 0.5657
+d 1.0000
+newmtl SL_Eye
+Kd 0.2209 0.4366 0.3318
+d 1.0000
+newmtl SL_EyeGlint
+Kd 0.9777 1.0000 0.9912
+d 1.0000
+Ke 0.5500 0.5500 0.5500
+newmtl SL_OuterGel
+Kd 0.7220 0.9453 0.9547
+d 0.4400
+Ke 0.1800 0.2500 0.2500
+newmtl S_Eye
+Kd 0.2209 0.2209 0.2478
+d 1.0000
+newmtl S_Face
+Kd 0.9547 0.8756 0.7918
+d 1.0000
+newmtl S_Glint
+Kd 0.9912 0.9912 0.9956
+d 1.0000
+Ke 0.4500 0.4500 0.4500
+newmtl S_HoofGrey
+Kd 0.7858 0.7977 0.8210
+d 1.0000
+newmtl S_LegDark
+Kd 0.4845 0.4956 0.5371
+d 1.0000
+newmtl S_Muzzle
+Kd 0.9261 0.8267 0.7484
+d 1.0000
+newmtl S_Nose
+Kd 0.8860 0.7014 0.6944
+d 1.0000
+newmtl S_Wool
+Kd 0.9777 0.9731 0.9593
+d 1.0000
+newmtl S_WoolCool
+Kd 0.9500 0.9500 0.9453
+d 1.0000
+newmtl Z_Boot
+Kd 0.6422 0.4956 0.3318
+d 1.0000
+newmtl Z_EyePupil
+Kd 0.2717 0.5469 0.3959
+d 1.0000
+newmtl Z_EyeWhite
+Kd 0.9867 0.9956 0.9867
+d 1.0000
+newmtl Z_Hair
+Kd 0.3406 0.3318 0.3656
+d 1.0000
+newmtl Z_Pants
+Kd 0.8860 0.8379 0.7354
+d 1.0000
+newmtl Z_Shirt
+Kd 0.6944 0.5371 0.3575
+d 1.0000
+newmtl Z_Skin
+Kd 0.4169 0.8489 0.5420
+d 1.0000
+newmtl Z_SkinDark
+Kd 0.3575 0.7484 0.4789
+d 1.0000
+newmtl Z_Sole
+Kd 0.4845 0.3656 0.2478
+d 1.0000
