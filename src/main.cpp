@@ -1196,6 +1196,12 @@ int main(int argc, char** argv) {
                 tui.add_resource(Config::FIREFLY_GRASS, 2);
                 tui.selected_slot = 1;
             });
+            cap_fp("fp_eat.png", [](UI& tui, ViewmodelState& tvm) {
+                tui.add_item(Config::ITEM_APPLE, 3);
+                tui.selected_slot = 1;
+                tvm.is_eating = true;
+                tvm.eat_progress = 0.6f;
+            });
             cap_fp("fp_bow_idle.png", [](UI& tui, ViewmodelState& tvm) {
                 tui.add_tool(Config::TOOL_BOW, Config::TIER_WOOD);
                 tui.selected_slot = 0;
@@ -1369,6 +1375,9 @@ int main(int argc, char** argv) {
         int last_weapon_key = -1;
         bool is_drawing_bow = false;
         float bow_charge_time = 0.0f;
+        bool is_eating = false;
+        float eat_timer = 0.0f;
+        int eat_slot = -1;
 
         // Game Juice (hitstop, trauma shake, FOV dinámico, tilt y hitmarker)
         float hitstop_timer = 0.0f;
@@ -2306,6 +2315,9 @@ int main(int argc, char** argv) {
                 }
             }
 
+            bool rclick_interacted = false;
+            constexpr float EAT_DURATION = 1.6f;
+
             if (ray_hit_valid && !harvested_plant) {
                 // === SLOT 0: HERRAMIENTAS ===
                 if (ui.selected_slot == 0) {
@@ -2565,22 +2577,7 @@ int main(int argc, char** argv) {
                         }
                     }
 
-                    // Comer comida (clic derecho) estilo Minecraft Beta (sin hambre, cura vida directa)
-                    if (!interacted && ui.selected_slot != 0 && ui.slots[ui.selected_slot].count > 0) {
-                        int heal_val = ui.get_slot_heal_amount(ui.slots[ui.selected_slot]);
-                        if (heal_val > 0 && gs.health < gs.max_health) {
-                            gs.health = std::min(gs.max_health, gs.health + heal_val);
-                            ui.consume_held_item();
-                            AudioManager::get().play(SoundType::PLAYER_EAT);
-                        }
-                    }
-                }
-            } else if (!ray_hit_valid && IsMouseButtonPressed(MOUSE_RIGHT_BUTTON) && ui.selected_slot != 0 && ui.slots[ui.selected_slot].count > 0) {
-                int heal_val = ui.get_slot_heal_amount(ui.slots[ui.selected_slot]);
-                if (heal_val > 0 && gs.health < gs.max_health) {
-                    gs.health = std::min(gs.max_health, gs.health + heal_val);
-                    ui.consume_held_item();
-                    AudioManager::get().play(SoundType::PLAYER_EAT);
+                    rclick_interacted = interacted;
                 }
             }
             if (!ray_hit_valid || aiming_at_mob || ui.selected_slot != 0 || IsMouseButtonReleased(MOUSE_LEFT_BUTTON)) {
@@ -2589,6 +2586,45 @@ int main(int argc, char** argv) {
                 if (IsMouseButtonReleased(MOUSE_LEFT_BUTTON) || ui.selected_slot != 0) {
                     gs.mining_cooldown = 0;
                 }
+            }
+
+            // === COMER: mantener clic derecho; cada bocado tarda EAT_DURATION ===
+            {
+                bool holding_food = false;
+                int heal_val = 0;
+                if (ui.selected_slot > 0 && ui.selected_slot < (int)ui.slots.size() &&
+                    ui.slots[ui.selected_slot].count > 0) {
+                    heal_val = ui.get_slot_heal_amount(ui.slots[ui.selected_slot]);
+                    holding_food = heal_val > 0;
+                }
+                bool want_eat = holding_food && gs.health < gs.max_health &&
+                                !gs.spectator_mode && !gs.is_sleeping && !gs.is_drawing_bow &&
+                                !rclick_interacted && IsMouseButtonDown(MOUSE_RIGHT_BUTTON);
+                if (want_eat) {
+                    if (!gs.is_eating || gs.eat_slot != ui.selected_slot) {
+                        gs.is_eating = true;
+                        gs.eat_timer = 0.0f;
+                        gs.eat_slot = ui.selected_slot;
+                    }
+                    float prev_eat_timer = gs.eat_timer;
+                    gs.eat_timer += dt_frame;
+                    if ((int)(gs.eat_timer / 0.4f) != (int)(prev_eat_timer / 0.4f)) {
+                        AudioManager::get().play(SoundType::PLAYER_EAT, 0.38f, 0.10f);
+                    }
+                    if (gs.eat_timer >= EAT_DURATION) {
+                        gs.health = std::min(gs.max_health, gs.health + heal_val);
+                        ui.consume_held_item();
+                        gs.eat_timer = 0.0f;
+                        gs.eat_slot = ui.selected_slot;
+                    }
+                } else {
+                    gs.is_eating = false;
+                    gs.eat_timer = 0.0f;
+                    gs.eat_slot = -1;
+                }
+                g_viewmodel_state.is_eating = gs.is_eating;
+                g_viewmodel_state.eat_progress = gs.is_eating
+                    ? std::clamp(gs.eat_timer / EAT_DURATION, 0.0f, 1.0f) : 0.0f;
             }
         }
         
@@ -2618,6 +2654,11 @@ int main(int argc, char** argv) {
             gs.bow_charge_time = 0.0f;
             g_viewmodel_state.is_drawing_bow = false;
             g_viewmodel_state.bow_draw_progress = 0.0f;
+            gs.is_eating = false;
+            gs.eat_timer = 0.0f;
+            gs.eat_slot = -1;
+            g_viewmodel_state.is_eating = false;
+            g_viewmodel_state.eat_progress = 0.0f;
         }
         
         CommandHandler::process(chat, gs.day_time, camera, gs.spectator_mode, gs.player_vel_y, ui, gs.show_chunks, &mob_system, &g_cozy_system);
@@ -2660,7 +2701,8 @@ int main(int argc, char** argv) {
         bool moving_horiz = can_move_cam && (IsKeyDown(KEY_W) || IsKeyDown(KEY_A) || IsKeyDown(KEY_S) || IsKeyDown(KEY_D));
         bool sprinting_now = can_move_cam && !gs.spectator_mode && !gs.is_crouching && !IsKeyDown(KEY_LEFT_CONTROL)
                           && IsKeyDown(KEY_LEFT_SHIFT) && moving_horiz && !gs.head_in_water && !gs.head_in_lava
-                          && !gs.stamina_exhausted && gs.stamina > 0.0f;
+                          && !gs.stamina_exhausted && gs.stamina > 0.0f
+                          && !gs.is_drawing_bow && !gs.is_eating;
         gs.is_zooming = can_move_cam && IsKeyDown(KEY_Z);
         float base_fov = Config::FOV;
         float target_fov = base_fov;
@@ -2745,7 +2787,8 @@ int main(int argc, char** argv) {
                 bool can_sprint_tick = !gs.spectator_mode && !gs.is_sleeping && !gs.is_crouching && !crouch_key_tick
                                     && IsKeyDown(KEY_LEFT_SHIFT) && want_move_horiz
                                     && !gs.head_in_water && !gs.head_in_lava
-                                    && !gs.stamina_exhausted && gs.stamina > 0.0f;
+                                    && !gs.stamina_exhausted && gs.stamina > 0.0f
+                                    && !gs.is_drawing_bow && !gs.is_eating;
                 for (int sub = 0; sub < 2; ++sub) {
                     Vector3 old_pos = camera.position;
                     if (gs.spectator_mode) {
@@ -2761,7 +2804,7 @@ int main(int argc, char** argv) {
                     } else {
                         bool crouch_key = crouch_key_tick;
                         bool is_sprinting = can_sprint_tick;
-                        float walk_speed = ((gs.is_crouching || crouch_key) ? 1.65f : (is_sprinting ? 8.5f : 4.5f)) * SUB_DT;
+                        float walk_speed = ((gs.is_crouching || crouch_key || gs.is_drawing_bow) ? 1.65f : (is_sprinting ? 8.5f : 4.5f)) * SUB_DT;
                         Vector3 movement = { 0.0f, 0.0f, 0.0f };
                         if (IsKeyDown(KEY_W)) movement.x += walk_speed;
                         if (IsKeyDown(KEY_S)) movement.x -= walk_speed;

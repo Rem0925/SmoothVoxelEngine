@@ -74,8 +74,11 @@ public:
     InventorySlot drag_item;                 // item/bloque siendo arrastrado
     ToolSlot drag_tool;                      // herramienta siendo arrastrada
     bool dragging_tool = false;              // true si arrastramos herramienta
-    int drag_source_type = -1;               // 0=hotbar, 1=tool_inv, 2=storage, 3=chest, 4=furnace_input, 5=furnace_fuel, 6=furnace_output
+    int drag_source_type = -1;               // 0=hotbar, 1=tool_inv, 2=storage, 3=chest, 4=furnace_input, 5=furnace_fuel, 6=furnace_output, 7=papelera
     int drag_source_idx = -1;                // indice del slot origen
+
+    // Papelera: guarda el ultimo item descartado; se borra al colocar otro encima
+    ChestSlot trash_slot;
 
     // Crafteo & Filtros
     int craft_category = 0;                  // 0=Todos, 1=Herramientas, 2=Materiales, 3=Disponibles

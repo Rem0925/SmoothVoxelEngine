@@ -82,6 +82,7 @@ void UI::reset_for_world() {
     slots[0] = { AIR, "Mano", -1 };
     storage.assign(27, InventorySlot{ AIR, "", 0 });
     tool_inventory.clear();
+    trash_slot = ChestSlot();
     world_chests.clear();
     world_furnaces.clear();
     craft_category = 0;

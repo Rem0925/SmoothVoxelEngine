@@ -17,6 +17,8 @@ struct ViewmodelState {
     float hit_recoil = 0.0f;
     bool is_drawing_bow = false;
     float bow_draw_progress = 0.0f;
+    bool is_eating = false;
+    float eat_progress = 0.0f;
 };
 
 struct ThirdPersonPlayerParams {

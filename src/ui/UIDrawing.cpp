@@ -547,6 +547,76 @@ void UI::draw_player_inventory_section(int px, int py, int mouse_x, int mouse_y,
                 }
             }
         }
+
+        // Papelera (columna libre a la derecha de la fila de herramientas)
+        int trash_x = px + 8 * slot_total;
+        int trash_y = hy;
+        bool hover_trash = (mouse_x >= trash_x && mouse_x <= trash_x + slot_size && mouse_y >= trash_y && mouse_y <= trash_y + slot_size);
+        draw_kenney_slot(trash_x, trash_y, slot_size, hover_trash, false);
+        DrawRectangle(trash_x + 3, trash_y + 3, slot_size - 6, slot_size - 6, Color{ 198, 62, 58, 58 });
+
+        // Icono de papelera (solo cuando esta vacia)
+        if (!trash_slot.is_tool && trash_slot.item.count == 0) {
+            int cx = trash_x + slot_size / 2;
+            int cy = trash_y + slot_size / 2 + 1;
+            Color lid = Color{ 224, 226, 232, 255 };
+            Color body = Color{ 198, 202, 212, 255 };
+            Color groove = Color{ 118, 122, 132, 255 };
+            DrawRectangle(cx - 9, cy - 12, 18, 3, lid);
+            DrawRectangle(cx - 3, cy - 15, 6, 3, lid);
+            DrawRectangle(cx - 7, cy - 8, 14, 12, body);
+            DrawRectangle(cx - 4, cy - 6, 2, 8, groove);
+            DrawRectangle(cx, cy - 6, 2, 8, groove);
+            DrawRectangle(cx + 4, cy - 6, 2, 8, groove);
+        }
+
+        // Contenido guardado
+        if (trash_slot.is_tool) {
+            draw_tool_icon(trash_slot.tool.type, trash_slot.tool.tier, trash_x + 4, trash_y + 4, slot_size - 8);
+        } else if (trash_slot.item.count > 0) {
+            if (trash_slot.item.id == 254) {
+                for (auto& [iid, itype] : Config::ITEMS) {
+                    if (itype.name == trash_slot.item.name) { draw_item_icon(iid, trash_x + 4, trash_y + 4, slot_size - 8); break; }
+                }
+            } else if (trash_slot.item.id != Config::AIR) {
+                draw_block_icon(trash_slot.item.id, trash_x + 4, trash_y + 4, slot_size - 8);
+            }
+            DrawText(TextFormat("%d", trash_slot.item.count), trash_x + slot_size - 18, trash_y + slot_size - 13, 11, WHITE);
+        }
+
+        if (hover_trash) {
+            tooltip_text = "Papelera\nSuelta un item aqui y se guardara.\nSe borra cuando pongas otro encima.";
+            if (is_l_click) {
+                if (is_dragging) {
+                    if (dragging_tool) {
+                        trash_slot.is_tool = true;
+                        trash_slot.tool = drag_tool;
+                        trash_slot.item = { AIR, "", 0 };
+                        is_dragging = false;
+                        dragging_tool = false;
+                    } else {
+                        trash_slot.is_tool = false;
+                        trash_slot.item = drag_item;
+                        is_dragging = false;
+                    }
+                } else if (trash_slot.is_tool) {
+                    drag_tool = trash_slot.tool;
+                    trash_slot.is_tool = false;
+                    trash_slot.tool = ToolSlot();
+                    is_dragging = true;
+                    dragging_tool = true;
+                    drag_source_type = 7;
+                    drag_source_idx = 0;
+                } else if (trash_slot.item.count > 0) {
+                    drag_item = trash_slot.item;
+                    trash_slot.item = { AIR, "", 0 };
+                    is_dragging = true;
+                    dragging_tool = false;
+                    drag_source_type = 7;
+                    drag_source_idx = 0;
+                }
+            }
+        }
         cur_y += slot_total + 8;
     }
 
