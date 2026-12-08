@@ -494,9 +494,9 @@ void DrawFirstPersonViewmodel(
         };
 
         Vector3 palm_grip = { 0.046f, 0.060f, 0.140f };
-        // Held items face the camera with a slight three-quarter turn; the head stays
-        // readable instead of being seen almost edge-on.
-        Vector3 held_rot = { -18.0f, -30.0f, 26.0f };
+        // Minecraft-like hold: the tool is turned sideways in the grip (not shown flat
+        // face-on to the camera) and rolled so the head sits up and to the left.
+        Vector3 held_rot = { -18.0f, -60.0f, 48.0f };
         Vector3 held_scale = { 0.30f, 0.30f, 0.30f };
         Vector3 held_pos = SolveGripPosition(palm_grip, { 0.18f, 0.18f, 0.0f }, held_rot, held_scale);
 

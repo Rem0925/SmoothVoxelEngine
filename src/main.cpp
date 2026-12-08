@@ -2242,7 +2242,6 @@ int main(int argc, char** argv) {
                         }
                         gs.hitmarker_timer = 0.14f;
                         gs.hitmarker_crit = is_crit;
-                        g_viewmodel_state.hit_recoil = is_crit ? 0.085f : 0.048f;
                         gs.cam_trauma = std::min(1.0f, gs.cam_trauma + (is_crit ? 0.34f : 0.14f));
                         g_cozy_system.spawn_hit_sparks(hit_pos, hit_color, is_crit);
                         if (is_crit) {
