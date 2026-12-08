@@ -19,6 +19,10 @@ void UI::cancel_drag() {
             } else {
                 tool_inventory.push_back(drag_tool);
             }
+        } else if (drag_source_type == 7) {
+            trash_slot.is_tool = true;
+            trash_slot.tool = drag_tool;
+            trash_slot.item = { AIR, "", 0 };
         } else {
             tool_inventory.push_back(drag_tool);
         }
@@ -42,6 +46,9 @@ void UI::cancel_drag() {
                         add_resource(drag_item.id, drag_item.count);
                     }
                 }
+            } else if (drag_source_type == 7) {
+                trash_slot.is_tool = false;
+                trash_slot.item = drag_item;
             } else {
                 if (drag_item.id == 254) {
                     int iid = resolve_item_id(drag_item);
@@ -289,13 +296,13 @@ void UI::consume_held_item() {
 int UI::get_slot_heal_amount(const InventorySlot& s) const {
     if (s.count <= 0) return 0;
     if (s.id != 254) {
-        if (s.id == Config::RED_MUSHROOM || s.id == Config::BROWN_MUSHROOM) return 2;
+        if (s.id == Config::RED_MUSHROOM || s.id == Config::BROWN_MUSHROOM) return 1;
         return 0;
     }
     int iid = resolve_item_id(s);
     if (iid == Config::ITEM_APPLE || s.name == "Manzana" || s.name == "Apple") return 4;
-    if (iid == Config::ITEM_RAW_MEAT || s.name == "Carne Cruda") return 3;
-    if (iid == Config::ITEM_COOKED_MEAT || s.name == "Carne Asada") return 8;
+    if (iid == Config::ITEM_RAW_MEAT || s.name == "Carne Cruda") return 2;
+    if (iid == Config::ITEM_COOKED_MEAT || s.name == "Carne Asada") return 6;
     return 0;
 }
 
@@ -384,6 +391,7 @@ std::string UI::build_slot_tooltip(const InventorySlot& s) const {
         } else {
             out += TextFormat("\nRestaura: +%d Vida (%.1f corazones)", heal, heal * 0.5f);
         }
+        out += "\nMantén Clic Der 1.6s para comer";
     }
     if (s.id != 254 && Config::BLOCKS.count(s.id)) {
         const auto& b = Config::BLOCKS.at(s.id);

@@ -370,6 +370,15 @@ void DrawFirstPersonViewmodel(
     rlPushMatrix();
         rlTranslatef(-0.28f - bob_x + state.sway_x, -0.20f + bob_y + equip_y + cooldown_dip + state.sway_y - state.land_dip - crouch_dip, 0.50f - state.hit_recoil);
 
+        if (state.is_eating) {
+            float eat_p = std::clamp(state.eat_progress, 0.0f, 1.0f);
+            float raise_amt = std::min(1.0f, eat_p * 8.0f);
+            float chew = std::sin(eat_p * 46.0f) * 0.012f * raise_amt;
+            rlTranslatef(0.18f * raise_amt, 0.030f * raise_amt + chew, -0.20f * raise_amt);
+            rlRotatef(-24.0f * raise_amt, 1.0f, 0.0f, 0.0f);
+            rlRotatef(8.0f * raise_amt, 0.0f, 1.0f, 0.0f);
+        }
+
         if (state.swing_timer > 0.0f) {
             float pos_chop = std::max(0.0f, chop_val);
             float wind_up = std::max(0.0f, -chop_val);
