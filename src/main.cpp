@@ -1142,6 +1142,44 @@ int main(int argc, char** argv) {
                 tui.selected_slot = 0;
                 tui.selected_tool_idx = 0;
             });
+            cap_fp("fp_pickaxe.png", [](UI& tui, ViewmodelState&) {
+                tui.add_tool(Config::TOOL_PICKAXE, Config::TIER_WOOD);
+                tui.selected_slot = 0;
+                tui.selected_tool_idx = 0;
+            });
+            cap_fp("fp_axe.png", [](UI& tui, ViewmodelState&) {
+                tui.add_tool(Config::TOOL_AXE, Config::TIER_WOOD);
+                tui.selected_slot = 0;
+                tui.selected_tool_idx = 0;
+            });
+            cap_fp("fp_shovel.png", [](UI& tui, ViewmodelState&) {
+                tui.add_tool(Config::TOOL_SHOVEL, Config::TIER_WOOD);
+                tui.selected_slot = 0;
+                tui.selected_tool_idx = 0;
+            });
+            cap_fp("fp_hammer.png", [](UI& tui, ViewmodelState&) {
+                tui.add_tool(Config::TOOL_HAMMER, Config::TIER_WOOD);
+                tui.selected_slot = 0;
+                tui.selected_tool_idx = 0;
+            });
+            cap_fp("fp_swing_windup.png", [](UI& tui, ViewmodelState& tvm) {
+                tui.add_tool(Config::TOOL_SWORD, Config::TIER_WOOD);
+                tui.selected_slot = 0;
+                tui.selected_tool_idx = 0;
+                tvm.swing_timer = 0.10f;
+            });
+            cap_fp("fp_swing_hit.png", [](UI& tui, ViewmodelState& tvm) {
+                tui.add_tool(Config::TOOL_SWORD, Config::TIER_WOOD);
+                tui.selected_slot = 0;
+                tui.selected_tool_idx = 0;
+                tvm.swing_timer = 0.38f;
+            });
+            cap_fp("fp_swing_return.png", [](UI& tui, ViewmodelState& tvm) {
+                tui.add_tool(Config::TOOL_SWORD, Config::TIER_WOOD);
+                tui.selected_slot = 0;
+                tui.selected_tool_idx = 0;
+                tvm.swing_timer = 0.70f;
+            });
             cap_fp("fp_stick.png", [](UI& tui, ViewmodelState&) {
                 tui.add_item(Config::ITEM_STICK, 4);
                 tui.selected_slot = 1;

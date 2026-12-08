@@ -158,8 +158,8 @@ static void DrawFirstPersonBowRig(const ViewmodelState& state, float light, Vect
         if (bow_pull < 0.05f && state.swing_timer > 0.0f) {
             float pos_chop = std::max(0.0f, chop_val);
             float swing_fade = 1.0f - t_raise;
-            rlTranslatef(-pos_chop * 0.04f * swing_fade, -pos_chop * 0.06f * swing_fade, -pos_chop * 0.08f * swing_fade);
-            rlRotatef(-chop_val * 28.0f * swing_fade, 1.0f, 0.0f, 0.0f);
+            rlTranslatef(pos_chop * 0.040f * swing_fade, pos_chop * 0.022f * swing_fade, pos_chop * 0.080f * swing_fade);
+            rlRotatef(pos_chop * 18.0f * swing_fade, 1.0f, 0.0f, 0.0f);
         }
 
         if (bow_pull > 0.001f) {
@@ -373,10 +373,14 @@ void DrawFirstPersonViewmodel(
         if (state.swing_timer > 0.0f) {
             float pos_chop = std::max(0.0f, chop_val);
             float wind_up = std::max(0.0f, -chop_val);
-            rlTranslatef(-pos_chop * 0.06f, -pos_chop * 0.09f + wind_up * 0.05f, -pos_chop * 0.14f + wind_up * 0.03f);
-            rlRotatef(-chop_val * 54.0f, 1.0f, 0.0f, 0.0f);
-            rlRotatef(pos_chop * 22.0f, 0.0f, 1.0f, 0.0f);
-            rlRotatef(pos_chop * 16.0f, 0.0f, 0.0f, 1.0f);
+            // Minecraft-like swing: wind back a hair, then jab the held item toward the
+            // block (away from the camera) instead of swinging it into the player's face.
+            rlTranslatef(pos_chop * 0.055f - wind_up * 0.012f,
+                         pos_chop * 0.030f - wind_up * 0.010f,
+                         pos_chop * 0.120f + wind_up * 0.020f);
+            rlRotatef(pos_chop * 24.0f - wind_up * 10.0f, 1.0f, 0.0f, 0.0f);
+            rlRotatef(-pos_chop * 16.0f, 0.0f, 1.0f, 0.0f);
+            rlRotatef(-pos_chop * 12.0f, 0.0f, 0.0f, 1.0f);
         }
 
         rlRotatef(-14.0f, 1.0f, 0.0f, 0.0f);
@@ -490,8 +494,10 @@ void DrawFirstPersonViewmodel(
         };
 
         Vector3 palm_grip = { 0.046f, 0.060f, 0.140f };
-        Vector3 held_rot = { -38.0f, -60.0f, 8.0f };
-        Vector3 held_scale = { 0.24f, 0.24f, 0.24f };
+        // Held items face the camera with a slight three-quarter turn; the head stays
+        // readable instead of being seen almost edge-on.
+        Vector3 held_rot = { -18.0f, -30.0f, 26.0f };
+        Vector3 held_scale = { 0.30f, 0.30f, 0.30f };
         Vector3 held_pos = SolveGripPosition(palm_grip, { 0.18f, 0.18f, 0.0f }, held_rot, held_scale);
 
         if (holding_tool) {
