@@ -13,6 +13,90 @@ AudioManager& AudioManager::get() {
     return instance;
 }
 
+void AudioManager::generate_procedural_bow_sounds() {
+    auto register_wave_if_missing = [&](SoundType type, const std::vector<int16_t>& samples, unsigned int sample_rate) {
+        if (sounds.count(type) && sounds[type].valid) return;
+        if (samples.empty()) return;
+        Wave w = {};
+        w.frameCount = static_cast<unsigned int>(samples.size());
+        w.sampleRate = sample_rate;
+        w.sampleSize = 16;
+        w.channels = 1;
+        int16_t* buf = static_cast<int16_t*>(RL_MALLOC(samples.size() * sizeof(int16_t)));
+        if (!buf) return;
+        for (size_t i = 0; i < samples.size(); ++i) buf[i] = samples[i];
+        w.data = buf;
+
+        Sound base = LoadSoundFromWave(w);
+        UnloadWave(w);
+        if (base.frameCount > 0) {
+            SoundPool pool;
+            pool.base = base;
+            for (int i = 0; i < ALIAS_COUNT; ++i) {
+                pool.aliases[i] = LoadSoundAlias(pool.base);
+            }
+            pool.valid = true;
+            sounds[type] = pool;
+        }
+    };
+
+    constexpr unsigned int SR = 22050;
+    std::mt19937 rng(1337u);
+    std::uniform_real_distribution<float> uni(-1.0f, 1.0f);
+
+    // 1. BOW_SHOOT: crisp string twang + air whoosh
+    if (!sounds.count(SoundType::BOW_SHOOT) || !sounds[SoundType::BOW_SHOOT].valid) {
+        const size_t N = static_cast<size_t>(SR * 0.24f);
+        std::vector<int16_t> s(N);
+        float lp = 0.0f;
+        for (size_t i = 0; i < N; ++i) {
+            float t = static_cast<float>(i) / static_cast<float>(SR);
+            float env_str = std::exp(-t * 17.0f) * std::min(1.0f, t / 0.004f);
+            float f_str = 215.0f * (1.0f - t * 1.4f) + 95.0f;
+            float twang = (std::sin(2.0f * PI * f_str * t) * 0.65f +
+                           std::sin(2.0f * PI * (f_str * 1.98f) * t) * 0.28f) * env_str;
+            lp = lp * 0.65f + uni(rng) * 0.35f;
+            float whoosh = lp * std::exp(-t * 24.0f) * std::min(1.0f, t / 0.008f) * 0.48f;
+            float v = std::clamp((twang + whoosh) * 0.55f, -0.95f, 0.95f);
+            s[i] = static_cast<int16_t>(v * 32000.0f);
+        }
+        register_wave_if_missing(SoundType::BOW_SHOOT, s, SR);
+    }
+
+    // 2. BOW_DRAW: subtle wood/rope creak
+    if (!sounds.count(SoundType::BOW_DRAW) || !sounds[SoundType::BOW_DRAW].valid) {
+        const size_t N = static_cast<size_t>(SR * 0.16f);
+        std::vector<int16_t> s(N);
+        float lp = 0.0f;
+        for (size_t i = 0; i < N; ++i) {
+            float t = static_cast<float>(i) / static_cast<float>(SR);
+            float env = std::sin(PI * std::clamp(t / 0.16f, 0.0f, 1.0f));
+            lp = lp * 0.78f + uni(rng) * 0.22f;
+            float creak = std::sin(2.0f * PI * (120.0f + 160.0f * t) * t) * 0.25f;
+            float v = std::clamp((lp * 0.65f + creak) * env * 0.35f, -0.95f, 0.95f);
+            s[i] = static_cast<int16_t>(v * 32000.0f);
+        }
+        register_wave_if_missing(SoundType::BOW_DRAW, s, SR);
+    }
+
+    // 3. ARROW_HIT: tight thud + metallic pin
+    if (!sounds.count(SoundType::ARROW_HIT) || !sounds[SoundType::ARROW_HIT].valid) {
+        const size_t N = static_cast<size_t>(SR * 0.14f);
+        std::vector<int16_t> s(N);
+        float lp = 0.0f;
+        for (size_t i = 0; i < N; ++i) {
+            float t = static_cast<float>(i) / static_cast<float>(SR);
+            float env = std::exp(-t * 32.0f) * std::min(1.0f, t / 0.002f);
+            lp = lp * 0.55f + uni(rng) * 0.45f;
+            float ping = std::sin(2.0f * PI * 980.0f * t) * std::exp(-t * 55.0f) * 0.32f;
+            float thump = std::sin(2.0f * PI * (185.0f - t * 650.0f) * t) * 0.55f;
+            float v = std::clamp((thump + lp * 0.45f) * env + ping * 0.45f, -0.95f, 0.95f);
+            s[i] = static_cast<int16_t>(v * 32000.0f);
+        }
+        register_wave_if_missing(SoundType::ARROW_HIT, s, SR);
+    }
+}
+
 void AudioManager::load_sound(SoundType type, const std::string& filepath) {
     if (std::filesystem::exists(filepath)) {
         Sound base = LoadSound(filepath.c_str());
@@ -95,6 +179,11 @@ void AudioManager::init() {
     load_sound_prefer(SoundType::UI_OPEN,  "assets/audio/ui_open.ogg",  "assets/audio/ui_open.wav");
     load_sound_prefer(SoundType::UI_CLOSE, "assets/audio/ui_close.ogg", "assets/audio/ui_close.wav");
     load_sound(SoundType::UI_CRAFT, "assets/audio/ui_craft.wav");
+
+    load_sound_prefer(SoundType::BOW_DRAW,  "assets/audio/bow_draw.ogg",  "assets/audio/bow_draw.wav");
+    load_sound_prefer(SoundType::BOW_SHOOT, "assets/audio/bow_shoot.ogg", "assets/audio/bow_shoot.wav");
+    load_sound_prefer(SoundType::ARROW_HIT, "assets/audio/arrow_hit.ogg", "assets/audio/arrow_hit.wav");
+    generate_procedural_bow_sounds();
 
     const char* rain_path = std::filesystem::exists("assets/audio/rain_loop.ogg")
         ? "assets/audio/rain_loop.ogg"

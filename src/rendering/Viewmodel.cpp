@@ -1,4 +1,5 @@
 #include "rendering/Viewmodel.hpp"
+#include "rendering/ArticulatedMesh.hpp"
 #include "ui/UI.hpp"
 #include "core/Config.hpp"
 #include "gameplay/ItemModel3D.hpp"
@@ -23,6 +24,176 @@ using namespace Config;
 
 static void DrawFenceBoxHelper(float x0, float y0, float z0, float x1, float y1, float z1,
                                int side_tx, int side_ty, int top_tx, int top_ty, Color tint);
+static const ArticulatedModel* GetPlayerArticulatedModel();
+
+// Computes draw_tool / draw_item origin so a chosen local sprite anchor lands at grip_target after Rx*Ry*Rz
+static Vector3 SolveGripPosition(Vector3 grip_target, Vector3 anchor_uv, Vector3 rot_deg, Vector3 scale) {
+    Vector3 p = { anchor_uv.x * scale.x, anchor_uv.y * scale.y, anchor_uv.z * scale.z };
+    p = Vector3RotateByAxisAngle(p, { 0.0f, 0.0f, 1.0f }, rot_deg.z * DEG2RAD);
+    p = Vector3RotateByAxisAngle(p, { 0.0f, 1.0f, 0.0f }, rot_deg.y * DEG2RAD);
+    p = Vector3RotateByAxisAngle(p, { 1.0f, 0.0f, 0.0f }, rot_deg.x * DEG2RAD);
+    return { grip_target.x - p.x, grip_target.y - p.y, grip_target.z - p.z };
+}
+
+static float SmoothStep01(float x) {
+    float t = std::clamp(x, 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+static void AxisAngleFromBasis(Vector3 c0, Vector3 c1, Vector3 c2, Vector3& out_axis, float& out_deg) {
+    Matrix m = {
+        c0.x, c1.x, c2.x, 0.0f,
+        c0.y, c1.y, c2.y, 0.0f,
+        c0.z, c1.z, c2.z, 0.0f,
+        0.0f, 0.0f, 0.0f, 1.0f
+    };
+    Quaternion q = QuaternionNormalize(QuaternionFromMatrix(m));
+    float rad = 0.0f;
+    QuaternionToAxisAngle(q, &out_axis, &rad);
+    out_deg = rad * RAD2DEG;
+    if (Vector3Length(out_axis) < 1e-4f || std::abs(out_deg) < 0.01f) {
+        out_axis = { 0.0f, 1.0f, 0.0f };
+        out_deg = 0.0f;
+    }
+}
+
+static void DrawRigidArmToFist(const ArticulatedModel* art, const char* part_name,
+                                Vector3 target_fist, Vector3 arm_dir,
+                                float arm_scale, float light) {
+    float dir_len = Vector3Length(arm_dir);
+    if (dir_len < 1e-4f) return;
+
+    // Articulated player arm meshes extend along -Y from shoulder (0) to fist (-0.51) at fixed uniform scale
+    Vector3 neg_y = Vector3Scale(arm_dir, 1.0f / dir_len);
+    Vector3 shoulder = Vector3Subtract(target_fist, Vector3Scale(neg_y, 0.51f * arm_scale));
+    Vector3 pos_y = Vector3Negate(neg_y);
+    Vector3 up_hint = { 0.0f, 1.0f, 0.0f };
+    Vector3 pos_x = Vector3CrossProduct(up_hint, neg_y);
+    if (Vector3Length(pos_x) < 1e-4f) pos_x = { 1.0f, 0.0f, 0.0f };
+    else pos_x = Vector3Normalize(pos_x);
+    Vector3 pos_z = Vector3Normalize(Vector3CrossProduct(pos_x, pos_y));
+
+    Vector3 axis = { 0.0f, 1.0f, 0.0f };
+    float ang_deg = 0.0f;
+    AxisAngleFromBasis(pos_x, pos_y, pos_z, axis, ang_deg);
+
+    const ArticulatedPart* part = art ? art->find_part(part_name) : nullptr;
+    rlPushMatrix();
+        rlTranslatef(shoulder.x, shoulder.y, shoulder.z);
+        if (std::abs(ang_deg) > 0.01f) {
+            rlRotatef(ang_deg, axis.x, axis.y, axis.z);
+        }
+        if (part && !part->tris.empty()) {
+            ArticulatedMeshLoader::draw_part_scaled_axes(*part, light, Vector3{ arm_scale, arm_scale, arm_scale });
+        } else {
+            auto draw_box = [&](float x0, float y0, float z0, float x1, float y1, float z1, Color base) {
+                Color col = { (unsigned char)(base.r * light), (unsigned char)(base.g * light), (unsigned char)(base.b * light), 255 };
+                rlSetTexture(0);
+                rlBegin(RL_QUADS);
+                    rlColor4ub(col.r, col.g, col.b, 255);
+                    rlVertex3f(x0, y1, z0); rlVertex3f(x0, y1, z1); rlVertex3f(x1, y1, z1); rlVertex3f(x1, y1, z0);
+                    rlVertex3f(x0, y0, z1); rlVertex3f(x0, y0, z0); rlVertex3f(x1, y0, z0); rlVertex3f(x1, y0, z1);
+                    rlVertex3f(x0, y0, z1); rlVertex3f(x1, y0, z1); rlVertex3f(x1, y1, z1); rlVertex3f(x0, y1, z1);
+                    rlVertex3f(x1, y0, z0); rlVertex3f(x0, y0, z0); rlVertex3f(x0, y1, z0); rlVertex3f(x1, y1, z0);
+                    rlVertex3f(x1, y0, z1); rlVertex3f(x1, y0, z0); rlVertex3f(x1, y1, z0); rlVertex3f(x1, y1, z1);
+                    rlVertex3f(x0, y0, z0); rlVertex3f(x0, y0, z1); rlVertex3f(x0, y1, z1); rlVertex3f(x0, y1, z0);
+                rlEnd();
+            };
+            float r = 0.068f * arm_scale;
+            draw_box(-r, -0.22f * arm_scale, -r, r, 0.02f * arm_scale, r, Color{ 225, 118, 36, 255 });
+            draw_box(-r * 0.92f, -0.55f * arm_scale, -r * 0.92f, r * 0.92f, -0.22f * arm_scale, r * 0.92f, Color{ 238, 196, 158, 255 });
+        }
+    rlPopMatrix();
+}
+
+static void DrawFirstPersonBowRig(const ViewmodelState& state, float light, Vector3 root_offset, float chop_val) {
+    const float bow_pull = state.is_drawing_bow ? std::clamp(state.bow_draw_progress, 0.0f, 1.0f) : 0.0f;
+    const float t_raise = SmoothStep01(bow_pull / 0.28f);
+    const float t_pinch = SmoothStep01(bow_pull / 0.22f);
+    const float t_draw  = SmoothStep01((bow_pull - 0.15f) / 0.85f);
+
+    Vector3 tremble = { 0.0f, 0.0f, 0.0f };
+    if (bow_pull > 0.85f) {
+        float shake_t = static_cast<float>(GetTime()) * 54.0f;
+        tremble.x = std::sin(shake_t) * 0.0018f;
+        tremble.y = std::cos(shake_t * 1.17f) * 0.0018f;
+    }
+
+    Vector3 bow_handle = Vector3Lerp({ -0.18f, -0.055f, 0.56f }, { -0.080f, -0.042f, 0.61f }, t_raise);
+    bow_handle = Vector3Add(bow_handle, Vector3Scale(tremble, 0.35f));
+    Vector3 aim_target = Vector3Lerp({ -0.05f, 0.015f, 2.20f }, { 0.00f, 0.00f, 2.05f }, t_raise);
+    float bow_roll_deg = Lerp(22.0f, 30.0f, t_raise);
+    float bow_scale = Lerp(0.365f, 0.405f, t_raise);
+
+    Vector3 aim_dir = Vector3Normalize(Vector3Subtract(aim_target, bow_handle));
+    Vector3 s = Vector3Normalize(Vector3CrossProduct(aim_dir, Vector3{ 0.0f, 1.0f, 0.0f }));
+    Vector3 u = Vector3Normalize(Vector3CrossProduct(s, aim_dir));
+    float roll_rad = bow_roll_deg * DEG2RAD;
+    Vector3 u_r = Vector3Add(Vector3Scale(u, std::cos(roll_rad)), Vector3Scale(s, std::sin(roll_rad)));
+    Vector3 e3 = Vector3Normalize(Vector3CrossProduct(aim_dir, u_r));
+
+    const float sq = 0.70710678f;
+    Vector3 c0 = Vector3Scale(Vector3Subtract(aim_dir, u_r), sq);
+    Vector3 c1 = Vector3Scale(Vector3Add(aim_dir, u_r), sq);
+    Vector3 c2 = e3;
+
+    // Centroid of dark leather wrap on 128x128 bow sprites
+    const float anchor_u = 0.663f;
+    const float anchor_v = 0.636f;
+    Vector3 nock_uv = Vector3Lerp({ 0.258f, 0.273f, 0.0f }, { 0.102f, 0.125f, 0.0f }, t_draw);
+    Vector3 nock_rel = Vector3Scale(Vector3{ nock_uv.x - anchor_u, nock_uv.y - anchor_v, nock_uv.z }, bow_scale);
+    Vector3 nock_cam = bow_handle;
+    nock_cam = Vector3Add(nock_cam, Vector3Scale(c0, nock_rel.x));
+    nock_cam = Vector3Add(nock_cam, Vector3Scale(c1, nock_rel.y));
+    nock_cam = Vector3Add(nock_cam, Vector3Scale(c2, nock_rel.z));
+
+    const ArticulatedModel* fp_art = GetPlayerArticulatedModel();
+    const float kRigidArmScale = 0.78f;
+
+    rlPushMatrix();
+        rlTranslatef(root_offset.x, root_offset.y, root_offset.z);
+        if (bow_pull < 0.05f && state.swing_timer > 0.0f) {
+            float pos_chop = std::max(0.0f, chop_val);
+            float swing_fade = 1.0f - t_raise;
+            rlTranslatef(-pos_chop * 0.04f * swing_fade, -pos_chop * 0.06f * swing_fade, -pos_chop * 0.08f * swing_fade);
+            rlRotatef(-chop_val * 28.0f * swing_fade, 1.0f, 0.0f, 0.0f);
+        }
+
+        if (bow_pull > 0.001f) {
+            Vector3 dir_l = { -0.74f, 0.50f, 0.45f };
+            Vector3 grip_l_idle = Vector3Add(bow_handle, { 0.36f, -0.28f, -0.10f });
+            Vector3 grip_l_hold = Vector3Add(bow_handle, { 0.024f, -0.050f, -0.006f });
+            Vector3 grip_l = Vector3Lerp(grip_l_idle, grip_l_hold, t_raise);
+            DrawRigidArmToFist(fp_art, "arm_left", grip_l, dir_l, kRigidArmScale, light);
+        }
+
+        Vector3 dir_r = Vector3Lerp({ 0.44f, 0.44f, 0.78f }, { 0.78f, 0.44f, 0.44f }, t_raise);
+        Vector3 grip_r_idle = Vector3Add(bow_handle, { -0.014f, -0.056f, -0.008f });
+        Vector3 grip_r_pull = Vector3Add(nock_cam, Vector3Add({ -0.012f, -0.030f, -0.005f }, tremble));
+        Vector3 grip_r = Vector3Lerp(grip_r_idle, grip_r_pull, t_pinch);
+        DrawRigidArmToFist(fp_art, "arm_right", grip_r, dir_r, kRigidArmScale, light);
+
+        Vector3 bow_axis = { 0.0f, 1.0f, 0.0f };
+        float bow_ang_deg = 0.0f;
+        AxisAngleFromBasis(c0, c1, c2, bow_axis, bow_ang_deg);
+        unsigned char c_tool = (unsigned char)(255 * light);
+        Color tint = { c_tool, c_tool, c_tool, 255 };
+
+        rlPushMatrix();
+            rlTranslatef(bow_handle.x, bow_handle.y, bow_handle.z);
+            if (std::abs(bow_ang_deg) > 0.01f) {
+                rlRotatef(bow_ang_deg, bow_axis.x, bow_axis.y, bow_axis.z);
+            }
+            Vector3 local_origin = { -anchor_u * bow_scale, -anchor_v * bow_scale, 0.0f };
+            ItemModel3D::get().draw_bow(bow_pull, local_origin, { 0.0f, 0.0f, 0.0f },
+                                        { bow_scale, bow_scale, bow_scale }, tint);
+        rlPopMatrix();
+    rlPopMatrix();
+}
+
+static bool IsRodLikeItem(uint8_t item_id) {
+    return item_id == Config::ITEM_STICK || item_id == Config::ITEM_BONE || item_id == Config::ITEM_ARROW;
+}
 
 void DrawFirstPersonViewmodel(
     ViewmodelState& state,
@@ -146,6 +317,53 @@ void DrawFirstPersonViewmodel(
 
     float crouch_dip = std::clamp(crouch_amount, 0.0f, 1.0f) * 0.025f;
 
+    uint8_t held_block = AIR;
+    uint8_t held_item = 255;
+    Config::ToolType held_tool_type = Config::TOOL_COUNT;
+    Config::ToolTier held_tool_tier = Config::TIER_COUNT;
+    bool holding_tool = false;
+    bool holding_item = false;
+    bool holding_block = false;
+
+    if (ui.selected_slot == 0) {
+        ToolSlot* t = ui.get_active_tool();
+        if (t != nullptr) {
+            holding_tool = true;
+            held_tool_type = t->type;
+            held_tool_tier = t->tier;
+        }
+    } else if (ui.selected_slot >= 1 && ui.selected_slot <= 9) {
+        const InventorySlot& s = ui.slots[ui.selected_slot];
+        if (s.count > 0) {
+            if (s.id == 254) {
+                for (auto& [iid, itype] : Config::ITEMS) {
+                    if (itype.name == s.name) {
+                        held_item = iid;
+                        holding_item = true;
+                        break;
+                    }
+                }
+            } else if (s.id != AIR && Config::BLOCKS.count(s.id)) {
+                held_block = s.id;
+                holding_block = true;
+            }
+        }
+    }
+
+    if (holding_tool && held_tool_type == Config::TOOL_BOW) {
+        Vector3 root_offset = {
+            -bob_x + state.sway_x,
+            bob_y + equip_y + cooldown_dip + state.sway_y - state.land_dip - crouch_dip,
+            -state.hit_recoil
+        };
+        DrawFirstPersonBowRig(state, light, root_offset, chop_val);
+        rlDrawRenderBatchActive();
+        rlEnableDepthMask();
+        rlEnableBackfaceCulling();
+        EndMode3D();
+        return;
+    }
+
     rlPushMatrix();
         rlTranslatef(-0.28f - bob_x + state.sway_x, -0.20f + bob_y + equip_y + cooldown_dip + state.sway_y - state.land_dip - crouch_dip, 0.50f - state.hit_recoil);
 
@@ -195,40 +413,17 @@ void DrawFirstPersonViewmodel(
             rlEnd();
         };
 
-        draw_shaded_box(-0.065f, -0.065f, -0.50f, 0.065f, 0.065f, -0.16f, Color{ 234, 112, 34, 255 });
-        draw_shaded_box(-0.060f, -0.060f, -0.16f, 0.060f, 0.060f, 0.06f, Color{ 247, 204, 162, 255 });
-
-        uint8_t held_block = AIR;
-        uint8_t held_item = 255;
-        Config::ToolType held_tool_type = Config::TOOL_COUNT;
-        Config::ToolTier held_tool_tier = Config::TIER_COUNT;
-        bool holding_tool = false;
-        bool holding_item = false;
-        bool holding_block = false;
-
-        if (ui.selected_slot == 0) {
-            ToolSlot* t = ui.get_active_tool();
-            if (t != nullptr) {
-                holding_tool = true;
-                held_tool_type = t->type;
-                held_tool_tier = t->tier;
-            }
-        } else if (ui.selected_slot >= 1 && ui.selected_slot <= 9) {
-            const InventorySlot& s = ui.slots[ui.selected_slot];
-            if (s.count > 0) {
-                if (s.id == 254) {
-                    for (auto& [iid, itype] : Config::ITEMS) {
-                        if (itype.name == s.name) {
-                            held_item = iid;
-                            holding_item = true;
-                            break;
-                        }
-                    }
-                } else if (s.id != AIR && Config::BLOCKS.count(s.id)) {
-                    held_block = s.id;
-                    holding_block = true;
-                }
-            }
+        const ArticulatedModel* fp_art = GetPlayerArticulatedModel();
+        const ArticulatedPart* fp_arm = fp_art ? fp_art->find_part("arm_right") : nullptr;
+        if (fp_arm && !fp_arm->tris.empty()) {
+            rlPushMatrix();
+                rlTranslatef(0.030f, 0.035f, -0.19f);
+                rlRotatef(-90.0f, 1.0f, 0.0f, 0.0f);
+                ArticulatedMeshLoader::draw_part_scaled_axes(*fp_arm, light, Vector3{ 0.76f, 0.64f, 0.76f });
+            rlPopMatrix();
+        } else {
+            draw_shaded_box(-0.065f, -0.065f, -0.50f, 0.065f, 0.065f, -0.16f, Color{ 234, 112, 34, 255 });
+            draw_shaded_box(-0.060f, -0.060f, -0.16f, 0.060f, 0.060f, 0.06f, Color{ 247, 204, 162, 255 });
         }
 
         float tw = 1.0f / (float)Config::TILES_ATLAS_COLS;
@@ -291,9 +486,10 @@ void DrawFirstPersonViewmodel(
             rlSetTexture(0);
         };
 
-        Vector3 held_pos = { -0.015f, -0.01f, -0.01f };
-        Vector3 held_rot = { -40.0f, -80.0f, 0.0f };
-        Vector3 held_scale = { 0.30f, 0.30f, 0.30f };
+        Vector3 palm_grip = { 0.046f, 0.060f, 0.140f };
+        Vector3 held_rot = { -38.0f, -60.0f, 8.0f };
+        Vector3 held_scale = { 0.24f, 0.24f, 0.24f };
+        Vector3 held_pos = SolveGripPosition(palm_grip, { 0.18f, 0.18f, 0.0f }, held_rot, held_scale);
 
         if (holding_tool) {
             unsigned char c_tool = (unsigned char)(255 * light);
@@ -303,12 +499,14 @@ void DrawFirstPersonViewmodel(
         else if (holding_item && held_item != 255 && Config::ITEMS.count(held_item)) {
             unsigned char c_item = (unsigned char)(255 * light);
             Color tint = { c_item, c_item, c_item, 255 };
-            if (held_item == Config::ITEM_STICK) {
-                ItemModel3D::get().draw_item(held_item, held_pos, held_rot, held_scale, tint);
+            if (IsRodLikeItem(held_item)) {
+                Vector3 rod_scale = { 0.22f, 0.22f, 0.22f };
+                Vector3 rod_pos = SolveGripPosition(palm_grip, { 0.22f, 0.22f, 0.0f }, held_rot, rod_scale);
+                ItemModel3D::get().draw_item(held_item, rod_pos, held_rot, rod_scale, tint);
             } else {
-                Vector3 item_pos = { 0.00f, 0.11f, -0.05f };
-                Vector3 item_rot = { -22.0f, -72.0f, 8.0f };
-                Vector3 item_scale = { 0.24f, 0.24f, 0.24f };
+                Vector3 item_pos = { 0.068f, 0.086f, 0.168f };
+                Vector3 item_rot = { -16.0f, -68.0f, 8.0f };
+                Vector3 item_scale = { 0.19f, 0.19f, 0.19f };
                 ItemModel3D::get().draw_item(held_item, item_pos, item_rot, item_scale, tint);
             }
         }
@@ -338,9 +536,11 @@ void DrawFirstPersonViewmodel(
                 Color col_p = tint_c(c_plant, block_tint);
 
                 rlPushMatrix();
-                    rlTranslatef(0.01f, 0.06f, 0.04f);
-                    float ps_w = 0.20f;
-                    float ps_h = 0.28f;
+                    rlTranslatef(0.058f, 0.068f, 0.165f);
+                    rlRotatef(18.0f, 1.0f, 0.0f, 0.0f);
+                    rlRotatef(26.0f, 0.0f, 1.0f, 0.0f);
+                    float ps_w = 0.110f;
+                    float ps_h = 0.150f;
                     rlSetTexture(spritesheet_tiles.id);
                     rlBegin(RL_QUADS);
                         rlColor4ub(col_p.r, col_p.g, col_p.b, 255);
@@ -369,12 +569,12 @@ void DrawFirstPersonViewmodel(
             }
             else if (bt.shape == Config::SHAPE_TORCH) {
                 rlPushMatrix();
-                    rlTranslatef(-0.01f, 0.02f, 0.05f);
-                    rlRotatef(18.0f, 1.0f, 0.0f, 0.0f);
+                    rlTranslatef(0.044f, 0.025f, 0.145f);
+                    rlRotatef(20.0f, 1.0f, 0.0f, 0.0f);
                     rlRotatef(-10.0f, 0.0f, 0.0f, 1.0f);
                     rlRotatef(15.0f, 0.0f, 1.0f, 0.0f);
                     unsigned char vc = (unsigned char)std::clamp((int)(255.0f * light), 0, 255);
-                    DrawTorchMini3D(spritesheet_tiles, bt, 0.25f, static_cast<float>(GetTime()), Color{ vc, vc, vc, 255 });
+                    DrawTorchMini3D(spritesheet_tiles, bt, 0.23f, static_cast<float>(GetTime()), Color{ vc, vc, vc, 255 });
                 rlPopMatrix();
             }
             else if (bt.shape != Config::SHAPE_TERRAIN) {
@@ -384,12 +584,12 @@ void DrawFirstPersonViewmodel(
                 int front_tx = bt.tex_front_x >= 0 ? bt.tex_front_x : def_tx, front_ty = bt.tex_front_y >= 0 ? bt.tex_front_y : def_ty;
 
                 rlPushMatrix();
-                    rlTranslatef(0.02f, 0.06f, 0.06f);
+                    rlTranslatef(0.076f, 0.104f, 0.178f);
                     rlRotatef(45.0f, 0.0f, 1.0f, 0.0f);
                     rlRotatef(22.0f, 1.0f, 0.0f, 0.0f);
                     rlRotatef(-10.0f, 0.0f, 0.0f, 1.0f);
 
-                    float scale = 0.72f;
+                    float scale = 0.58f;
                     if (bt.shape == Config::SHAPE_CHEST) {
                         rlRotatef(-90.0f, 0.0f, 1.0f, 0.0f);
                         unsigned char vc = (unsigned char)std::clamp((int)(255.0f * light), 0, 255);
@@ -474,11 +674,11 @@ void DrawFirstPersonViewmodel(
                 }
 
                 rlPushMatrix();
-                    rlTranslatef(0.02f, 0.06f, 0.06f);
+                    rlTranslatef(0.076f, 0.104f, 0.178f);
                     rlRotatef(32.0f, 0.0f, 1.0f, 0.0f);
                     rlRotatef(18.0f, 1.0f, 0.0f, 0.0f);
 
-                    float n_scale = 1.20f;
+                    float n_scale = 0.92f;
                     float r_top = 0.04f * n_scale;
                     float r_mid = 0.06f * n_scale;
                     float r_bot = 0.045f * n_scale;
@@ -597,6 +797,30 @@ static SkinUV MakeSkinUV(int px, int py, int pw, int ph) {
 
 static Texture2D s_player_tex = { 0 };
 static std::string s_player_skin_pack_path;
+static ArticulatedModel s_player_art_model;
+static bool s_player_art_loaded = false;
+static bool s_player_art_ok = false;
+
+static bool HasCustomPlayerSkinPack() {
+    if (s_player_skin_pack_path.empty()) return false;
+    return std::filesystem::exists(s_player_skin_pack_path + "/assets/minecraft/textures/entity/player.png");
+}
+
+static const ArticulatedModel* GetPlayerArticulatedModel() {
+    if (!s_player_art_loaded) {
+        s_player_art_loaded = true;
+        if (!HasCustomPlayerSkinPack()) {
+            if (std::filesystem::exists("assets/models/player.obj")) {
+                s_player_art_ok = ArticulatedMeshLoader::load_obj("assets/models/player.obj", s_player_art_model);
+            } else {
+                s_player_art_ok = false;
+            }
+        } else {
+            s_player_art_ok = false;
+        }
+    }
+    return s_player_art_ok ? &s_player_art_model : nullptr;
+}
 
 static Texture2D GetPlayerSkinTexture() {
     if (s_player_tex.id != 0) return s_player_tex;
@@ -781,6 +1005,8 @@ void ReloadPlayerSkinTexture(const std::string& pack_path) {
         UnloadTexture(s_player_tex);
     }
     s_player_tex = { 0 };
+    s_player_art_loaded = false;
+    s_player_art_ok = false;
 }
 
 void DrawThirdPersonPlayer(
@@ -989,30 +1215,57 @@ void DrawThirdPersonPlayer(
             rlRotatef(85.0f, 0.0f, 0.0f, 1.0f);
         }
 
+        const ArticulatedModel* player_art = GetPlayerArticulatedModel();
+        const bool use_art_player = (player_art != nullptr &&
+                                     player_art->find_part("body") != nullptr &&
+                                     player_art->find_part("head") != nullptr &&
+                                     player_art->find_part("arm_left") != nullptr &&
+                                     player_art->find_part("arm_right") != nullptr &&
+                                     player_art->find_part("leg_left") != nullptr &&
+                                     player_art->find_part("leg_right") != nullptr);
+        const float hurt_mix_art = hurt_m * 0.65f;
+
         // Piernas (se flexionan y bajan la cadera al agacharse)
         float hip_y = 0.72f - crouch * 0.14f;
         float leg_crouch_pitch = crouch * 16.0f;
         float leg_z_shift = -crouch * 0.05f;
         float leg_top_lift = crouch * 0.14f;
 
-        // Pierna Derecha (-X) y Pierna Izquierda (+X) con pantalones y botas detalladas
-        rlPushMatrix();
-            rlTranslatef(-0.115f, hip_y, leg_z_shift);
-            rlRotatef(-leg_swing - leg_crouch_pitch, 1.0f, 0.0f, 0.0f);
-            draw_tex_box(-0.105f, -0.56f + leg_top_lift, -0.108f, 0.105f, 0.0f, 0.108f,
-                         uv_leg_top, uv_leg_top, uv_leg_front, uv_leg_back, uv_leg_side, uv_leg_side);
-            draw_tex_box(-0.112f, -0.72f + leg_top_lift, -0.118f, 0.112f, -0.545f + leg_top_lift, 0.138f,
-                         uv_boot_top, uv_boot_bot, uv_boot_front, uv_boot_back, uv_boot_side, uv_boot_side);
-        rlPopMatrix();
+        if (use_art_player) {
+            const auto* leg_r = player_art->find_part("leg_right");
+            const auto* leg_l = player_art->find_part("leg_left");
+            rlPushMatrix();
+                rlTranslatef(leg_r->pivot.x, hip_y, leg_z_shift + leg_r->pivot.z);
+                rlRotatef(-leg_swing - leg_crouch_pitch, 1.0f, 0.0f, 0.0f);
+                rlTranslatef(0.0f, leg_top_lift, 0.0f);
+                ArticulatedMeshLoader::draw_part(*leg_r, light, hurt_mix_art, 1.0f);
+            rlPopMatrix();
+            rlPushMatrix();
+                rlTranslatef(leg_l->pivot.x, hip_y, leg_z_shift + leg_l->pivot.z);
+                rlRotatef(+leg_swing - leg_crouch_pitch, 1.0f, 0.0f, 0.0f);
+                rlTranslatef(0.0f, leg_top_lift, 0.0f);
+                ArticulatedMeshLoader::draw_part(*leg_l, light, hurt_mix_art, 1.0f);
+            rlPopMatrix();
+        } else {
+            // Pierna Derecha (-X) y Pierna Izquierda (+X) con pantalones y botas detalladas
+            rlPushMatrix();
+                rlTranslatef(-0.115f, hip_y, leg_z_shift);
+                rlRotatef(-leg_swing - leg_crouch_pitch, 1.0f, 0.0f, 0.0f);
+                draw_tex_box(-0.105f, -0.56f + leg_top_lift, -0.108f, 0.105f, 0.0f, 0.108f,
+                             uv_leg_top, uv_leg_top, uv_leg_front, uv_leg_back, uv_leg_side, uv_leg_side);
+                draw_tex_box(-0.112f, -0.72f + leg_top_lift, -0.118f, 0.112f, -0.545f + leg_top_lift, 0.138f,
+                             uv_boot_top, uv_boot_bot, uv_boot_front, uv_boot_back, uv_boot_side, uv_boot_side);
+            rlPopMatrix();
 
-        rlPushMatrix();
-            rlTranslatef(+0.115f, hip_y, leg_z_shift);
-            rlRotatef(+leg_swing - leg_crouch_pitch, 1.0f, 0.0f, 0.0f);
-            draw_tex_box(-0.105f, -0.56f + leg_top_lift, -0.108f, 0.105f, 0.0f, 0.108f,
-                         uv_leg_top, uv_leg_top, uv_leg_front, uv_leg_back, uv_leg_side, uv_leg_side);
-            draw_tex_box(-0.112f, -0.72f + leg_top_lift, -0.118f, 0.112f, -0.545f + leg_top_lift, 0.138f,
-                         uv_boot_top, uv_boot_bot, uv_boot_front, uv_boot_back, uv_boot_side, uv_boot_side);
-        rlPopMatrix();
+            rlPushMatrix();
+                rlTranslatef(+0.115f, hip_y, leg_z_shift);
+                rlRotatef(+leg_swing - leg_crouch_pitch, 1.0f, 0.0f, 0.0f);
+                draw_tex_box(-0.105f, -0.56f + leg_top_lift, -0.108f, 0.105f, 0.0f, 0.108f,
+                             uv_leg_top, uv_leg_top, uv_leg_front, uv_leg_back, uv_leg_side, uv_leg_side);
+                draw_tex_box(-0.112f, -0.72f + leg_top_lift, -0.118f, 0.112f, -0.545f + leg_top_lift, 0.138f,
+                             uv_boot_top, uv_boot_bot, uv_boot_front, uv_boot_back, uv_boot_side, uv_boot_side);
+            rlPopMatrix();
+        }
 
         // Bloque superior (Torso + Cabeza + Brazos): se inclina hacia adelante al agacharse
         float torso_lean = crouch * 26.0f;
@@ -1020,59 +1273,110 @@ void DrawThirdPersonPlayer(
             rlTranslatef(0.0f, hip_y, leg_z_shift);
             rlRotatef(torso_lean, 1.0f, 0.0f, 0.0f);
 
-            // Torso texturizado + cuello 3D + cinturon con hebilla dorada
-            draw_tex_box(-0.23f, 0.0f, -0.12f, 0.23f, 0.64f, 0.12f,
-                         uv_torso_top, uv_torso_bot, uv_torso_front, uv_torso_back, uv_torso_side, uv_torso_side);
-            draw_part_box(-0.115f, 0.625f, -0.095f, 0.115f, 0.652f, 0.105f, col_collar);
-            draw_part_box(-0.237f, 0.065f, -0.127f, 0.237f, 0.145f, 0.127f, col_belt);
-            draw_part_box(-0.055f, 0.058f,  0.122f, 0.055f, 0.152f, 0.138f, col_buckle);
+            if (use_art_player) {
+                ArticulatedMeshLoader::draw_part(*player_art->find_part("body"), light, hurt_mix_art, 1.0f);
+            } else {
+                // Torso texturizado + cuello 3D + cinturon con hebilla dorada
+                draw_tex_box(-0.23f, 0.0f, -0.12f, 0.23f, 0.64f, 0.12f,
+                             uv_torso_top, uv_torso_bot, uv_torso_front, uv_torso_back, uv_torso_side, uv_torso_side);
+                draw_part_box(-0.115f, 0.625f, -0.095f, 0.115f, 0.652f, 0.105f, col_collar);
+                draw_part_box(-0.237f, 0.065f, -0.127f, 0.237f, 0.145f, 0.127f, col_belt);
+                draw_part_box(-0.055f, 0.058f,  0.122f, 0.055f, 0.152f, 0.138f, col_buckle);
+            }
 
             // Cabeza articulada (compensa inclinacion del torso para mirar al frente real)
             float rel_yaw = std::clamp(angle_diff_deg(p.head_yaw_deg, p.body_yaw_deg), -65.0f, 65.0f);
             float pitch_clamped = std::clamp(p.head_pitch_deg, -80.0f, 80.0f);
             rlPushMatrix();
-                rlTranslatef(0.0f, 0.64f, 0.0f);
-                rlRotatef(rel_yaw, 0.0f, 1.0f, 0.0f);
-                rlRotatef(-pitch_clamped - torso_lean * 0.85f, 1.0f, 0.0f, 0.0f);
-                draw_tex_box(-0.22f, 0.0f, -0.22f, 0.22f, 0.44f, 0.22f,
-                             uv_head_top, uv_head_bot, uv_head_front, uv_head_back, uv_head_side, uv_head_side);
-                // Capa de cabello 3D con volumen y textura (coronilla + flequillo + nuca + patillas)
-                draw_tex_box(-0.234f, 0.345f, -0.234f, 0.234f, 0.464f, 0.234f,
-                             uv_hair_cap, uv_hair_cap, uv_hair_side, uv_hair_cap, uv_hair_side, uv_hair_side);
-                draw_tex_box(-0.232f, 0.110f, -0.232f, 0.232f, 0.355f, -0.100f,
-                             uv_hair_cap, uv_hair_cap, uv_hair_cap, uv_hair_side, uv_hair_side, uv_hair_side);
-                draw_tex_box(-0.234f, 0.240f, -0.120f, -0.175f, 0.355f, 0.185f,
-                             uv_hair_cap, uv_hair_cap, uv_hair_side, uv_hair_cap, uv_hair_side, uv_hair_side);
-                draw_tex_box( 0.175f, 0.240f, -0.120f,  0.234f, 0.355f, 0.185f,
-                             uv_hair_cap, uv_hair_cap, uv_hair_side, uv_hair_cap, uv_hair_side, uv_hair_side);
-                draw_tex_box(-0.234f, 0.305f,  0.170f, -0.090f, 0.358f, 0.235f,
-                             uv_hair_cap, uv_hair_cap, uv_hair_side, uv_hair_cap, uv_hair_side, uv_hair_side);
+                if (use_art_player) {
+                    const auto* head_p = player_art->find_part("head");
+                    rlTranslatef(head_p->pivot.x, head_p->pivot.y, head_p->pivot.z);
+                    rlRotatef(rel_yaw + head_p->base_rot_deg.y, 0.0f, 1.0f, 0.0f);
+                    rlRotatef(-pitch_clamped - torso_lean * 0.85f, 1.0f, 0.0f, 0.0f);
+                    ArticulatedMeshLoader::draw_part(*head_p, light, hurt_mix_art, 1.0f);
+                } else {
+                    rlTranslatef(0.0f, 0.64f, 0.0f);
+                    rlRotatef(rel_yaw, 0.0f, 1.0f, 0.0f);
+                    rlRotatef(-pitch_clamped - torso_lean * 0.85f, 1.0f, 0.0f, 0.0f);
+                    draw_tex_box(-0.22f, 0.0f, -0.22f, 0.22f, 0.44f, 0.22f,
+                                 uv_head_top, uv_head_bot, uv_head_front, uv_head_back, uv_head_side, uv_head_side);
+                    // Capa de cabello 3D con volumen y textura (coronilla + flequillo + nuca + patillas)
+                    draw_tex_box(-0.234f, 0.345f, -0.234f, 0.234f, 0.464f, 0.234f,
+                                 uv_hair_cap, uv_hair_cap, uv_hair_side, uv_hair_cap, uv_hair_side, uv_hair_side);
+                    draw_tex_box(-0.232f, 0.110f, -0.232f, 0.232f, 0.355f, -0.100f,
+                                 uv_hair_cap, uv_hair_cap, uv_hair_cap, uv_hair_side, uv_hair_side, uv_hair_side);
+                    draw_tex_box(-0.234f, 0.240f, -0.120f, -0.175f, 0.355f, 0.185f,
+                                 uv_hair_cap, uv_hair_cap, uv_hair_side, uv_hair_cap, uv_hair_side, uv_hair_side);
+                    draw_tex_box( 0.175f, 0.240f, -0.120f,  0.234f, 0.355f, 0.185f,
+                                 uv_hair_cap, uv_hair_cap, uv_hair_side, uv_hair_cap, uv_hair_side, uv_hair_side);
+                    draw_tex_box(-0.234f, 0.305f,  0.170f, -0.090f, 0.358f, 0.235f,
+                                 uv_hair_cap, uv_hair_cap, uv_hair_side, uv_hair_cap, uv_hair_side, uv_hair_side);
+                }
             rlPopMatrix();
 
+            const bool tp_bow_aiming = (holding_tool && held_tool_type == Config::TOOL_BOW &&
+                                        vm_state.is_drawing_bow && vm_state.bow_draw_progress > 0.01f);
+            const float tp_bow_u = tp_bow_aiming ? std::clamp(vm_state.bow_draw_progress, 0.0f, 1.0f) : 0.0f;
+
             // Brazo Izquierdo (+X)
+            float left_arm_x = +arm_swing - crouch * 12.0f;
+            float left_arm_y = 0.0f;
+            if (tp_bow_aiming) {
+                left_arm_x = -82.0f - pitch_clamped * 0.85f;
+                left_arm_y = -34.0f - tp_bow_u * 8.0f;
+            }
             rlPushMatrix();
-                rlTranslatef(+0.315f, 0.62f, 0.0f);
-                rlRotatef(+arm_swing - crouch * 12.0f, 1.0f, 0.0f, 0.0f);
-                draw_tex_box(-0.082f, -0.58f, -0.082f, 0.082f, 0.02f, 0.082f,
-                             uv_arm_top, uv_arm_bot, uv_arm_front, uv_arm_back, uv_arm_side, uv_arm_side);
-                draw_part_box(-0.090f, -0.225f, -0.090f, 0.090f, -0.175f, 0.090f, col_tunic_cuff);
+                if (use_art_player) {
+                    const auto* arm_l = player_art->find_part("arm_left");
+                    rlTranslatef(arm_l->pivot.x, arm_l->pivot.y, arm_l->pivot.z);
+                    if (std::abs(left_arm_y) > 0.01f) rlRotatef(left_arm_y, 0.0f, 1.0f, 0.0f);
+                    rlRotatef(left_arm_x, 1.0f, 0.0f, 0.0f);
+                    rlRotatef(arm_l->base_rot_deg.z * (tp_bow_aiming ? 0.15f : 1.0f), 0.0f, 0.0f, 1.0f);
+                    ArticulatedMeshLoader::draw_part(*arm_l, light, hurt_mix_art, 1.0f);
+                } else {
+                    rlTranslatef(+0.315f, 0.62f, 0.0f);
+                    if (std::abs(left_arm_y) > 0.01f) rlRotatef(left_arm_y, 0.0f, 1.0f, 0.0f);
+                    rlRotatef(left_arm_x, 1.0f, 0.0f, 0.0f);
+                    draw_tex_box(-0.082f, -0.58f, -0.082f, 0.082f, 0.02f, 0.082f,
+                                 uv_arm_top, uv_arm_bot, uv_arm_front, uv_arm_back, uv_arm_side, uv_arm_side);
+                    draw_part_box(-0.090f, -0.225f, -0.090f, 0.090f, -0.175f, 0.090f, col_tunic_cuff);
+                }
             rlPopMatrix();
 
             // Brazo Derecho (-X) + Item/Herramienta/Bloque equipado
             float right_arm_x = -arm_swing - crouch * 12.0f;
-            if (holding_any || vm_state.swing_timer > 0.0f) {
-                right_arm_x = -arm_swing * 0.45f - crouch * 8.0f - (holding_any ? 22.0f : 6.0f) - chop_val * 62.0f;
+            float right_arm_y = 0.0f;
+            if (tp_bow_aiming) {
+                right_arm_x = -86.0f - pitch_clamped * 0.85f;
+                right_arm_y = 14.0f;
+            } else if (holding_any || vm_state.swing_timer > 0.0f) {
+                right_arm_x = -arm_swing * 0.45f - crouch * 8.0f - (holding_any ? 24.0f : 6.0f) - chop_val * 62.0f;
             }
             rlPushMatrix();
-                rlTranslatef(-0.315f, 0.62f, 0.0f);
-                rlRotatef(right_arm_x, 1.0f, 0.0f, 0.0f);
-                draw_tex_box(-0.082f, -0.58f, -0.082f, 0.082f, 0.02f, 0.082f,
-                             uv_arm_top, uv_arm_bot, uv_arm_front, uv_arm_back, uv_arm_side, uv_arm_side);
-                draw_part_box(-0.090f, -0.225f, -0.090f, 0.090f, -0.175f, 0.090f, col_tunic_cuff);
+                const ArticulatedPart* arm_r_art = use_art_player ? player_art->find_part("arm_right") : nullptr;
+                if (use_art_player) {
+                    rlTranslatef(arm_r_art->pivot.x, arm_r_art->pivot.y, arm_r_art->pivot.z);
+                    if (std::abs(right_arm_y) > 0.01f) rlRotatef(right_arm_y, 0.0f, 1.0f, 0.0f);
+                    rlRotatef(right_arm_x, 1.0f, 0.0f, 0.0f);
+                    rlRotatef(arm_r_art->base_rot_deg.z * (tp_bow_aiming ? 0.15f : 1.0f), 0.0f, 0.0f, 1.0f);
+                    ArticulatedMeshLoader::draw_part(*arm_r_art, light, hurt_mix_art, 1.0f);
+                } else {
+                    rlTranslatef(-0.315f, 0.62f, 0.0f);
+                    if (std::abs(right_arm_y) > 0.01f) rlRotatef(right_arm_y, 0.0f, 1.0f, 0.0f);
+                    rlRotatef(right_arm_x, 1.0f, 0.0f, 0.0f);
+                    draw_tex_box(-0.082f, -0.58f, -0.082f, 0.082f, 0.02f, 0.082f,
+                                 uv_arm_top, uv_arm_bot, uv_arm_front, uv_arm_back, uv_arm_side, uv_arm_side);
+                    draw_part_box(-0.090f, -0.225f, -0.090f, 0.090f, -0.175f, 0.090f, col_tunic_cuff);
+                }
 
                 if (holding_any) {
                     rlPushMatrix();
-                        rlTranslatef(0.0f, -0.54f, 0.05f);
+                        if (use_art_player && arm_r_art) {
+                            rlTranslatef(0.0f, -0.51f, 0.015f);
+                            rlRotatef(-arm_r_art->base_rot_deg.z * (tp_bow_aiming ? 0.15f : 1.0f), 0.0f, 0.0f, 1.0f);
+                        } else {
+                            rlTranslatef(0.0f, -0.52f, 0.02f);
+                        }
                         unsigned char uc = (unsigned char)(light * 255.0f);
                         Color itint = {
                             (unsigned char)std::clamp((int)(uc * (1.0f - hurt_m * 0.5f) + 235.0f * (hurt_m * 0.5f)), 0, 255),
@@ -1081,53 +1385,98 @@ void DrawThirdPersonPlayer(
                             255
                         };
                         if (holding_tool) {
-                            ItemModel3D::get().draw_tool(held_tool_type, held_tool_tier,
-                                                         { 0.0f, -0.08f, -0.06f }, { 10.0f, -90.0f, 0.0f }, { 0.54f, 0.54f, 0.54f }, itint);
+                            if (held_tool_type == Config::TOOL_BOW) {
+                                Vector3 bow_rot = tp_bow_aiming ? Vector3{ 90.0f, -90.0f, -45.0f } : Vector3{ 26.0f, -90.0f, -45.0f };
+                                Vector3 bow_scale = tp_bow_aiming ? Vector3{ 0.62f, 0.62f, 0.62f } : Vector3{ 0.56f, 0.56f, 0.56f };
+                                Vector3 bow_pos = SolveGripPosition({ 0.0f, tp_bow_aiming ? -0.02f : 0.0f, 0.0f }, { 0.663f, 0.636f, 0.0f }, bow_rot, bow_scale);
+                                ItemModel3D::get().draw_bow(tp_bow_u, bow_pos, bow_rot, bow_scale, itint);
+                            } else {
+                                Vector3 t_rot = { 14.0f, -96.0f, -6.0f };
+                                Vector3 t_scale = { 0.50f, 0.50f, 0.50f };
+                                Vector3 t_pos = SolveGripPosition({ 0.0f, 0.0f, 0.0f }, { 0.22f, 0.22f, 0.0f }, t_rot, t_scale);
+                                ItemModel3D::get().draw_tool(held_tool_type, held_tool_tier, t_pos, t_rot, t_scale, itint);
+                            }
                         } else if (holding_item && held_item != 255 && Config::ITEMS.count(held_item)) {
-                            if (held_item == Config::ITEM_STICK) {
-                                ItemModel3D::get().draw_item(held_item,
-                                                             { 0.0f, -0.07f, -0.05f }, { 10.0f, -90.0f, 0.0f }, { 0.46f, 0.46f, 0.46f }, itint);
+                            if (IsRodLikeItem(held_item)) {
+                                Vector3 r_rot = { 14.0f, -96.0f, -6.0f };
+                                Vector3 r_scale = { 0.44f, 0.44f, 0.44f };
+                                Vector3 r_pos = SolveGripPosition({ 0.0f, 0.0f, 0.0f }, { 0.22f, 0.22f, 0.0f }, r_rot, r_scale);
+                                ItemModel3D::get().draw_item(held_item, r_pos, r_rot, r_scale, itint);
                             } else {
                                 ItemModel3D::get().draw_item(held_item,
-                                                             { 0.0f, -0.01f, 0.14f }, { 12.0f, -72.0f, 10.0f }, { 0.30f, 0.30f, 0.30f }, itint);
+                                                             { 0.0f, -0.01f, 0.11f }, { 12.0f, -72.0f, 10.0f }, { 0.25f, 0.25f, 0.25f }, itint);
                             }
                         } else if (holding_block && Config::BLOCKS.count(held_block)) {
                             const auto& bt = Config::BLOCKS.at(held_block);
-                            if (bt.shape == Config::SHAPE_BED) {
-                                rlTranslatef(0.0f, -0.01f, 0.12f);
+                            if (bt.transparent && Config::is_plant_block(held_block)) {
+                                int p_tx = bt.tex_x, p_ty = bt.tex_y;
+                                Color pcol = itint;
+                                if (bt.is_grass || held_block == Config::TALL_GRASS) {
+                                    pcol = Color{ (unsigned char)((itint.r * 117) / 255), (unsigned char)((itint.g * 185) / 255), (unsigned char)((itint.b * 68) / 255), 255 };
+                                }
+                                auto uvs = Config::get_tile_uv(p_tx, p_ty);
+                                float pw = 0.14f, ph = 0.20f;
+                                rlTranslatef(0.0f, -0.02f, 0.07f);
+                                rlRotatef(26.0f, 1.0f, 0.0f, 0.0f);
+                                rlSetTexture(spritesheet_tiles.id);
+                                rlBegin(RL_QUADS);
+                                    rlColor4ub(pcol.r, pcol.g, pcol.b, 255);
+                                    rlTexCoord2f(uvs[0].x, uvs[0].y); rlVertex3f(-pw*0.5f, 0.0f, -pw*0.5f);
+                                    rlTexCoord2f(uvs[1].x, uvs[1].y); rlVertex3f( pw*0.5f, 0.0f,  pw*0.5f);
+                                    rlTexCoord2f(uvs[2].x, uvs[2].y); rlVertex3f( pw*0.5f, ph,    pw*0.5f);
+                                    rlTexCoord2f(uvs[3].x, uvs[3].y); rlVertex3f(-pw*0.5f, ph,   -pw*0.5f);
+
+                                    rlTexCoord2f(uvs[1].x, uvs[1].y); rlVertex3f( pw*0.5f, 0.0f,  pw*0.5f);
+                                    rlTexCoord2f(uvs[0].x, uvs[0].y); rlVertex3f(-pw*0.5f, 0.0f, -pw*0.5f);
+                                    rlTexCoord2f(uvs[3].x, uvs[3].y); rlVertex3f(-pw*0.5f, ph,   -pw*0.5f);
+                                    rlTexCoord2f(uvs[2].x, uvs[2].y); rlVertex3f( pw*0.5f, ph,    pw*0.5f);
+
+                                    rlTexCoord2f(uvs[0].x, uvs[0].y); rlVertex3f(-pw*0.5f, 0.0f,  pw*0.5f);
+                                    rlTexCoord2f(uvs[1].x, uvs[1].y); rlVertex3f( pw*0.5f, 0.0f, -pw*0.5f);
+                                    rlTexCoord2f(uvs[2].x, uvs[2].y); rlVertex3f( pw*0.5f, ph,   -pw*0.5f);
+                                    rlTexCoord2f(uvs[3].x, uvs[3].y); rlVertex3f(-pw*0.5f, ph,    pw*0.5f);
+
+                                    rlTexCoord2f(uvs[1].x, uvs[1].y); rlVertex3f( pw*0.5f, 0.0f, -pw*0.5f);
+                                    rlTexCoord2f(uvs[0].x, uvs[0].y); rlVertex3f(-pw*0.5f, 0.0f,  pw*0.5f);
+                                    rlTexCoord2f(uvs[3].x, uvs[3].y); rlVertex3f(-pw*0.5f, ph,    pw*0.5f);
+                                    rlTexCoord2f(uvs[2].x, uvs[2].y); rlVertex3f( pw*0.5f, ph,   -pw*0.5f);
+                                rlEnd();
+                                rlSetTexture(0);
+                            } else if (bt.shape == Config::SHAPE_BED) {
+                                rlTranslatef(0.0f, -0.01f, 0.10f);
                                 rlRotatef(25.0f, 0.0f, 1.0f, 0.0f);
                                 rlRotatef(20.0f, 1.0f, 0.0f, 0.0f);
-                                DrawBedMini3D(spritesheet_tiles, bt, 0.075f, itint);
+                                DrawBedMini3D(spritesheet_tiles, bt, 0.068f, itint);
                             } else if (bt.shape == Config::SHAPE_TORCH) {
-                                rlTranslatef(0.0f, -0.02f, 0.06f);
+                                rlTranslatef(0.0f, -0.02f, 0.05f);
                                 rlRotatef(38.0f, 1.0f, 0.0f, 0.0f);
-                                DrawTorchMini3D(spritesheet_tiles, bt, 0.34f, static_cast<float>(GetTime()), itint);
+                                DrawTorchMini3D(spritesheet_tiles, bt, 0.30f, static_cast<float>(GetTime()), itint);
                             } else if (bt.shape == Config::SHAPE_FENCE) {
-                                rlTranslatef(0.0f, -0.01f, 0.12f);
+                                rlTranslatef(0.0f, -0.01f, 0.10f);
                                 rlRotatef(25.0f, 0.0f, 1.0f, 0.0f);
                                 rlRotatef(20.0f, 1.0f, 0.0f, 0.0f);
-                                DrawFenceMini3D(spritesheet_tiles, bt, 0.18f, itint);
+                                DrawFenceMini3D(spritesheet_tiles, bt, 0.16f, itint);
                             } else if (bt.shape == Config::SHAPE_FENCE_GATE) {
-                                rlTranslatef(0.0f, -0.01f, 0.12f);
+                                rlTranslatef(0.0f, -0.01f, 0.10f);
                                 rlRotatef(25.0f, 0.0f, 1.0f, 0.0f);
                                 rlRotatef(20.0f, 1.0f, 0.0f, 0.0f);
-                                DrawFenceGateMini3D(spritesheet_tiles, bt, 0.18f, itint);
+                                DrawFenceGateMini3D(spritesheet_tiles, bt, 0.16f, itint);
                             } else if (bt.shape == Config::SHAPE_DOOR) {
-                                rlTranslatef(0.0f, 0.00f, 0.12f);
+                                rlTranslatef(0.0f, 0.00f, 0.10f);
                                 rlRotatef(25.0f, 0.0f, 1.0f, 0.0f);
                                 rlRotatef(15.0f, 1.0f, 0.0f, 0.0f);
-                                DrawDoorMini3D(spritesheet_tiles, bt, 0.135f, itint);
+                                DrawDoorMini3D(spritesheet_tiles, bt, 0.12f, itint);
                             } else if (bt.shape == Config::SHAPE_CHEST) {
-                                rlTranslatef(0.0f, -0.01f, 0.12f);
+                                rlTranslatef(0.0f, -0.01f, 0.10f);
                                 rlRotatef(25.0f, 0.0f, 1.0f, 0.0f);
                                 rlRotatef(20.0f, 1.0f, 0.0f, 0.0f);
-                                DrawChestMini3D(spritesheet_tiles, bt, 0.21f, itint);
+                                DrawChestMini3D(spritesheet_tiles, bt, 0.18f, itint);
                             } else if (bt.shape == Config::SHAPE_STAIRS) {
                                 int def_tx = bt.tex_x, def_ty = bt.tex_y;
-                                rlTranslatef(0.0f, -0.01f, 0.12f);
+                                rlTranslatef(0.0f, -0.01f, 0.10f);
                                 rlRotatef(25.0f, 0.0f, 1.0f, 0.0f);
                                 rlRotatef(20.0f, 1.0f, 0.0f, 0.0f);
-                                float s = 0.105f;
+                                float s = 0.090f;
                                 rlSetTexture(spritesheet_tiles.id);
                                 rlBegin(RL_QUADS);
                                     DrawFenceBoxHelper(-s, -s, -s, s, 0.0f, s, def_tx, def_ty, def_tx, def_ty, itint);
@@ -1146,8 +1495,8 @@ void DrawThirdPersonPlayer(
                                     bcol = Color{ (unsigned char)((itint.r * 117) / 255), (unsigned char)((itint.g * 185) / 255), (unsigned char)((itint.b * 68) / 255), 255 };
                                 }
                                 auto uvs = Config::get_tile_uv(def_tx, def_ty);
-                                float hs = 0.11f;
-                                rlTranslatef(0.0f, -0.02f, 0.11f);
+                                float hs = 0.092f;
+                                rlTranslatef(0.0f, -0.02f, 0.10f);
                                 rlRotatef(25.0f, 0.0f, 1.0f, 0.0f);
                                 rlRotatef(20.0f, 1.0f, 0.0f, 0.0f);
                                 rlSetTexture(spritesheet_tiles.id);

@@ -51,6 +51,7 @@
   ],
   "model": {
     "texture": "",
+    "mesh_model": "assets/models/slime.obj",
     "scale_by_half_width": true,
     "squash_stretch": true,
     "palette": {

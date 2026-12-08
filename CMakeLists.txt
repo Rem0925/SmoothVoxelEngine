@@ -84,6 +84,7 @@ set(SOURCES
     src/rendering/Raycast.cpp
     src/rendering/Skybox.cpp
     src/rendering/Viewmodel.cpp
+    src/rendering/ArticulatedMesh.cpp
     src/rendering/BlockHighlight.cpp
     src/rendering/CelestialRenderer.cpp
     src/rendering/ChunkDebugDraw.cpp

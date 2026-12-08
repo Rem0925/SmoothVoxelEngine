@@ -1,11 +1,13 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
 #include <raylib.h>
 #include "core/AudioManager.hpp"
+#include "rendering/ArticulatedMesh.hpp"
 
 enum class MobBehavior : uint8_t {
     WALKER = 0,
@@ -115,6 +117,11 @@ struct MobDefinition {
     int attack_damage = 0;
     float attack_cooldown = 1.0f;
     float attack_reach = 0.88f;
+    bool ranged_attack = false;
+    float preferred_min_dist = 5.5f;
+    float preferred_max_dist = 11.5f;
+    float bow_draw_duration = 0.65f;
+    float arrow_speed = 23.5f;
     float aggro_start = 13.0f;
     float aggro_lose = 20.0f;
     bool burns_in_daylight = false;
@@ -136,6 +143,9 @@ struct MobDefinition {
     std::string texture_path;
     Texture2D texture = { 0 };
     bool has_texture = false;
+
+    std::string mesh_model_path;
+    std::shared_ptr<ArticulatedModel> mesh_model;
 
     bool scale_by_half_width = false;
     bool squash_stretch = false;

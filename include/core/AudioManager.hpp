@@ -37,7 +37,10 @@ enum class SoundType {
     UI_CLICK,
     UI_OPEN,
     UI_CLOSE,
-    UI_CRAFT
+    UI_CRAFT,
+    BOW_DRAW,
+    BOW_SHOOT,
+    ARROW_HIT
 };
 
 enum class MaterialCategory {
@@ -138,5 +141,6 @@ private:
     int pick_next_music_track();
     void load_sound(SoundType type, const std::string& filepath);
     void load_sound_prefer(SoundType type, const std::string& preferred_path, const std::string& fallback_path);
+    void generate_procedural_bow_sounds();
     MaterialCategory get_block_material(uint8_t block_id) const;
 };

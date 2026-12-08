@@ -142,6 +142,8 @@ bool resolve_drop_id(const json& dj, bool is_item, uint8_t& out_id) {
         if (k == "wool" || k == "lana") { out_id = Config::ITEM_WOOL; return true; }
         if (k == "leather" || k == "cuero") { out_id = Config::ITEM_LEATHER; return true; }
         if (k == "slimeball" || k == "bola de slime") { out_id = Config::ITEM_SLIMEBALL; return true; }
+        if (k == "bone" || k == "hueso") { out_id = Config::ITEM_BONE; return true; }
+        if (k == "arrow" || k == "flecha") { out_id = Config::ITEM_ARROW; return true; }
     } else {
         if (k == "torch" || k == "antorcha") { out_id = Config::TORCH; return true; }
         if (k == "stone" || k == "piedra") { out_id = Config::STONE; return true; }
@@ -266,6 +268,11 @@ bool load_all(const std::string& mobs_dir) {
                 def.attack_damage = cj.value("attack_damage", 0);
                 def.attack_cooldown = cj.value("attack_cooldown", 1.0f);
                 def.attack_reach = cj.value("attack_reach", 0.88f);
+                def.ranged_attack = cj.value("ranged_attack", false);
+                def.preferred_min_dist = cj.value("preferred_min_dist", 5.5f);
+                def.preferred_max_dist = cj.value("preferred_max_dist", 11.5f);
+                def.bow_draw_duration = std::max(0.20f, cj.value("bow_draw_duration", 0.65f));
+                def.arrow_speed = std::max(8.0f, cj.value("arrow_speed", 23.5f));
                 def.aggro_start = cj.value("aggro_start", 13.0f);
                 def.aggro_lose = cj.value("aggro_lose", 20.0f);
                 def.burns_in_daylight = cj.value("burns_in_daylight", false);
@@ -324,6 +331,7 @@ bool load_all(const std::string& mobs_dir) {
             if (j.contains("model") && j["model"].is_object()) {
                 const auto& md = j["model"];
                 def.texture_path = md.value("texture", "");
+                def.mesh_model_path = md.value("mesh_model", "");
                 def.scale_by_half_width = md.value("scale_by_half_width", false);
                 def.squash_stretch = md.value("squash_stretch", false);
 
@@ -413,6 +421,13 @@ bool load_all(const std::string& mobs_dir) {
                 }
             }
 
+            if (!def.mesh_model_path.empty() && fs::exists(def.mesh_model_path)) {
+                auto am = std::make_shared<ArticulatedModel>();
+                if (ArticulatedMeshLoader::load_obj(def.mesh_model_path, *am)) {
+                    def.mesh_model = std::move(am);
+                }
+            }
+
             int idx = static_cast<int>(g_defs.size());
             g_lookup[def.id] = idx;
             for (const auto& al : def.aliases) {
@@ -454,7 +469,7 @@ bool run_self_test() {
         return false;
     }
 
-    const char* required_ids[] = { "zombie", "slime", "deer", "sheep", "boar", "ciervo", "oveja", "jabali", "pig" };
+    const char* required_ids[] = { "zombie", "slime", "deer", "sheep", "boar", "cow", "skeleton", "ciervo", "oveja", "jabali", "pig", "vaca", "esqueleto" };
     for (const char* req : required_ids) {
         if (find(req) < 0) {
             std::cerr << "[VERIFY-MOBS] Missing required mob/alias: " << req << "\n";
@@ -463,6 +478,10 @@ bool run_self_test() {
     }
 
     for (const auto& def : g_defs) {
+        if (!def.mesh_model_path.empty() && (!def.mesh_model || def.mesh_model->parts.empty())) {
+            std::cerr << "[VERIFY-MOBS] Failed to load articulated mesh '" << def.mesh_model_path << "' for mob '" << def.id << "'\n";
+            return false;
+        }
         if (def.groups.empty()) {
             std::cerr << "[VERIFY-MOBS] Mob '" << def.id << "' has 0 model groups\n";
             return false;

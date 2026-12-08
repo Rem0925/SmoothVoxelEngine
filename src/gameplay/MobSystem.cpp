@@ -4,6 +4,8 @@
 #include "core/Config.hpp"
 #include "data/MobRegistry.hpp"
 #include "gameplay/ItemDrop.hpp"
+#include "gameplay/ItemModel3D.hpp"
+#include "ui/UI.hpp"
 #include "world/VoxelLighting.hpp"
 #include "world/World.hpp"
 
@@ -19,9 +21,18 @@ namespace {
 constexpr int kMaxHostileMobs = 18;
 constexpr int kMaxPassiveMobs = 18;
 constexpr float kGravity = 26.0f;
+constexpr float kArrowGravity = 16.0f;
 constexpr float kDeathDuration = 0.85f;
 constexpr float kTwoPi = 6.28318530718f;
 constexpr float kHalfPi = 1.57079632679f;
+
+inline Vector3 solve_grip_pos(Vector3 grip_target, Vector3 anchor_uv, Vector3 rot_deg, Vector3 scale) {
+    Vector3 p = { anchor_uv.x * scale.x, anchor_uv.y * scale.y, anchor_uv.z * scale.z };
+    p = Vector3RotateByAxisAngle(p, { 0.0f, 0.0f, 1.0f }, rot_deg.z * DEG2RAD);
+    p = Vector3RotateByAxisAngle(p, { 0.0f, 1.0f, 0.0f }, rot_deg.y * DEG2RAD);
+    p = Vector3RotateByAxisAngle(p, { 1.0f, 0.0f, 0.0f }, rot_deg.x * DEG2RAD);
+    return { grip_target.x - p.x, grip_target.y - p.y, grip_target.z - p.z };
+}
 
 inline float angle_wrap_deg(float a) {
     while (a > 180.0f) a -= 360.0f;
@@ -504,6 +515,121 @@ void render_model_group(const MobEntity& m,
     }
 }
 
+void render_articulated_node(const MobEntity& m,
+                             const MobDefinition& def,
+                             const ArticulatedModel& model,
+                             const std::string& parent_name,
+                             bool translucent_pass,
+                             float light,
+                             float hurt_mix,
+                             float scale_k,
+                             bool has_neck,
+                             float partial_ticks) {
+    const float skel_draw = (def.ranged_attack && !m.is_dying)
+        ? std::clamp(m.prev_ranged_charge + (m.ranged_charge - m.prev_ranged_charge) * partial_ticks, 0.0f, 1.0f)
+        : 0.0f;
+    const float aim_k = (def.ranged_attack && !m.is_dying)
+        ? (m.is_aggro ? ((skel_draw > 0.01f) ? 1.0f : 0.72f) : 0.15f)
+        : 0.0f;
+
+    for (const auto& part : model.parts) {
+        if (part.parent != parent_name) continue;
+
+        float anim_rx = 0.0f;
+        float anim_ry = 0.0f;
+        float anim_rz = 0.0f;
+
+        if (!m.is_dying) {
+            if (part.name == "leg_left") {
+                anim_rx = std::sin(m.walk_phase) * 32.0f;
+            } else if (part.name == "leg_right") {
+                anim_rx = -std::sin(m.walk_phase) * 32.0f;
+            } else if (part.name == "arm_left") {
+                if (def.ranged_attack) {
+                    anim_rx = -24.0f * aim_k - std::cos(m.walk_phase * 0.5f) * 3.0f;
+                    anim_ry = -26.0f * aim_k - skel_draw * 10.0f;
+                } else {
+                    anim_rx = -std::cos(m.walk_phase * 0.5f) * 7.5f;
+                }
+            } else if (part.name == "arm_right") {
+                if (def.ranged_attack) {
+                    anim_rx = -20.0f * aim_k + std::cos(m.walk_phase * 0.5f) * 3.0f;
+                    anim_ry = 12.0f * aim_k;
+                } else {
+                    anim_rx = std::cos(m.walk_phase * 0.5f) * 7.5f;
+                }
+            } else if (part.name == "leg_fr" || part.name == "leg_bl") {
+                anim_rx = std::sin(m.walk_phase) * 24.0f;
+            } else if (part.name == "leg_fl" || part.name == "leg_br") {
+                anim_rx = -std::sin(m.walk_phase) * 24.0f;
+            } else if (part.name == "neck") {
+                float graze = m.wander_paused
+                    ? (18.0f + std::sin(m.head_bob_phase) * 5.5f)
+                    : (std::sin(m.walk_phase) * 4.5f);
+                anim_rx = graze;
+            } else if (part.name == "head") {
+                if (def.can_graze_pause) {
+                    float graze = m.wander_paused
+                        ? (20.0f + std::sin(m.head_bob_phase) * 6.0f)
+                        : (std::sin(m.walk_phase) * 4.0f);
+                    anim_rx = has_neck ? (graze * 0.45f) : graze;
+                } else {
+                    anim_ry = std::sin(m.walk_phase * 0.45f) * 4.5f;
+                }
+            }
+        }
+
+        rlPushMatrix();
+        rlTranslatef(part.pivot.x * scale_k, part.pivot.y * scale_k, part.pivot.z * scale_k);
+        float ry = part.base_rot_deg.y + anim_ry;
+        float rx = part.base_rot_deg.x + anim_rx;
+        float rz = part.base_rot_deg.z + anim_rz;
+        if (std::abs(ry) > 0.01f) rlRotatef(ry, 0.0f, 1.0f, 0.0f);
+        if (std::abs(rx) > 0.01f) rlRotatef(rx, 1.0f, 0.0f, 0.0f);
+        if (std::abs(rz) > 0.01f) rlRotatef(rz, 0.0f, 0.0f, 1.0f);
+
+        if (part.translucent == translucent_pass && !part.tris.empty()) {
+            ArticulatedMeshLoader::draw_part(part, light, hurt_mix, scale_k);
+        }
+
+        if (!translucent_pass && def.ranged_attack && !m.is_dying && part.name == "arm_right") {
+            rlPushMatrix();
+                rlTranslatef(0.0f, -0.52f * scale_k, 0.025f * scale_k);
+                rlRotatef(-part.base_rot_deg.z, 0.0f, 0.0f, 1.0f);
+                Vector3 b_rot = { 90.0f, -90.0f, -45.0f };
+                float bs = 0.62f * scale_k;
+                Vector3 b_sc = { bs, bs, bs };
+                Vector3 b_pos = solve_grip_pos({ 0.0f, 0.0f, 0.0f }, { 0.68f, 0.65f, 0.0f }, b_rot, b_sc);
+                unsigned char uc = static_cast<unsigned char>(std::clamp(static_cast<int>(light * 255.0f), 0, 255));
+                float r_tint = 1.0f - std::clamp(hurt_mix, 0.0f, 1.0f) * 0.55f;
+                Color b_tint = {
+                    uc,
+                    static_cast<unsigned char>(uc * r_tint),
+                    static_cast<unsigned char>(uc * r_tint),
+                    255
+                };
+                ItemModel3D::get().draw_bow(skel_draw, b_pos, b_rot, b_sc, b_tint);
+            rlPopMatrix();
+            rlSetTexture(0);
+        }
+
+        render_articulated_node(m, def, model, part.name, translucent_pass, light, hurt_mix, scale_k, has_neck, partial_ticks);
+        rlPopMatrix();
+    }
+}
+
+void render_articulated_mob(const MobEntity& m,
+                            const MobDefinition& def,
+                            bool translucent_pass,
+                            float light,
+                            float hurt_mix,
+                            float partial_ticks) {
+    if (!def.mesh_model) return;
+    const float scale_k = def.scale_by_half_width ? m.half_width : 1.0f;
+    const bool has_neck = (def.mesh_model->find_part("neck") != nullptr);
+    render_articulated_node(m, def, *def.mesh_model, "root", translucent_pass, light, hurt_mix, scale_k, has_neck, partial_ticks);
+}
+
 // =========================================================================
 // Fisicas suaves compartidas con PlayerPhysics (sin rebotes en pendientes)
 // =========================================================================
@@ -686,10 +812,117 @@ int pick_weighted_pack_size(const MobDefinition& def) {
     return def.pack_options.back().count;
 }
 
+bool segment_intersects_aabb(Vector3 a, Vector3 b, Vector3 bmin, Vector3 bmax, float& out_t, Vector3& out_pt) {
+    Vector3 d = Vector3Subtract(b, a);
+    float tmin = 0.0f;
+    float tmax = 1.0f;
+    const float ao[3] = { a.x, a.y, a.z };
+    const float dd[3] = { d.x, d.y, d.z };
+    const float mn[3] = { bmin.x, bmin.y, bmin.z };
+    const float mx[3] = { bmax.x, bmax.y, bmax.z };
+    for (int axis = 0; axis < 3; ++axis) {
+        if (std::abs(dd[axis]) < 1e-6f) {
+            if (ao[axis] < mn[axis] || ao[axis] > mx[axis]) return false;
+        } else {
+            float inv = 1.0f / dd[axis];
+            float t1 = (mn[axis] - ao[axis]) * inv;
+            float t2 = (mx[axis] - ao[axis]) * inv;
+            if (t1 > t2) std::swap(t1, t2);
+            tmin = std::max(tmin, t1);
+            tmax = std::min(tmax, t2);
+            if (tmin > tmax) return false;
+        }
+    }
+    out_t = tmin;
+    out_pt = Vector3Add(a, Vector3Scale(d, tmin));
+    return true;
+}
+
+bool has_clear_los(World& world, Vector3 from, Vector3 to) {
+    Vector3 delta = Vector3Subtract(to, from);
+    float dist = Vector3Length(delta);
+    if (dist <= 0.35f) return true;
+    Vector3 dir = Vector3Scale(delta, 1.0f / dist);
+    const float step = 0.28f;
+    for (float s = 0.35f; s < dist - 0.35f; s += step) {
+        Vector3 p = Vector3Add(from, Vector3Scale(dir, s));
+        if (is_solid_for_mob(world, p.x, p.y, p.z)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void draw_arrow_3d(const ArrowProjectile& a, Vector3 rpos, float light) {
+    Vector3 d = (Vector3LengthSqr(a.dir) > 1e-6f) ? Vector3Normalize(a.dir) : Vector3{ 0.0f, 0.0f, 1.0f };
+    float yaw = std::atan2(d.x, d.z) * RAD2DEG;
+    float pitch = -std::asin(std::clamp(d.y, -1.0f, 1.0f)) * RAD2DEG;
+
+    auto mul_l = [&](Color c) -> Color {
+        return {
+            static_cast<unsigned char>(std::clamp(static_cast<int>(c.r * light), 0, 255)),
+            static_cast<unsigned char>(std::clamp(static_cast<int>(c.g * light), 0, 255)),
+            static_cast<unsigned char>(std::clamp(static_cast<int>(c.b * light), 0, 255)),
+            c.a
+        };
+    };
+
+    Color wood_col  = mul_l({ 166, 114, 62, 255 });
+    Color wood_dark = mul_l({ 124, 82, 42, 255 });
+    Color tip_col   = mul_l(a.crit ? Color{ 224, 232, 238, 255 } : Color{ 164, 178, 184, 255 });
+    Color fletch_col = mul_l({ 238, 236, 228, 255 });
+    Color fletch_red = mul_l({ 196, 74, 64, 255 });
+
+    rlPushMatrix();
+        rlTranslatef(rpos.x, rpos.y, rpos.z);
+        rlRotatef(yaw, 0.0f, 1.0f, 0.0f);
+        rlRotatef(pitch, 1.0f, 0.0f, 0.0f);
+        if (a.shake_timer > 0.0f) {
+            float vib = std::sin(a.age * 78.0f) * a.shake_timer * 14.0f;
+            rlRotatef(vib, 1.0f, 0.0f, 0.0f);
+            rlRotatef(vib * 0.7f, 0.0f, 1.0f, 0.0f);
+        }
+
+        // Shaft centered along Z (-0.36 tail -> +0.16 head tip)
+        const float z0 = -0.34f, z1 = 0.08f, r = 0.018f;
+        rlBegin(RL_QUADS);
+            // Shaft (4 sides)
+            rlColor4ub(wood_col.r, wood_col.g, wood_col.b, 255);
+            rlVertex3f(-r,  r, z0); rlVertex3f( r,  r, z0); rlVertex3f( r,  r, z1); rlVertex3f(-r,  r, z1);
+            rlColor4ub(wood_dark.r, wood_dark.g, wood_dark.b, 255);
+            rlVertex3f( r, -r, z0); rlVertex3f(-r, -r, z0); rlVertex3f(-r, -r, z1); rlVertex3f( r, -r, z1);
+            rlColor4ub(wood_col.r, wood_col.g, wood_col.b, 255);
+            rlVertex3f( r,  r, z0); rlVertex3f( r, -r, z0); rlVertex3f( r, -r, z1); rlVertex3f( r,  r, z1);
+            rlColor4ub(wood_dark.r, wood_dark.g, wood_dark.b, 255);
+            rlVertex3f(-r, -r, z0); rlVertex3f(-r,  r, z0); rlVertex3f(-r,  r, z1); rlVertex3f(-r, -r, z1);
+
+            // Broadhead pyramid-like blade (+Z)
+            const float hr = 0.044f, zt = 0.20f;
+            rlColor4ub(tip_col.r, tip_col.g, tip_col.b, 255);
+            rlVertex3f(-hr, 0.0f, z1); rlVertex3f(0.0f,  hr, z1); rlVertex3f(0.0f, 0.0f, zt); rlVertex3f(0.0f, 0.0f, zt);
+            rlVertex3f(0.0f,  hr, z1); rlVertex3f( hr, 0.0f, z1); rlVertex3f(0.0f, 0.0f, zt); rlVertex3f(0.0f, 0.0f, zt);
+            rlVertex3f( hr, 0.0f, z1); rlVertex3f(0.0f, -hr, z1); rlVertex3f(0.0f, 0.0f, zt); rlVertex3f(0.0f, 0.0f, zt);
+            rlVertex3f(0.0f, -hr, z1); rlVertex3f(-hr, 0.0f, z1); rlVertex3f(0.0f, 0.0f, zt); rlVertex3f(0.0f, 0.0f, zt);
+
+            // Feather fletching crossed vanes at tail
+            const float f0 = -0.36f, f1 = -0.22f, fw = 0.056f;
+            rlColor4ub(fletch_col.r, fletch_col.g, fletch_col.b, 255);
+            rlVertex3f(-fw, -fw, f0); rlVertex3f( fw,  fw, f0); rlVertex3f( fw * 0.7f,  fw * 0.7f, f1); rlVertex3f(-fw * 0.7f, -fw * 0.7f, f1);
+            rlVertex3f( fw, -fw, f0); rlVertex3f(-fw,  fw, f0); rlVertex3f(-fw * 0.7f,  fw * 0.7f, f1); rlVertex3f( fw * 0.7f, -fw * 0.7f, f1);
+
+            // Red collar band at fletch root
+            rlColor4ub(fletch_red.r, fletch_red.g, fletch_red.b, 255);
+            rlVertex3f(-r * 1.3f,  r * 1.3f, f1); rlVertex3f( r * 1.3f,  r * 1.3f, f1); rlVertex3f( r * 1.3f,  r * 1.3f, f1 + 0.03f); rlVertex3f(-r * 1.3f,  r * 1.3f, f1 + 0.03f);
+            rlVertex3f( r * 1.3f, -r * 1.3f, f1); rlVertex3f(-r * 1.3f, -r * 1.3f, f1); rlVertex3f(-r * 1.3f, -r * 1.3f, f1 + 0.03f); rlVertex3f( r * 1.3f, -r * 1.3f, f1 + 0.03f);
+        rlEnd();
+    rlPopMatrix();
+}
+
 } // namespace
 
 void MobSystem::clear() {
     mobs.clear();
+    arrows.clear();
     next_id = 1;
     spawn_timer = 0.0f;
 }
@@ -697,7 +930,25 @@ void MobSystem::clear() {
 int MobSystem::clear_all() {
     int count = static_cast<int>(mobs.size());
     mobs.clear();
+    arrows.clear();
     return count;
+}
+
+void MobSystem::spawn_arrow(Vector3 origin, Vector3 velocity, int damage, bool from_player, bool crit, int shooter_id) {
+    ArrowProjectile a;
+    a.pos = origin;
+    a.prev_pos = origin;
+    a.vel = velocity;
+    float sp = Vector3Length(velocity);
+    a.dir = (sp > 1e-4f) ? Vector3Scale(velocity, 1.0f / sp) : Vector3{ 0.0f, 0.0f, 1.0f };
+    a.damage = std::max(1, damage);
+    a.from_player = from_player;
+    a.crit = crit;
+    a.shooter_id = shooter_id;
+    arrows.push_back(a);
+    if (arrows.size() > 96) {
+        arrows.erase(arrows.begin());
+    }
 }
 
 int MobSystem::active_count() const {
@@ -729,6 +980,8 @@ void MobSystem::spawn_mob_idx(int def_idx, Vector3 feet_pos, int size_override) 
     m.wander_yaw = m.yaw;
     m.wander_timer = Config::rand_float(0.8f, 3.0f);
     m.jump_timer = Config::rand_float(0.3f, 1.4f);
+    m.strafe_dir = (m.id & 1) ? 1.0f : -1.0f;
+    m.strafe_timer = Config::rand_float(1.2f, 2.8f);
 
     apply_definition_stats(m, def, size_override, true);
     mobs.push_back(std::move(m));
@@ -866,7 +1119,9 @@ void MobSystem::update(float dt,
                        float day_time,
                        ItemDropManager& drops,
                        const std::function<void(int, const std::string&)>& damage_player_cb,
-                       std::vector<Vector3>* out_death_poofs) {
+                       std::vector<Vector3>* out_death_poofs,
+                       UI* player_ui,
+                       const std::function<void(Vector3, Color, bool)>& on_player_arrow_hit_cb) {
     const auto& defs = MobRegistry::all();
     if (defs.empty()) return;
 
@@ -1105,6 +1360,7 @@ void MobSystem::update(float dt,
         m.prev_yaw = m.yaw;
         m.prev_squash_y = m.squash_y;
         m.prev_death_timer = m.death_timer;
+        m.prev_ranged_charge = m.ranged_charge;
 
         if (m.is_dying) {
             m.death_timer += dt;
@@ -1225,6 +1481,9 @@ void MobSystem::update(float dt,
         bool chasing = false;
         float target_yaw = m.wander_yaw;
         float move_speed = 0.0f;
+        bool custom_move_vec = false;
+        float wish_dir_x = 0.0f;
+        float wish_dir_z = 0.0f;
 
         if (def.hostile) {
             if (!player_alive || player_spectator || std::abs(dy_p) >= 12.0f) {
@@ -1236,24 +1495,123 @@ void MobSystem::update(float dt,
             }
             chasing = m.is_aggro;
             if (chasing) {
-                float tx = dx_p;
-                float tz = dz_p;
-                if (dist_xz > 1.3f && dist_xz < 7.5f) {
-                    float nx = dx_p / std::max(dist_xz, 0.001f);
-                    float nz = dz_p / std::max(dist_xz, 0.001f);
-                    float flank = static_cast<float>((m.id % 5) - 2) * 0.55f;
-                    tx += (-nz) * flank;
-                    tz += nx * flank;
+                if (def.ranged_attack) {
+                    Vector3 skel_eye = { m.pos.x, m.pos.y + m.height * 0.84f, m.pos.z };
+                    Vector3 aim_target = { player_eye_pos.x, player_eye_pos.y - 0.16f, player_eye_pos.z };
+                    m.has_los = (dist_xz <= def.aggro_lose) && has_clear_los(world, skel_eye, aim_target);
+
+                    target_yaw = std::atan2(dx_p, dz_p) * RAD2DEG;
+                    m.strafe_timer -= dt;
+                    if (m.strafe_timer <= 0.0f) {
+                        m.strafe_dir = -m.strafe_dir;
+                        m.strafe_timer = Config::rand_float(1.6f, 3.2f);
+                    }
+
+                    float nx_p = dx_p / std::max(dist_xz, 0.001f);
+                    float nz_p = dz_p / std::max(dist_xz, 0.001f);
+                    float perp_x = -nz_p * m.strafe_dir;
+                    float perp_z =  nx_p * m.strafe_dir;
+                    custom_move_vec = true;
+
+                    if (!m.has_los || dist_xz > def.preferred_max_dist) {
+                        wish_dir_x = nx_p + perp_x * 0.25f;
+                        wish_dir_z = nz_p + perp_z * 0.25f;
+                        move_speed = def.active_speed;
+                    } else if (dist_xz < def.preferred_min_dist) {
+                        wish_dir_x = -nx_p * 0.72f + perp_x * 0.68f;
+                        wish_dir_z = -nz_p * 0.72f + perp_z * 0.68f;
+                        move_speed = def.active_speed * 0.78f;
+                    } else {
+                        wish_dir_x = perp_x;
+                        wish_dir_z = perp_z;
+                        move_speed = def.active_speed * 0.54f;
+                    }
+                    float wl = std::sqrt(wish_dir_x * wish_dir_x + wish_dir_z * wish_dir_z);
+                    if (wl > 1e-4f) {
+                        wish_dir_x /= wl;
+                        wish_dir_z /= wl;
+                    }
+
+                    // Carga y disparo de flecha balística con arco
+                    if (m.has_los && dist_xz <= def.aggro_lose * 0.90f) {
+                        if (m.ranged_cooldown > 0.0f) {
+                            m.ranged_cooldown = std::max(0.0f, m.ranged_cooldown - dt);
+                            m.ranged_charge = 0.0f;
+                        } else {
+                            m.ranged_charge += dt / std::max(0.20f, def.bow_draw_duration);
+                            if (m.ranged_charge >= 1.0f) {
+                                Vector3 launch_pos = {
+                                    m.pos.x + nx_p * 0.36f,
+                                    m.pos.y + 1.38f,
+                                    m.pos.z + nz_p * 0.36f
+                                };
+                                Vector3 dvec = Vector3Subtract(aim_target, launch_pos);
+                                float dlen = std::max(0.5f, Vector3Length(dvec));
+                                float spd = def.arrow_speed;
+                                float flight_t = dlen / spd;
+                                Vector3 lead_pt = aim_target;
+                                lead_pt.y += 0.5f * kArrowGravity * flight_t * flight_t;
+
+                                Vector3 sdir = Vector3Normalize(Vector3Subtract(lead_pt, launch_pos));
+                                sdir.x += Config::rand_float(-0.026f, 0.026f);
+                                sdir.y += Config::rand_float(-0.016f, 0.016f);
+                                sdir.z += Config::rand_float(-0.026f, 0.026f);
+                                sdir = Vector3Normalize(sdir);
+
+                                spawn_arrow(launch_pos, Vector3Scale(sdir, spd), std::max(1, def.attack_damage), false, false, m.id);
+                                AudioManager::get().play_at(SoundType::BOW_SHOOT, launch_pos, 0.85f, 26.0f, 0.10f, 1.05f);
+                                m.ranged_charge = 0.0f;
+                                m.ranged_cooldown = (dist_xz < def.preferred_min_dist)
+                                    ? (def.attack_cooldown * 0.78f)
+                                    : def.attack_cooldown;
+                            }
+                        }
+                    } else {
+                        m.ranged_charge = std::max(0.0f, m.ranged_charge - dt * 2.5f);
+                    }
+                } else {
+                    float tx = dx_p;
+                    float tz = dz_p;
+                    if (dist_xz > 1.3f && dist_xz < 7.5f) {
+                        float nx = dx_p / std::max(dist_xz, 0.001f);
+                        float nz = dz_p / std::max(dist_xz, 0.001f);
+                        float flank = static_cast<float>((m.id % 5) - 2) * 0.55f;
+                        tx += (-nz) * flank;
+                        tz += nx * flank;
+                    }
+                    target_yaw = std::atan2(tx, tz) * RAD2DEG;
+                    move_speed = def.active_speed + def.active_speed_per_size * static_cast<float>(m.slime_size);
                 }
-                target_yaw = std::atan2(tx, tz) * RAD2DEG;
-                move_speed = def.active_speed + def.active_speed_per_size * static_cast<float>(m.slime_size);
             } else {
+                m.has_los = false;
+                m.ranged_charge = std::max(0.0f, m.ranged_charge - dt * 3.0f);
                 m.wander_timer -= dt;
                 if (m.wander_timer <= 0.0f) {
                     m.wander_timer = Config::rand_float(1.6f, 4.2f);
-                    m.wander_yaw += Config::rand_float(-110.0f, 110.0f);
+                    if (def.burns_in_daylight && m.burn_timer > 0.0f) {
+                        // Buscar sombra cercana o agua cuando arde de día
+                        float best_yaw = m.wander_yaw + Config::rand_float(-110.0f, 110.0f);
+                        int best_score = 99;
+                        for (int s = 0; s < 6; ++s) {
+                            float ang = static_cast<float>(s) * (kTwoPi / 6.0f);
+                            float px = m.pos.x + std::sin(ang) * 4.5f;
+                            float pz = m.pos.z + std::cos(ang) * 4.5f;
+                            int wx_s = static_cast<int>(std::round(px));
+                            int wy_s = std::clamp(static_cast<int>(std::round(m.pos.y + 1.0f)), 0, Config::GRID_Y - 1);
+                            int wz_s = static_cast<int>(std::round(pz));
+                            uint8_t sl = VoxelLighting::get_sunlight(world.get_light(wx_s, wy_s, wz_s));
+                            int sc = (world.get_water_level(wx_s, wy_s - 1, wz_s) > 0) ? -5 : static_cast<int>(sl);
+                            if (sc < best_score) {
+                                best_score = sc;
+                                best_yaw = ang * RAD2DEG;
+                            }
+                        }
+                        m.wander_yaw = best_yaw;
+                    } else {
+                        m.wander_yaw += Config::rand_float(-110.0f, 110.0f);
+                    }
                 }
-                move_speed = def.idle_speed;
+                move_speed = (def.burns_in_daylight && m.burn_timer > 0.0f) ? def.active_speed * 0.95f : def.idle_speed;
             }
         } else {
             if (m.flee_timer > 0.0f) {
@@ -1274,8 +1632,8 @@ void MobSystem::update(float dt,
 
         m.yaw = lerp_angle_deg(m.yaw, target_yaw, std::min(1.0f, 10.0f * dt));
         float rad = m.yaw * DEG2RAD;
-        float dir_x = std::sin(rad);
-        float dir_z = std::cos(rad);
+        float dir_x = custom_move_vec ? wish_dir_x : std::sin(rad);
+        float dir_z = custom_move_vec ? wish_dir_z : std::cos(rad);
 
         if (def.behavior == MobBehavior::WALKER) {
             float accel = m.grounded ? 14.0f : 5.0f;
@@ -1325,6 +1683,9 @@ void MobSystem::update(float dt,
             m.vel.z = 0.0f;
         }
 
+        if ((blocked_x || blocked_z) && def.ranged_attack && chasing) {
+            m.strafe_dir = -m.strafe_dir;
+        }
         if (def.behavior == MobBehavior::WALKER && m.grounded && m.jump_cooldown <= 0.0f &&
             (blocked_x || blocked_z) && (chasing || m.flee_timer > 0.0f)) {
             float probe_x = m.pos.x + dir_x * 0.45f;
@@ -1433,7 +1794,7 @@ void MobSystem::update(float dt,
                 }
             }
 
-            if (def.hostile && m.attack_cooldown <= 0.0f) {
+            if (def.hostile && !def.ranged_attack && m.attack_cooldown <= 0.0f) {
                 float dx_p = player_feet.x - m.pos.x;
                 float dz_p = player_feet.z - m.pos.z;
                 float dist_xz = std::sqrt(dx_p * dx_p + dz_p * dz_p);
@@ -1447,6 +1808,156 @@ void MobSystem::update(float dt,
                         m.attack_cooldown = def.attack_cooldown;
                     }
                 }
+            }
+        }
+    }
+
+    // 4. Proyectiles (flechas del jugador y esqueletos)
+    Vector3 player_collect_c = { player_feet.x, player_feet.y + 0.85f, player_feet.z };
+    for (size_t ai = 0; ai < arrows.size();) {
+        ArrowProjectile& a = arrows[ai];
+        a.prev_pos = a.pos;
+        a.age += dt;
+        if (a.shake_timer > 0.0f) {
+            a.shake_timer = std::max(0.0f, a.shake_timer - dt);
+        }
+
+        if (a.stuck) {
+            a.stuck_timer -= dt;
+            // Si minaron el terreno bajo la flecha clavada, vuelve a caer
+            Vector3 probe = Vector3Add(a.pos, Vector3Scale(a.dir, 0.14f));
+            if (!is_solid_for_mob(world, probe.x, probe.y, probe.z) &&
+                !is_solid_for_mob(world, a.pos.x, a.pos.y, a.pos.z)) {
+                a.stuck = false;
+                a.vel = { 0.0f, -1.0f, 0.0f };
+            } else if (a.from_player && player_ui && player_alive && !player_spectator && a.age > 0.35f &&
+                       Vector3DistanceSqr(a.pos, player_collect_c) <= 1.55f * 1.55f) {
+                player_ui->add_item(Config::ITEM_ARROW, 1);
+                player_ui->push_pickup_toast_item(Config::ITEM_ARROW, 1);
+                AudioManager::get().play(SoundType::PICKUP_ITEM, 0.72f, 0.14f);
+                arrows.erase(arrows.begin() + ai);
+                continue;
+            } else if (a.stuck_timer <= 0.0f || a.pos.y < -15.0f) {
+                arrows.erase(arrows.begin() + ai);
+                continue;
+            }
+            ++ai;
+            continue;
+        }
+
+        bool arrow_removed = false;
+        constexpr int kArrowSubSteps = 4;
+        float sub_dt = dt / static_cast<float>(kArrowSubSteps);
+
+        for (int s = 0; s < kArrowSubSteps; ++s) {
+            int wx = static_cast<int>(std::floor(a.pos.x + 0.5f));
+            int wy = static_cast<int>(std::floor(a.pos.y + 0.5f));
+            int wz = static_cast<int>(std::floor(a.pos.z + 0.5f));
+            bool in_w = (world.get_water_level(wx, wy, wz) > 0);
+            if (in_w) {
+                a.vel.x *= std::max(0.0f, 1.0f - 4.5f * sub_dt);
+                a.vel.z *= std::max(0.0f, 1.0f - 4.5f * sub_dt);
+                a.vel.y -= (kArrowGravity * 0.45f) * sub_dt;
+            } else {
+                a.vel.y -= kArrowGravity * sub_dt;
+            }
+
+            float spd = Vector3Length(a.vel);
+            if (spd > 0.25f) {
+                a.dir = Vector3Scale(a.vel, 1.0f / spd);
+            }
+
+            Vector3 seg_a = a.pos;
+            Vector3 seg_b = Vector3Add(a.pos, Vector3Scale(a.vel, sub_dt));
+
+            // Comprobar primer impacto con terreno sólido a lo largo del sub-paso
+            float terrain_t = 2.0f;
+            Vector3 terrain_pt = seg_b;
+            constexpr int kTerrainSamples = 4;
+            for (int k = 1; k <= kTerrainSamples; ++k) {
+                float u = static_cast<float>(k) / static_cast<float>(kTerrainSamples);
+                Vector3 p = Vector3Lerp(seg_a, seg_b, u);
+                if (is_solid_for_mob(world, p.x, p.y, p.z)) {
+                    terrain_t = u;
+                    terrain_pt = Vector3Lerp(seg_a, seg_b, std::max(0.0f, u - 0.12f));
+                    break;
+                }
+            }
+
+            // Comprobar impacto contra mobs activos
+            int hit_mob_id = -1;
+            float best_t = terrain_t;
+            Vector3 hit_pt = terrain_pt;
+            for (const auto& m : mobs) {
+                if (m.is_dying) continue;
+                if (!a.from_player && m.id == a.shooter_id && a.age < 0.25f) continue;
+                float pad = 0.08f;
+                Vector3 bmin = { m.pos.x - m.half_width - pad, m.pos.y, m.pos.z - m.half_width - pad };
+                Vector3 bmax = { m.pos.x + m.half_width + pad, m.pos.y + m.height + pad, m.pos.z + m.half_width + pad };
+                float mt = 2.0f;
+                Vector3 mpt = {};
+                if (segment_intersects_aabb(seg_a, seg_b, bmin, bmax, mt, mpt) && mt < best_t) {
+                    best_t = mt;
+                    hit_pt = mpt;
+                    hit_mob_id = m.id;
+                }
+            }
+
+            // Comprobar impacto contra jugador
+            bool hit_player = false;
+            if (!a.from_player && player_alive && !player_spectator) {
+                Vector3 pmin = { player_feet.x - 0.34f, player_feet.y, player_feet.z - 0.34f };
+                Vector3 pmax = { player_feet.x + 0.34f, player_feet.y + Config::PLAYER_HEIGHT, player_feet.z + 0.34f };
+                float pt = 2.0f;
+                Vector3 ppt = {};
+                if (segment_intersects_aabb(seg_a, seg_b, pmin, pmax, pt, ppt) && pt < best_t) {
+                    best_t = pt;
+                    hit_pt = ppt;
+                    hit_mob_id = -1;
+                    hit_player = true;
+                }
+            }
+
+            if (hit_player) {
+                damage_player_cb(a.damage, "Abatido por una flecha de Esqueleto");
+                AudioManager::get().play_at(SoundType::ARROW_HIT, hit_pt, 0.90f, 24.0f, 0.08f, 1.0f);
+                arrows.erase(arrows.begin() + ai);
+                arrow_removed = true;
+                break;
+            }
+
+            if (hit_mob_id >= 0) {
+                Vector3 out_hp = hit_pt;
+                Color out_hc = Color{ 205, 55, 55, 255 };
+                if (damage_mob(hit_mob_id, a.damage, a.dir, a.crit ? 8.5f : 5.5f, a.crit, drops, out_hp, out_hc)) {
+                    AudioManager::get().play_at(SoundType::ARROW_HIT, hit_pt, 0.92f, 26.0f, 0.08f, a.crit ? 1.25f : 1.05f);
+                    if (a.from_player && on_player_arrow_hit_cb) {
+                        on_player_arrow_hit_cb(hit_pt, out_hc, a.crit);
+                    }
+                }
+                arrows.erase(arrows.begin() + ai);
+                arrow_removed = true;
+                break;
+            }
+
+            if (terrain_t <= 1.0f) {
+                a.pos = terrain_pt;
+                a.vel = { 0.0f, 0.0f, 0.0f };
+                a.stuck = true;
+                a.shake_timer = 0.36f;
+                a.stuck_timer = a.from_player ? 20.0f : 8.0f;
+                AudioManager::get().play_at(SoundType::ARROW_HIT, terrain_pt, 0.72f, 22.0f, 0.12f, 0.92f);
+                break;
+            }
+
+            a.pos = seg_b;
+        }
+
+        if (!arrow_removed) {
+            if (a.pos.y < -15.0f || a.age > 30.0f) {
+                arrows.erase(arrows.begin() + ai);
+            } else {
+                ++ai;
             }
         }
     }
@@ -1469,7 +1980,7 @@ bool MobSystem::has_nearby_hostile(Vector3 pos, float radius) const {
 
 void MobSystem::draw(const Camera3D& camera, World& world, float day_light_intensity, float partial_ticks,
                      Vector3 dyn_light_pos, Vector3 /*dyn_light_col*/, float dyn_light_radius) const {
-    if (mobs.empty()) return;
+    if (mobs.empty() && arrows.empty()) return;
 
     rlSetTexture(0);
     rlEnableDepthTest();
@@ -1497,11 +2008,21 @@ void MobSystem::draw(const Camera3D& camera, World& world, float day_light_inten
         rlSetTexture(0);
         for (const auto& m : mobs) {
             const MobDefinition& def = MobRegistry::get(m.def_idx);
+            const bool use_art = (def.mesh_model && !def.mesh_model->parts.empty());
             bool has_pass_groups = false;
-            for (const auto& grp : def.groups) {
-                if (grp.translucent_pass == translucent_pass) {
-                    has_pass_groups = true;
-                    break;
+            if (use_art) {
+                for (const auto& part : def.mesh_model->parts) {
+                    if (part.translucent == translucent_pass) {
+                        has_pass_groups = true;
+                        break;
+                    }
+                }
+            } else {
+                for (const auto& grp : def.groups) {
+                    if (grp.translucent_pass == translucent_pass) {
+                        has_pass_groups = true;
+                        break;
+                    }
                 }
             }
             if (!has_pass_groups) continue;
@@ -1509,7 +2030,7 @@ void MobSystem::draw(const Camera3D& camera, World& world, float day_light_inten
             Vector3 rpos = Vector3Lerp(m.prev_pos, m.pos, partial_ticks);
             if (Vector3DistanceSqr(rpos, camera.position) > 84.0f * 84.0f) continue;
 
-            unsigned int want_tex = def.has_texture ? def.texture.id : 0;
+            unsigned int want_tex = (!use_art && def.has_texture) ? def.texture.id : 0;
             if (want_tex != bound_tex) {
                 rlDrawRenderBatchActive();
                 rlSetTexture(want_tex);
@@ -1538,17 +2059,34 @@ void MobSystem::draw(const Camera3D& camera, World& world, float day_light_inten
                     float inv_xz = 1.0f / std::sqrt(std::max(0.35f, rsq));
                     rlScalef(inv_xz, rsq, inv_xz);
                 }
-                for (const auto& grp : def.groups) {
-                    if (grp.translucent_pass == translucent_pass) {
-                        render_model_group(m, def, grp, light, hurt_mix);
+                if (use_art) {
+                    render_articulated_mob(m, def, translucent_pass, light, hurt_mix, partial_ticks);
+                } else {
+                    for (const auto& grp : def.groups) {
+                        if (grp.translucent_pass == translucent_pass) {
+                            render_model_group(m, def, grp, light, hurt_mix);
+                        }
                     }
                 }
             rlPopMatrix();
         }
     };
 
-    // Pass 1: Grupos opacos
+    // Pass 1: Grupos opacos + flechas en vuelo/clavadas
     draw_pass(false);
+    if (!arrows.empty()) {
+        rlDrawRenderBatchActive();
+        rlSetTexture(0);
+        rlDisableBackfaceCulling();
+        for (const auto& a : arrows) {
+            Vector3 rpos = a.stuck ? a.pos : Vector3Lerp(a.prev_pos, a.pos, partial_ticks);
+            if (Vector3DistanceSqr(rpos, camera.position) > 90.0f * 90.0f) continue;
+            float l = sample_mob_light(rpos);
+            draw_arrow_3d(a, rpos, l);
+        }
+        rlDrawRenderBatchActive();
+        rlEnableBackfaceCulling();
+    }
 
     // Pass 2: Grupos translucidos (ej. capa externa del Slime)
     rlDrawRenderBatchActive();

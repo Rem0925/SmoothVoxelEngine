@@ -1,0 +1,8 @@
+{
+  "type": "bow",
+  "tier": "wood",
+  "name": "Arco",
+  "durability": 384,
+  "mining_speed": 1.0,
+  "texture": "item/bow"
+}
