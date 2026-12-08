@@ -59,13 +59,13 @@ static void AxisAngleFromBasis(Vector3 c0, Vector3 c1, Vector3 c2, Vector3& out_
 
 static void DrawRigidArmToFist(const ArticulatedModel* art, const char* part_name,
                                 Vector3 target_fist, Vector3 arm_dir,
-                                float arm_scale, float light) {
+                                Vector3 arm_scale, float light) {
     float dir_len = Vector3Length(arm_dir);
     if (dir_len < 1e-4f) return;
 
     // Articulated player arm meshes extend along -Y from shoulder (0) to fist (-0.51) at fixed uniform scale
     Vector3 neg_y = Vector3Scale(arm_dir, 1.0f / dir_len);
-    Vector3 shoulder = Vector3Subtract(target_fist, Vector3Scale(neg_y, 0.51f * arm_scale));
+    Vector3 shoulder = Vector3Subtract(target_fist, Vector3Scale(neg_y, 0.51f * arm_scale.y));
     Vector3 pos_y = Vector3Negate(neg_y);
     Vector3 up_hint = { 0.0f, 1.0f, 0.0f };
     Vector3 pos_x = Vector3CrossProduct(up_hint, neg_y);
@@ -84,7 +84,7 @@ static void DrawRigidArmToFist(const ArticulatedModel* art, const char* part_nam
             rlRotatef(ang_deg, axis.x, axis.y, axis.z);
         }
         if (part && !part->tris.empty()) {
-            ArticulatedMeshLoader::draw_part_scaled_axes(*part, light, Vector3{ arm_scale, arm_scale, arm_scale });
+            ArticulatedMeshLoader::draw_part_scaled_axes(*part, light, arm_scale);
         } else {
             auto draw_box = [&](float x0, float y0, float z0, float x1, float y1, float z1, Color base) {
                 Color col = { (unsigned char)(base.r * light), (unsigned char)(base.g * light), (unsigned char)(base.b * light), 255 };
@@ -99,9 +99,9 @@ static void DrawRigidArmToFist(const ArticulatedModel* art, const char* part_nam
                     rlVertex3f(x0, y0, z0); rlVertex3f(x0, y0, z1); rlVertex3f(x0, y1, z1); rlVertex3f(x0, y1, z0);
                 rlEnd();
             };
-            float r = 0.068f * arm_scale;
-            draw_box(-r, -0.22f * arm_scale, -r, r, 0.02f * arm_scale, r, Color{ 225, 118, 36, 255 });
-            draw_box(-r * 0.92f, -0.55f * arm_scale, -r * 0.92f, r * 0.92f, -0.22f * arm_scale, r * 0.92f, Color{ 238, 196, 158, 255 });
+            float r = 0.068f * arm_scale.x;
+            draw_box(-r, -0.22f * arm_scale.y, -r, r, 0.02f * arm_scale.y, r, Color{ 225, 118, 36, 255 });
+            draw_box(-r * 0.92f, -0.55f * arm_scale.y, -r * 0.92f, r * 0.92f, -0.22f * arm_scale.y, r * 0.92f, Color{ 238, 196, 158, 255 });
         }
     rlPopMatrix();
 }
@@ -119,7 +119,9 @@ static void DrawFirstPersonBowRig(const ViewmodelState& state, float light, Vect
         tremble.y = std::cos(shake_t * 1.17f) * 0.0018f;
     }
 
-    Vector3 bow_handle = Vector3Lerp({ -0.18f, -0.055f, 0.56f }, { -0.080f, -0.042f, 0.61f }, t_raise);
+    // Idle grip sits exactly where the regular item rig puts the palm (same distance and
+    // hand size as swords, tools and blocks); aiming only raises it, never toward the face.
+    Vector3 bow_handle = Vector3Lerp({ -0.186f, -0.057f, 0.615f }, { -0.080f, -0.042f, 0.61f }, t_raise);
     bow_handle = Vector3Add(bow_handle, Vector3Scale(tremble, 0.35f));
     Vector3 aim_target = Vector3Lerp({ -0.05f, 0.015f, 2.20f }, { 0.00f, 0.00f, 2.05f }, t_raise);
     float bow_roll_deg = Lerp(22.0f, 30.0f, t_raise);
@@ -148,7 +150,8 @@ static void DrawFirstPersonBowRig(const ViewmodelState& state, float light, Vect
     nock_cam = Vector3Add(nock_cam, Vector3Scale(c2, nock_rel.z));
 
     const ArticulatedModel* fp_art = GetPlayerArticulatedModel();
-    const float kRigidArmScale = 0.78f;
+    // Same per-axis arm scale as the regular first-person item rig.
+    const Vector3 kRigidArmScale = { 0.76f, 0.64f, 0.76f };
 
     rlPushMatrix();
         rlTranslatef(root_offset.x, root_offset.y, root_offset.z);
