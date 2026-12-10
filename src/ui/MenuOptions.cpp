@@ -226,6 +226,12 @@ void MenuOptions::load_settings() {
         if (j.contains("ambient_volume") && j["ambient_volume"].is_number()) {
             AudioManager::get().set_ambient_volume(j["ambient_volume"].get<float>());
         }
+        if (j.contains("pixel_art_enabled") && j["pixel_art_enabled"].is_boolean()) {
+            Config::PIXEL_ART_ENABLED = j["pixel_art_enabled"].get<bool>();
+        }
+        if (j.contains("pixel_art_probe_res") && j["pixel_art_probe_res"].is_number_integer()) {
+            Config::PIXEL_ART_PROBE_RES = std::clamp(j["pixel_art_probe_res"].get<int>(), 64, 384);
+        }
         apply_runtime_settings();
     } catch (...) {}
 }
@@ -256,6 +262,8 @@ void MenuOptions::save_settings() {
     j["music_volume"]        = AudioManager::get().get_music_volume();
     j["sfx_volume"]          = AudioManager::get().get_sfx_volume();
     j["ambient_volume"]      = AudioManager::get().get_ambient_volume();
+    j["pixel_art_enabled"]   = Config::PIXEL_ART_ENABLED;
+    j["pixel_art_probe_res"] = Config::PIXEL_ART_PROBE_RES;
 
     std::ofstream ofs(SETTINGS_FILE);
     if (ofs.is_open()) {
@@ -339,22 +347,25 @@ void MenuOptions::draw(MenuManager& manager) {
         }
         Config::FOV = fov_val;
 
-        int grid_card_y = content_y + 206;
-        draw_section_card(card_x, grid_card_y, card_w, 178);
-        DrawText("Pantalla y Efectos", card_x + 16, grid_card_y + 10, 14, Color{ 226, 236, 248, 255 });
+        int grid_card_y = content_y + 204;
+        draw_section_card(card_x, grid_card_y, card_w, 184);
+        DrawText("Pantalla y Efectos", card_x + 16, grid_card_y + 8, 14, Color{ 226, 236, 248, 255 });
 
         int col_gap = 12;
         int col_w = (card_w - 32 - col_gap) / 2;
         int col0_x = card_x + 16;
         int col1_x = col0_x + col_w + col_gap;
-        int ty0 = grid_card_y + 32;
-        int ty1 = ty0 + 46;
-        int ty2 = ty1 + 46;
+        int btn_h = 32;
+        int row_step = 37;
+        int ty0 = grid_card_y + 28;
+        int ty1 = ty0 + row_step;
+        int ty2 = ty1 + row_step;
+        int ty3 = ty2 + row_step;
 
         std::string fps_lbl = (Config::TARGET_FPS <= 0)
             ? "Limite FPS: Ilimitado"
             : TextFormat("Limite FPS: %d", Config::TARGET_FPS);
-        if (draw_btn(fps_lbl.c_str(), col0_x, ty0, col_w, 38, 14, Config::TARGET_FPS > 0)) {
+        if (draw_btn(fps_lbl.c_str(), col0_x, ty0, col_w, btn_h, 14, Config::TARGET_FPS > 0)) {
             if (Config::TARGET_FPS == 0) Config::TARGET_FPS = 60;
             else if (Config::TARGET_FPS == 60) Config::TARGET_FPS = 120;
             else if (Config::TARGET_FPS == 120) Config::TARGET_FPS = 144;
@@ -363,26 +374,39 @@ void MenuOptions::draw(MenuManager& manager) {
             apply_runtime_settings();
             need_save = true;
         }
-        if (draw_toggle_tile(col1_x, ty0, col_w, 38, "VSync", Config::VSYNC_ENABLED)) {
+        if (draw_toggle_tile(col1_x, ty0, col_w, btn_h, "VSync", Config::VSYNC_ENABLED)) {
             Config::VSYNC_ENABLED = !Config::VSYNC_ENABLED;
             apply_runtime_settings();
             need_save = true;
         }
-        if (draw_toggle_tile(col0_x, ty1, col_w, 38, "Pantalla Completa", Config::FULLSCREEN_ENABLED)) {
+        if (draw_toggle_tile(col0_x, ty1, col_w, btn_h, "Pantalla Completa", Config::FULLSCREEN_ENABLED)) {
             Config::FULLSCREEN_ENABLED = !Config::FULLSCREEN_ENABLED;
             apply_runtime_settings();
             need_save = true;
         }
-        if (draw_toggle_tile(col1_x, ty1, col_w, 38, "Postprocesado (SSAO/Bloom)", Config::POSTPROCESS_ENABLED)) {
+        if (draw_toggle_tile(col1_x, ty1, col_w, btn_h, "Postprocesado", Config::POSTPROCESS_ENABLED)) {
             Config::POSTPROCESS_ENABLED = !Config::POSTPROCESS_ENABLED;
             need_save = true;
         }
-        if (draw_toggle_tile(col0_x, ty2, col_w, 38, "Luz Dinamica Mano", Config::DYNAMIC_HAND_LIGHT)) {
+        if (draw_toggle_tile(col0_x, ty2, col_w, btn_h, "Luz Dinamica Mano", Config::DYNAMIC_HAND_LIGHT)) {
             Config::DYNAMIC_HAND_LIGHT = !Config::DYNAMIC_HAND_LIGHT;
             need_save = true;
         }
-        if (draw_toggle_tile(col1_x, ty2, col_w, 38, "Particulas Cozy", Config::COZY_PARTICLES_ENABLED)) {
+        if (draw_toggle_tile(col1_x, ty2, col_w, btn_h, "Particulas Cozy", Config::COZY_PARTICLES_ENABLED)) {
             Config::COZY_PARTICLES_ENABLED = !Config::COZY_PARTICLES_ENABLED;
+            need_save = true;
+        }
+        if (draw_toggle_tile(col0_x, ty3, col_w, btn_h, "Pixel Art 3D (F7)", Config::PIXEL_ART_ENABLED)) {
+            Config::PIXEL_ART_ENABLED = !Config::PIXEL_ART_ENABLED;
+            need_save = true;
+        }
+        std::string pa_res_lbl = TextFormat("Res. Pixel Art: %d px", Config::PIXEL_ART_PROBE_RES);
+        if (draw_btn(pa_res_lbl.c_str(), col1_x, ty3, col_w, btn_h, 14, Config::PIXEL_ART_ENABLED)) {
+            if (Config::PIXEL_ART_PROBE_RES < 144) Config::PIXEL_ART_PROBE_RES = 160;
+            else if (Config::PIXEL_ART_PROBE_RES < 176) Config::PIXEL_ART_PROBE_RES = 192;
+            else if (Config::PIXEL_ART_PROBE_RES < 224) Config::PIXEL_ART_PROBE_RES = 256;
+            else if (Config::PIXEL_ART_PROBE_RES < 288) Config::PIXEL_ART_PROBE_RES = 320;
+            else Config::PIXEL_ART_PROBE_RES = 128;
             need_save = true;
         }
     } else if (active_tab == 1) {

@@ -89,6 +89,7 @@ set(SOURCES
     src/rendering/CelestialRenderer.cpp
     src/rendering/ChunkDebugDraw.cpp
     src/rendering/CozyParticles.cpp
+    src/rendering/PixelArtRenderer.cpp
     src/main.cpp
 )
 

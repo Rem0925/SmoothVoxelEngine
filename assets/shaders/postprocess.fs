@@ -18,6 +18,7 @@ uniform vec2 sunUv;
 uniform float sunVisibility;
 uniform float rainFactor;
 uniform float vignetteStrength;
+uniform int pixelArtMode;       // 1 = texel splatting: reparar rendijas de 1-2 px
 
 out vec4 finalColor;
 
@@ -51,7 +52,36 @@ void main() {
 
     vec3 col = texture(texture0, uv).rgb;
     float rawDepth = texture(depthTex, uv).r;
-    bool isSky = (rawDepth >= 0.99995);
+    const float SKY_DEPTH = 0.99999;
+    bool isSky = (rawDepth >= SKY_DEPTH);
+
+    // 1b. Reparacion estricta de rendijas de 1 px (solo util si la sonda de ojo
+    // esta apagada): exige vecinos solidos en LADOS OPUESTOS para no engrosar
+    // nunca las siluetas reales contra el cielo.
+    if (pixelArtMode == 1 && isSky) {
+        vec2 uvL = clamp(uv + vec2(-invRes.x, 0.0), vec2(0.001), vec2(0.999));
+        vec2 uvR = clamp(uv + vec2( invRes.x, 0.0), vec2(0.001), vec2(0.999));
+        vec2 uvT = clamp(uv + vec2(0.0,  invRes.y), vec2(0.001), vec2(0.999));
+        vec2 uvB = clamp(uv + vec2(0.0, -invRes.y), vec2(0.001), vec2(0.999));
+        float dL = texture(depthTex, uvL).r;
+        float dR = texture(depthTex, uvR).r;
+        float dT = texture(depthTex, uvT).r;
+        float dB = texture(depthTex, uvB).r;
+
+        bool pairH = (dL < SKY_DEPTH) && (dR < SKY_DEPTH);
+        bool pairV = (dT < SKY_DEPTH) && (dB < SKY_DEPTH);
+        if (pairH || pairV) {
+            float zbest = 2.0;
+            vec2 uvbest = uv;
+            if (pairH && dL < zbest) { zbest = dL; uvbest = uvL; }
+            if (pairH && dR < zbest) { zbest = dR; uvbest = uvR; }
+            if (pairV && dT < zbest) { zbest = dT; uvbest = uvT; }
+            if (pairV && dB < zbest) { zbest = dB; uvbest = uvB; }
+            col = texture(texture0, uvbest).rgb;
+            rawDepth = zbest;
+            isSky = false;
+        }
+    }
 
     // IGN por pixel para rotar SSAO y eliminar banding final
     float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
@@ -67,7 +97,7 @@ void main() {
     const vec3 lumaW = vec3(0.2126, 0.7152, 0.0722);
 
     // 3. Bilateral Depth SSAO Lite de 8 taps (solo geometria cercana, sin halos oscuros)
-    if (!isSky && fluidState == 0) {
+    if (!isSky && fluidState == 0 && pixelArtMode == 0) {
         float centerZ = linearDepth(rawDepth);
         if (centerZ < 60.0) {
             float pxRad = clamp(16.0 / max(centerZ, 1.2), 2.0, 12.0);
@@ -78,7 +108,7 @@ void main() {
                 float rFrac = 0.35 + 0.65 * (float(k % 2) * 0.5 + 0.5);
                 vec2 suv = clamp(uv + vec2(cos(a), sin(a)) * pxRad * rFrac * invRes, vec2(0.001), vec2(0.999));
                 float sDepth = texture(depthTex, suv).r;
-                if (sDepth >= 0.99995) continue;
+                if (sDepth >= SKY_DEPTH) continue;
                 float sampleZ = linearDepth(sDepth);
                 float dz = centerZ - sampleZ;
                 float bias = 0.045 + centerZ * 0.005;
@@ -104,7 +134,7 @@ void main() {
     for (int k = 0; k < 8; ++k) {
         vec2 buv = clamp(uv + bOff[k], vec2(0.001), vec2(0.999));
         float bd = texture(depthTex, buv).r;
-        if (bd < 0.99995) {
+        if (bd < SKY_DEPTH) {
             vec3 s = texture(texture0, buv).rgb;
             glow += s * smoothstep(0.84, 1.08, dot(s, lumaW));
         }
@@ -124,7 +154,7 @@ void main() {
         for (int s = 0; s < 16; ++s) {
             vec2 cuv = clamp(rayUv, vec2(0.002), vec2(0.998));
             float rd = texture(depthTex, cuv).r;
-            float isOpenSky = (rd >= 0.99995) ? 1.0 : 0.0;
+            float isOpenSky = (rd >= SKY_DEPTH) ? 1.0 : 0.0;
             shaftSum += isOpenSky * weight;
             weightTotal += weight;
             weight *= 0.93;

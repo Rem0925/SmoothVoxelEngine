@@ -842,6 +842,7 @@ uint8_t World::get_rotation(int wx, int wy, int wz) {
 
 void World::set_block(int wx, int wy, int wz, uint8_t type, uint8_t rotation) {
     if (wy < 0 || wy >= GRID_Y) return;
+    edit_serial.fetch_add(1, std::memory_order_relaxed);
     uint8_t prev_block = get_block(wx, wy, wz);
     
     int cx = std::floor((float)wx / CHUNK_SIZE);
@@ -1072,6 +1073,7 @@ void hammer_density_brush(const std::vector<float>& before, std::vector<float>& 
 
 bool World::set_density(int wx, int wy, int wz, float density, uint8_t new_solid_block) {
     if (wy < 0 || wy >= GRID_Y) return false;
+    edit_serial.fetch_add(1, std::memory_order_relaxed);
     int cx = std::floor((float)wx / CHUNK_SIZE);
     int cz = std::floor((float)wz / CHUNK_SIZE);
     int lx = wx - cx * CHUNK_SIZE;

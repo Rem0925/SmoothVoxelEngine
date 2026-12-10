@@ -5,6 +5,21 @@ Este documento describe la arquitectura real y actualizada de **SmoothVoxelEngin
 
 ---
 
+## REGLA OBLIGATORIA DE GIT (RAMA DE TRABAJO)
+
+Este proyecto se desarrolla en una rama exclusiva para la version de pixel art 3D:
+
+- Remoto: `https://github.com/Rem0925/SmoothVoxelEngine.git`
+- Rama de trabajo: **`pixel-art-3d`**
+- Esta rama parte de `main` y contiene la integracion de texel splatting (pixel art 3D) sobre SmoothVoxelEngine.
+- **Todo** cambio, commit y push debe hacerse unicamente en `pixel-art-3d`.
+- **Prohibido** hacer push, force-push, merge, rebase o commits directos a `main`, `Pruebas` o cualquier otra rama.
+- **Prohibido** abrir o fusionar Pull Requests hacia `main` sin autorizacion explicita del usuario.
+- **Prohibido** usar `git push --all`, `git push --mirror` o cualquier comando que publique otras ramas.
+- Antes de cualquier operacion de escritura en Git, verificar la rama actual con `git branch --show-current`. Si no es `pixel-art-3d`, detenerse y avisar al usuario.
+
+---
+
 ## Estructura del Proyecto
 
 ```

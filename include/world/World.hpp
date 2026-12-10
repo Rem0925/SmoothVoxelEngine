@@ -46,6 +46,8 @@ public:
     Material mat_water;
     Material mat_water_depth = { 0 };
     FluidSimulator fluid_sim;
+    // Se incrementa con cada edicion explicita del mundo (minar/colocar/esculpir).
+    std::atomic<uint64_t> edit_serial{0};
     
     World(Material solid, Material plants, Material water);
     ~World();
