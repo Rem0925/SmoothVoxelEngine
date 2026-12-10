@@ -11,6 +11,7 @@
 #include <iostream>
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace fs = std::filesystem;
 using json = nlohmann::json;
@@ -20,6 +21,22 @@ static Texture2D image_to_texture(Image img) {
     SetTextureFilter(tex, TEXTURE_FILTER_POINT);
     UnloadImage(img);
     return tex;
+}
+
+static void blit_rgba_tile(Image& dst, const Image& src, int dst_x, int dst_y) {
+    if (!dst.data || !src.data) return;
+    const auto* src_bytes = static_cast<const unsigned char*>(src.data);
+    auto* dst_bytes = static_cast<unsigned char*>(dst.data);
+    const size_t row_bytes = static_cast<size_t>(src.width) * 4u;
+    for (int y = 0; y < src.height; ++y) {
+        int dy = dst_y + y;
+        if (dy < 0 || dy >= dst.height) continue;
+        std::memcpy(
+            dst_bytes + (static_cast<size_t>(dy) * static_cast<size_t>(dst.width) + static_cast<size_t>(dst_x)) * 4u,
+            src_bytes + static_cast<size_t>(y) * row_bytes,
+            row_bytes
+        );
+    }
 }
 
 static std::string normalize_mc_path(std::string name) {
@@ -159,6 +176,7 @@ Image ResourcePackManager::build_block_atlas(const std::string& pack_path, int& 
 
             Image img = LoadImage(entry.path().string().c_str());
             if (img.data == nullptr) continue;
+            ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
 
             // Si es una tira animada vertical (ej. 16x512 para agua/fuego), recortar el primer fotograma 1:1
             if (img.height > img.width && (img.height % img.width == 0)) {
@@ -207,19 +225,13 @@ Image ResourcePackManager::build_block_atlas(const std::string& pack_path, int& 
 
     tile_map.clear();
     Image atlas = GenImageColor(out_cols * tile_size, out_rows * tile_size, BLANK);
+    ImageFormat(&atlas, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
 
     for (int i = 0; i < count; ++i) {
         int col = i % out_cols;
         int row = i / out_cols;
         tile_map[textures[i].first] = { col, row };
-#if defined(RAYLIB_VERSION_MAJOR) && (RAYLIB_VERSION_MAJOR >= 6)
-        ImageDrawImagePro(&atlas, textures[i].second, { 0, 0, (float)tile_size, (float)tile_size },
-            { (float)(col * tile_size), (float)((out_rows - 1 - row) * tile_size), (float)tile_size, (float)tile_size },
-            { 0, 0 }, 0.0f, WHITE);
-#else
-        ImageDraw(&atlas, textures[i].second, { 0, 0, (float)tile_size, (float)tile_size },
-            { (float)(col * tile_size), (float)((out_rows - 1 - row) * tile_size), (float)tile_size, (float)tile_size }, WHITE);
-#endif
+        blit_rgba_tile(atlas, textures[i].second, col * tile_size, (out_rows - 1 - row) * tile_size);
         UnloadImage(textures[i].second);
     }
 
@@ -246,6 +258,7 @@ Image ResourcePackManager::build_item_atlas(const std::string& pack_path, int& o
 
             Image img = LoadImage(entry.path().string().c_str());
             if (img.data == nullptr) continue;
+            ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
 
             // Si es una tira animada vertical (ej. brújula/reloj 16x512), recortar el primer fotograma 1:1
             if (img.height > img.width && (img.height % img.width == 0)) {
@@ -292,19 +305,13 @@ Image ResourcePackManager::build_item_atlas(const std::string& pack_path, int& o
 
     item_map.clear();
     Image atlas = GenImageColor(out_cols * tile_size, out_rows * tile_size, BLANK);
+    ImageFormat(&atlas, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
 
     for (int i = 0; i < count; ++i) {
         int col = i % out_cols;
         int row = i / out_cols;
         item_map[textures[i].first] = { col, row };
-#if defined(RAYLIB_VERSION_MAJOR) && (RAYLIB_VERSION_MAJOR >= 6)
-        ImageDrawImagePro(&atlas, textures[i].second, { 0, 0, (float)tile_size, (float)tile_size },
-            { (float)(col * tile_size), (float)(row * tile_size), (float)tile_size, (float)tile_size },
-            { 0, 0 }, 0.0f, WHITE);
-#else
-        ImageDraw(&atlas, textures[i].second, { 0, 0, (float)tile_size, (float)tile_size },
-            { (float)(col * tile_size), (float)(row * tile_size), (float)tile_size, (float)tile_size }, WHITE);
-#endif
+        blit_rgba_tile(atlas, textures[i].second, col * tile_size, row * tile_size);
         UnloadImage(textures[i].second);
     }
 
@@ -335,7 +342,7 @@ void ResourcePackManager::apply_block_texture_mapping() {
             bt.tex_x = def.first;
             bt.tex_y = def.second;
         }
-        
+
         if (!bt.texture_top_mc.empty()) {
             auto top = resolve_tex(*this, bt.texture_top_mc);
             bt.tex_top_x = top.first;
@@ -403,7 +410,7 @@ void ResourcePackManager::apply_block_texture_mapping() {
                     if (f == Config::FACE_UP && !bt.texture_top_mc.empty()) face_mc = bt.texture_top_mc;
                     else if (f == Config::FACE_DOWN && !bt.texture_bottom_mc.empty()) face_mc = bt.texture_bottom_mc;
                     else if (f == Config::FACE_SOUTH && !bt.texture_front_mc.empty()) face_mc = bt.texture_front_mc;
-                    
+
                     auto fc = resolve_tex(*this, face_mc);
                     face.tex_x = fc.first;
                     face.tex_y = fc.second;
@@ -488,7 +495,7 @@ bool ResourcePackManager::apply_pack(const std::string& pack_path) {
         SetTextureFilter(items_atlas, TEXTURE_FILTER_POINT);
         Config::ITEMS_ATLAS_COLS = item_cols;
         Config::ITEMS_ATLAS_ROWS = item_rows;
-        
+
         apply_item_texture_mapping();
         ItemModel3D::get().rebuild(item_img, items_atlas, pack_path);
         UnloadImage(item_img);
@@ -510,7 +517,7 @@ bool ResourcePackManager::apply_pack(const std::string& pack_path) {
             tex = { 0 };
         }
     };
-    
+
     try_load_env("sun.png", tex_sun, default_sun);
     try_load_env("moon.png", tex_moon, default_moon);
     try_load_env("clouds.png", tex_clouds, default_clouds);
@@ -540,7 +547,7 @@ void ResourcePackManager::build_defaults(const std::string& default_path) {
         default_tiles_cols = tile_cols;
         default_tiles_rows = tile_rows;
     }
-    
+
     int item_cols, item_rows;
     Image item_img = build_item_atlas(default_path, item_cols, item_rows);
     if (item_cols > 0 && item_img.data != nullptr) {
@@ -551,7 +558,7 @@ void ResourcePackManager::build_defaults(const std::string& default_path) {
         default_items_cols = item_cols;
         default_items_rows = item_rows;
     }
-    
+
     default_tile_map = tile_map;
     default_item_map = item_map;
 
@@ -566,7 +573,7 @@ void ResourcePackManager::build_defaults(const std::string& default_path) {
     } else {
         default_item_image = { 0 };
     }
-    
+
     auto try_load_env = [&](const std::string& name, Texture2D& tex) {
         std::string path = default_path + "/assets/minecraft/textures/environment/" + name;
         if (std::filesystem::exists(path)) {
@@ -578,7 +585,7 @@ void ResourcePackManager::build_defaults(const std::string& default_path) {
             tex = { 0 };
         }
     };
-    
+
     try_load_env("sun.png", default_sun);
     try_load_env("moon.png", default_moon);
     try_load_env("clouds.png", default_clouds);
@@ -595,14 +602,14 @@ void ResourcePackManager::clear_pack() {
         }
         tiles_atlas = { 0 };
         items_atlas = { 0 };
-        
+
         if (tex_sun.id != 0) UnloadTexture(tex_sun);
         if (tex_moon.id != 0) UnloadTexture(tex_moon);
         if (tex_clouds.id != 0) UnloadTexture(tex_clouds);
         if (tex_sky_side.id != 0) UnloadTexture(tex_sky_side);
         if (tex_sky_top.id != 0) UnloadTexture(tex_sky_top);
         if (tex_sky_bottom.id != 0) UnloadTexture(tex_sky_bottom);
-        
+
         tex_sun = { 0 };
         tex_moon = { 0 };
         tex_clouds = { 0 };

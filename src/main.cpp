@@ -1915,6 +1915,8 @@ int main(int argc, char** argv) {
                     g_gpu_mc->refresh_block_meta();
                 }
                 if (active_world_ptr) {
+                    active_world_ptr->mat_solid.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
+                    active_world_ptr->mat_plants.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
                     active_world_ptr->mat_water.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
                     active_world_ptr->invalidate_all_meshes();
                     pixel_art.invalidate();
@@ -4335,6 +4337,7 @@ int main(int argc, char** argv) {
     UnloadTexture(sky_side);
     UnloadTexture(sky_top);
     UnloadTexture(sky_bottom);
+    pixel_art.shutdown();
     unload_scene_rt();
     if (postProcessShader.id != 0) UnloadShader(postProcessShader);
     if (terrainSolidShader.id != 0) UnloadShader(terrainSolidShader);
