@@ -27,6 +27,7 @@ uniform vec3 dynLightPos;
 uniform vec3 dynLightColor;
 uniform float dynLightRadius;
 uniform int toonMode;
+uniform int isPlantPass;
 
 // Color de salida
 out vec4 finalColor;
@@ -112,10 +113,17 @@ void main()
 
     // --- ILUMINACIÓN FLAT SHADING CON AO Y LUZ VOXEL ---
     // Luz Direccional (Sol) + Rebote Hemisférico y Contraluz Suave
+    // En plantas cruzadas (pasto, pasto con luciernagas, hongos), inclinar la normal
+    // hacia arriba para que hereden la luz y banda toon del suelo donde apoyan.
+    vec3 shadeNormal = surfNormal;
+    if (isPlantPass == 1) {
+        shadeNormal = normalize(mix(surfNormal, vec3(0.0, 1.0, 0.0), 0.85));
+    }
+
     const vec3 lightDir = vec3(0.55708601, 0.74278135, -0.37139068);
-    float diff = max(dot(surfNormal, lightDir), 0.0);
-    float backFill = max(dot(surfNormal, -lightDir), 0.0) * 0.38;
-    float hemi = surfNormal.y * 0.5 + 0.5;
+    float diff = max(dot(shadeNormal, lightDir), 0.0);
+    float backFill = max(dot(shadeNormal, -lightDir), 0.0) * 0.38;
+    float hemi = shadeNormal.y * 0.5 + 0.5;
     float facetShade;
     if (toonMode == 1) {
         float toonDiff = smoothstep(0.12, 0.22, diff) * 0.55 + smoothstep(0.56, 0.66, diff) * 0.45;
@@ -141,18 +149,19 @@ void main()
     float totalBlockLight = max(blockLight, dynLight * 1.18);
 
     // 3. Luz Total Combinada
-    float ambientCave = 0.13 + 0.05 * hemi + 0.03 * backFill;
+    float ambientCave = (isPlantPass == 1) ? (0.155 + 0.025 * hemi) : (0.13 + 0.05 * hemi + 0.03 * backFill);
     float voxelLight = clamp(max(max(sunLight, totalBlockLight), ambientCave), 0.0, 1.0);
     if (toonMode == 1) {
         float vl = voxelLight * 5.0;
         voxelLight = clamp((floor(vl) + smoothstep(0.30, 0.70, fract(vl))) / 5.0, 0.14, 1.0);
     }
 
-    // 4. Oclusión Ambiental
+    // 4. Oclusión Ambiental (mas suave en plantas para no oscurecer su base)
     float ao = (fragLightAO.x > 0.01) ? fragLightAO.x : 1.0;
+    float aoMin = (isPlantPass == 1) ? 0.80 : 0.65;
 
     // 5. Iluminación final modulada
-    float lighting = facetShade * mix(0.65, 1.0, ao) * voxelLight;
+    float lighting = facetShade * mix(aoMin, 1.0, ao) * voxelLight;
 
     vec3 torchWarmth = mix(vec3(1.0, 0.95, 0.85), dynLightColor, clamp(dynLight * 1.35, 0.0, 1.0));
     vec3 shadowSkyBounce = mix(vec3(0.88, 0.94, 1.04), vec3(1.0), clamp(sunLight * 1.8 + totalBlockLight, 0.0, 1.0));

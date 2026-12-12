@@ -546,6 +546,15 @@ void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode) {
 
     // Pass 2: Plants & Cutout Foliage/Glass (mat_plants enlazado una sola vez)
     bind_pass_material(mat_plants, matMVP, WHITE);
+    static unsigned int cached_plants_shader_id = 0;
+    static int is_plant_pass_loc = -1;
+    if (cached_plants_shader_id != mat_plants.shader.id) {
+        cached_plants_shader_id = mat_plants.shader.id;
+        is_plant_pass_loc = GetShaderLocation(mat_plants.shader, "isPlantPass");
+    }
+    int plant_pass_flag = 1;
+    if (is_plant_pass_loc >= 0) rlSetUniform(is_plant_pass_loc, &plant_pass_flag, SHADER_UNIFORM_INT, 1);
+
     float plants_dist = Config::get_plants_draw_distance();
     float near_trans = std::min(32.0f, Config::get_fog_end());
     float near_trans_sq = near_trans * near_trans;
@@ -558,6 +567,9 @@ void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode) {
             emit_gpu_buf_masked(bp, v.sub_mask, draw_calls);
         }
     }
+
+    plant_pass_flag = 0;
+    if (is_plant_pass_loc >= 0) rlSetUniform(is_plant_pass_loc, &plant_pass_flag, SHADER_UNIFORM_INT, 1);
 
     size_t first_far_idx = visible.size();
     for (size_t i = 0; i < visible.size(); ++i) {
