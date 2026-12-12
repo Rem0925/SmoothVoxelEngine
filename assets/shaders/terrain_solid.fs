@@ -54,7 +54,22 @@ vec4 samplePixelAA(sampler2D tex, vec2 uvRaw, vec2 grid) {
     vec4 t10 = texelFetch(tex, tileOrigin + c10, 0);
     vec4 t01 = texelFetch(tex, tileOrigin + c01, 0);
     vec4 t11 = texelFetch(tex, tileOrigin + c11, 0);
-    return mix(mix(t00, t10, w.x), mix(t01, t11, w.x), w.y);
+    vec4 sharp = mix(mix(t00, t10, w.x), mix(t01, t11, w.x), w.y);
+
+    // Promedio intra-tile a larga distancia para frenar el parpadeo lejano sin sangrado de atlas
+    float farMix = smoothstep(20.0, 56.0, viewDist) * 0.72;
+    if (farMix > 0.001) {
+        ivec2 q1 = clamp(ivec2(tilePixels * 0.25), ivec2(0), maxLocal);
+        ivec2 q3 = clamp(ivec2(tilePixels * 0.75), ivec2(0), maxLocal);
+        vec4 avg = 0.25 * (
+            texelFetch(tex, tileOrigin + ivec2(q1.x, q1.y), 0) +
+            texelFetch(tex, tileOrigin + ivec2(q3.x, q1.y), 0) +
+            texelFetch(tex, tileOrigin + ivec2(q1.x, q3.y), 0) +
+            texelFetch(tex, tileOrigin + ivec2(q3.x, q3.y), 0)
+        );
+        return mix(sharp, avg, farMix);
+    }
+    return sharp;
 }
 
 // 1. Hash 3D sin ramas en espacio de mundo para eliminar saltos por ejes en pendientes a 45 grados

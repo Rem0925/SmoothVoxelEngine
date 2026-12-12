@@ -1,18 +1,11 @@
 #version 330
 
-// Splat de texeles de una cara de la sonda cubica (1 draw call por cara visible).
-// - Esquinas compartidas con orden canonico (p00, p10, p01, p11): los 4 quads
-//   continuos producen exactamente la misma posicion -> 0 rendijas, 0 solape.
-// - Expansion direccional en siluetas: el fondo se expande detras del primer
-//   plano para tapar desoclusiones; el primer plano se mantiene nitido.
-
-uniform mat4 mvp;
-uniform vec3 faceOrigin;
+uniform mat4 mvp;         // view_rel * proj (camara centrada en el origen)
+uniform vec3 faceOrigin;  // probeOrigin - cameraPos (espacio relativo a camara)
 uniform int drawFace;
 uniform float probeNear;
 uniform float probeFar;
 uniform int probeRes;
-uniform float expansion;
 
 uniform sampler2D colorTex;
 uniform sampler2D depthTex;
@@ -20,7 +13,8 @@ uniform sampler2D depthTex;
 flat out vec4 vColor;
 
 const float DEPTH_EPS = 0.99999;
-const float EDGE_REL_THRESHOLD = 0.22;
+const float EDGE_REL_THRESHOLD = 0.32;
+const float PLANAR_TWIST_MAX = 0.06;
 
 vec3 face_dir(int face, vec2 uv) {
     float x = uv.x * 2.0 - 1.0;
@@ -40,15 +34,32 @@ float linear_depth(float d) {
            max(probeFar + probeNear - ndc * (probeFar - probeNear), 1e-4);
 }
 
-bool similar_depth(float a, float b) {
-    if (a <= 0.0 || b <= 0.0) return false;
-    return abs(a - b) / max(a, b) < EDGE_REL_THRESHOLD;
+float fetch_lin(ivec2 p, int n) {
+    if (p.x < 0 || p.y < 0 || p.x >= n || p.y >= n) return -1.0;
+    return linear_depth(texelFetch(depthTex, p, 0).r);
 }
 
-float linear_depth_at(ivec2 p, int n, out bool valid) {
-    valid = (p.x >= 0 && p.y >= 0 && p.x < n && p.y < n);
-    if (!valid) return -1.0;
-    return linear_depth(texelFetch(depthTex, p, 0).r);
+// Continuidad proyectiva para una esquina compartida por 4 texeles (a=BL, b=BR, c=TL, d=TR).
+// En cualquier superficie plana (incluso suelos lejanos rasantes), 1/z es lineal y la
+// media armonica situa la esquina exactamente sobre el plano sin rendijas.
+bool quad_continuous(float a, float b, float c, float d, out float corner_z) {
+    float zMin = min(min(a, b), min(c, d));
+    float zMax = max(max(a, b), max(c, d));
+    if (zMin <= 0.0 || (zMax - zMin) >= zMax * EDGE_REL_THRESHOLD) {
+        corner_z = -1.0;
+        return false;
+    }
+    float wa = 1.0 / a;
+    float wb = 1.0 / b;
+    float wc = 1.0 / c;
+    float wd = 1.0 / d;
+    float wMax = max(max(wa, wb), max(wc, wd));
+    if (abs((wa + wd) - (wb + wc)) > wMax * PLANAR_TWIST_MAX) {
+        corner_z = -1.0;
+        return false;
+    }
+    corner_z = 4.0 / ((wa + wb) + (wc + wd));
+    return true;
 }
 
 void main() {
@@ -63,6 +74,20 @@ void main() {
         return;
     }
 
+    float nf = float(n);
+    vec2 center_uv = (vec2(float(px), float(py)) + 0.5) / nf;
+
+    // Descarte temprano por frustum (evita leer 8 vecinos y color fuera de vista)
+    vec3 center_pos = faceOrigin + face_dir(drawFace, center_uv) * zc;
+    vec4 center_clip = mvp * vec4(center_pos, 1.0);
+    if (center_clip.w <= 0.0 ||
+        abs(center_clip.x) > center_clip.w * 1.25 ||
+        abs(center_clip.y) > center_clip.w * 1.25) {
+        vColor = vec4(0.0);
+        gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+        return;
+    }
+
     vec2 corner;
     if (gl_VertexID == 0)      corner = vec2(-1.0, -1.0);
     else if (gl_VertexID == 1) corner = vec2( 1.0, -1.0);
@@ -71,68 +96,47 @@ void main() {
     else if (gl_VertexID == 4) corner = vec2( 1.0,  1.0);
     else                       corner = vec2(-1.0,  1.0);
 
-    float nf = float(n);
-    int ox = (corner.x < 0.0) ? -1 : 1;
-    int oy = (corner.y < 0.0) ? -1 : 1;
-    int vx = px + ((corner.x > 0.0) ? 1 : 0);
-    int vy = py + ((corner.y > 0.0) ? 1 : 0);
+    float z00 = fetch_lin(ivec2(px - 1, py - 1), n);
+    float z10 = fetch_lin(ivec2(px,     py - 1), n);
+    float z20 = fetch_lin(ivec2(px + 1, py - 1), n);
+    float z01 = fetch_lin(ivec2(px - 1, py    ), n);
+    float z21 = fetch_lin(ivec2(px + 1, py    ), n);
+    float z02 = fetch_lin(ivec2(px - 1, py + 1), n);
+    float z12 = fetch_lin(ivec2(px,     py + 1), n);
+    float z22 = fetch_lin(ivec2(px + 1, py + 1), n);
 
-    bool shared_corner = false;
-    float corner_z = zc;
-
-    // Verificacion canonica sobre los 4 texeles que comparten el vertice (vx, vy).
-    if (vx > 0 && vx < n && vy > 0 && vy < n) {
-        float z00 = linear_depth(texelFetch(depthTex, ivec2(vx - 1, vy - 1), 0).r);
-        float z10 = linear_depth(texelFetch(depthTex, ivec2(vx,     vy - 1), 0).r);
-        float z01 = linear_depth(texelFetch(depthTex, ivec2(vx - 1, vy    ), 0).r);
-        float z11 = linear_depth(texelFetch(depthTex, ivec2(vx,     vy    ), 0).r);
-        float zMin = min(min(z00, z10), min(z01, z11));
-        float zMax = max(max(z00, z10), max(z01, z11));
-        if (zMin > 0.0 && (zMax - zMin) / zMax < EDGE_REL_THRESHOLD) {
-            shared_corner = true;
-            corner_z = 0.25 * ((z00 + z10) + (z01 + z11));
-        }
-    }
+    float zA, zB, zC, zD;
+    bool all_shared =
+        quad_continuous(z00, z10, z01, zc,  zA) &&
+        quad_continuous(z10, z20, zc,  z21, zB) &&
+        quad_continuous(z01, zc,  z02, z12, zC) &&
+        quad_continuous(zc,  z21, z12, z22, zD);
 
     vec2 uv;
-    if (shared_corner) {
+    float corner_z = zc;
+    if (all_shared) {
+        int vx = px + ((corner.x > 0.0) ? 1 : 0);
+        int vy = py + ((corner.y > 0.0) ? 1 : 0);
         uv = vec2(float(vx), float(vy)) / nf;
+        if (corner.x < 0.0) corner_z = (corner.y < 0.0) ? zA : zC;
+        else                corner_z = (corner.y < 0.0) ? zB : zD;
     } else {
         float half_texel = 0.5 / nf;
-        float expand_fg = half_texel * 1.06;          // silueta en primer plano (nitida)
-        float expand_bg = half_texel + expansion / nf; // fondo detras de silueta (tapa desoclusion)
-        float expand_border = half_texel * 1.35;       // costura entre caras del cubo
-
-        bool vX, vY;
-        float zX = linear_depth_at(ivec2(px + ox, py), n, vX);
-        float zY = linear_depth_at(ivec2(px, py + oy), n, vY);
-
-        float hsX;
-        if (!vX) hsX = expand_border;
-        else if (similar_depth(zc, zX)) hsX = half_texel * 1.04;
-        else if (zX > 0.0 && zX < zc) hsX = expand_bg;
-        else hsX = expand_fg;
-
-        float hsY;
-        if (!vY) hsY = expand_border;
-        else if (similar_depth(zc, zY)) hsY = half_texel * 1.04;
-        else if (zY > 0.0 && zY < zc) hsY = expand_bg;
-        else hsY = expand_fg;
-
-        vec2 center_uv = (vec2(float(px), float(py)) + 0.5) / nf;
-        uv = center_uv + vec2(corner.x * hsX, corner.y * hsY);
+        // En el borde de una cara del cubemap no hay vecinos fuera: se usa un
+        // solape mayor cerca de la camara para no dejar lineas de 1 pixel en la costura.
+        bool face_border = (px == 0 || py == 0 || px == n - 1 || py == n - 1);
+        float seam_pad = mix(1.35, 1.06, clamp(zc / 48.0, 0.0, 1.0));
+        float pad = half_texel * (face_border ? seam_pad : 1.06);
+        uv = center_uv + corner * pad;
     }
 
-    vec3 dir = face_dir(drawFace, uv);
-    vec3 world_pos = faceOrigin + dir * corner_z;
-    vec4 clip = mvp * vec4(world_pos, 1.0);
+    vec3 rel_pos = faceOrigin + face_dir(drawFace, uv) * corner_z;
+    vec4 clip = mvp * vec4(rel_pos, 1.0);
 
-    // Micro-sesgo solo en vertices no compartidos para desempatar siluetas solapadas
-    // sin romper la coincidencia exacta de las esquinas continuas.
-    if (!shared_corner) {
+    if (!all_shared) {
         uint tid = uint(drawFace * (n * n) + py * n + px);
         uint h = (tid * 2654435761u) >> 24u;
-        clip.z += (float(h) / 255.0) * 5.0e-7 * clip.w;
+        clip.z += (float(h) / 255.0) * 3.0e-7 * clip.w;
     }
 
     gl_Position = clip;

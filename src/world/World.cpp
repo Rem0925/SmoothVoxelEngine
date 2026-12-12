@@ -221,9 +221,11 @@ struct Frustum {
     FrustumPlane planes[6];
 };
 
-static Frustum extract_camera_frustum(Camera3D camera) {
+static Frustum extract_camera_frustum(Camera3D camera, float aspect_override = 0.0f) {
     Matrix view = MatrixLookAt(camera.position, camera.target, camera.up);
-    float aspect = (float)GetScreenWidth() / (float)GetScreenHeight();
+    float aspect = (aspect_override > 0.0f)
+        ? aspect_override
+        : ((float)GetScreenWidth() / (float)std::max(1, GetScreenHeight()));
     if (aspect <= 0.0f) aspect = 16.0f / 9.0f;
     Matrix proj = MatrixPerspective(camera.fovy * DEG2RAD, aspect, 0.05f, Config::get_fog_end() + 24.0f);
     Matrix m = MatrixMultiply(view, proj);
@@ -340,10 +342,10 @@ static inline void emit_gpu_buf_masked(const GpuChunkBuf& b, uint8_t sub_mask, i
     flush_run();
 }
 
-void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode) {
+void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode, float aspect_override) {
     rlDrawRenderBatchActive();
 
-    Frustum frustum = extract_camera_frustum(camera);
+    Frustum frustum = extract_camera_frustum(camera, aspect_override);
     Matrix matMVP = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
     float max_draw_dist = Config::get_fog_end() + 24.0f;
     float max_draw_dist_sq = max_draw_dist * max_draw_dist;

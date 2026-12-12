@@ -26,7 +26,7 @@ void main() {
     vec3 col = texelFetch(eyeTex, p, 0).rgb;
     float rawD = texelFetch(eyeDepthTex, p, 0).r;
 
-    if (rawD >= 0.99999) {
+    if (rawD <= 0.00001 || rawD >= 0.99999) {
         // Cielo: pasa solo donde depth == 1.0 y mantiene rawDepth >= 0.99999 para postprocess.fs.
         gl_FragDepth = 0.999995;
     } else {

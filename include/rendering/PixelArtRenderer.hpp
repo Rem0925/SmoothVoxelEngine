@@ -6,7 +6,7 @@
 // Texel splatting con sondas de rejilla, sonda de ojo, capa dinamica y viewmodel.
 //
 // - Sonda de rejilla: cubemap (color+depth) capturada desde el centro de la
-//   celda de 1 bloque que contiene la camara. Ancla los texeles al mundo.
+//   celda de 0.75 bloques que contiene la camara. Ancla los texeles al mundo.
 // - Sonda de ojo: vista actual a baja resolucion (desoclusiones + cielo + depth).
 // - Capa dinamica (`dyn`): mobs, flechas, items tirados, jugador en 3ra persona,
 //   astillas y particulas renderizados a la misma rejilla que la sonda de ojo,
@@ -15,7 +15,7 @@
 //   estable (ligada al FOV base) compuesta antes del HUD.
 class PixelArtRenderer {
 public:
-    using DrawProbeFn = std::function<void(const Camera3D&)>;
+    using DrawProbeFn = std::function<void(const Camera3D&, float)>;
     using DrawFn = std::function<void()>;
 
     bool init(int probe_res);
@@ -30,6 +30,7 @@ public:
 
     // Avanza la sonda, captura caras pendientes y actualiza la sonda de ojo.
     int update(const Camera3D& camera, uint64_t edit_serial, size_t chunk_count,
+               uint64_t world_tick, float light_signature,
                const DrawProbeFn& draw_probe, Color sky_color = BLACK);
 
     // Renderiza entidades dinamicas y particulas en el FBO de baja resolucion
@@ -83,7 +84,7 @@ private:
     };
 
     static constexpr int kNumFaces = 6;
-    static constexpr int kMaxCapturesPerFrame = 2;
+    static constexpr int kMaxCapturesPerFrame = 1;
 
     bool create_target(FaceTarget& target, int w, int h);
     void destroy_target(FaceTarget& target);
@@ -139,6 +140,11 @@ private:
     bool world_state_valid = false;
     bool captured_once = false;
     double recapture_at = 0.0;
+    uint64_t last_tick_seen = 0;
+    float last_light_sig = -1.0f;
+    int idle_face_cursor = 0;
+    int idle_tick_counter = 0;
+    int light_burst = 0;
 
     // Sonda de ojo (vista actual a baja resolucion).
     bool eye_enabled = true;
@@ -149,6 +155,8 @@ private:
     FaceTarget eye = {};
     int eye_w = 0;
     int eye_h = 0;
+    int eye_active_w = 0;
+    int eye_active_h = 0;
     int last_eye_screen_w = 0;
     int last_eye_screen_h = 0;
     Vector3 eye_pos = { 0.0f, 0.0f, 0.0f };
@@ -163,6 +171,8 @@ private:
     FaceTarget dyn = {};
     int dyn_w = 0;
     int dyn_h = 0;
+    int dyn_active_w = 0;
+    int dyn_active_h = 0;
     bool dyn_valid = false;
     bool dyn_has_world_depth = false;
 
@@ -182,7 +192,6 @@ private:
     int loc_near = -1;
     int loc_far = -1;
     int loc_res = -1;
-    int loc_expansion = -1;
     int loc_fade = -1;
     int loc_probe_kind = -1;
     int loc_bayer_scale = -1;

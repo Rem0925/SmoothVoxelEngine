@@ -53,7 +53,8 @@ public:
     ~World();
 
     void update(Vector3 player_pos);
-    void draw(Camera3D camera, bool cam_underwater = false, bool spectator_mode = false);
+    void draw(Camera3D camera, bool cam_underwater = false, bool spectator_mode = false,
+              float aspect_override = 0.0f);
     void save_all();
     void stop_simulation();
 

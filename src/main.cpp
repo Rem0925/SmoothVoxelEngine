@@ -3816,10 +3816,15 @@ int main(int argc, char** argv) {
         }
         int caps_this_frame = 0;
         if (pixel_mode && pixel_art.ready()) {
+            // Radio estable (sin el flicker de la antorcha) para no recapturar cada frame.
+            const float light_sig = dayFactor * 4.0f + rain_k * 2.0f + gs.dyn_light_radius * 0.15f +
+                                    (cam_head_in_water ? 10.0f : 0.0f) + (cam_head_in_lava ? 20.0f : 0.0f);
             caps_this_frame = pixel_art.update(render_cam,
                                 world.edit_serial.load(std::memory_order_relaxed),
                                 world.chunk_count(),
-                                [&](const Camera3D& probe_cam) {
+                                gs.total_ticks,
+                                light_sig,
+                                [&](const Camera3D& probe_cam, float probe_aspect) {
                 SetShaderValue(world.mat_solid.shader, camPosLocSolid, &probe_cam.position, SHADER_UNIFORM_VEC3);
                 SetShaderValue(world.mat_plants.shader, camPosLocPlants, &probe_cam.position, SHADER_UNIFORM_VEC3);
                 SetShaderValue(world.mat_water.shader, camPosLocWater, &probe_cam.position, SHADER_UNIFORM_VEC3);
@@ -3827,7 +3832,7 @@ int main(int argc, char** argv) {
                                     sky_side, sky_top, sky_bottom, skyboxShader, skyboxSunDirLoc, skyboxViewRotLoc, skyboxCamPosLoc,
                                     world.mat_solid, terrainSolidSunDirLoc, world.mat_plants, terrainPlantsSunDirLoc,
                                     world.mat_water, waterSunDirLoc, rain_k);
-                world.draw(probe_cam, cam_head_in_water || cam_head_in_lava, gs.spectator_mode);
+                world.draw(probe_cam, cam_head_in_water || cam_head_in_lava, gs.spectator_mode, probe_aspect);
             }, sky_color);
 
             SetShaderValue(world.mat_solid.shader, camPosLocSolid, &render_cam.position, SHADER_UNIFORM_VEC3);
