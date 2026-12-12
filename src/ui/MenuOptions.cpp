@@ -229,9 +229,6 @@ void MenuOptions::load_settings() {
         if (j.contains("pixel_art_enabled") && j["pixel_art_enabled"].is_boolean()) {
             Config::PIXEL_ART_ENABLED = j["pixel_art_enabled"].get<bool>();
         }
-        if (j.contains("toon_shader_enabled") && j["toon_shader_enabled"].is_boolean()) {
-            Config::TOON_SHADER_ENABLED = j["toon_shader_enabled"].get<bool>();
-        }
         apply_runtime_settings();
     } catch (...) {}
 }
@@ -263,7 +260,6 @@ void MenuOptions::save_settings() {
     j["sfx_volume"]          = AudioManager::get().get_sfx_volume();
     j["ambient_volume"]      = AudioManager::get().get_ambient_volume();
     j["pixel_art_enabled"]   = Config::PIXEL_ART_ENABLED;
-    j["toon_shader_enabled"] = Config::TOON_SHADER_ENABLED;
 
     std::ofstream ofs(SETTINGS_FILE);
     if (ofs.is_open()) {
@@ -398,10 +394,6 @@ void MenuOptions::draw(MenuManager& manager) {
         }
         if (draw_toggle_tile(col0_x, ty3, col_w, btn_h, "Pixel Art 3D (F7)", Config::PIXEL_ART_ENABLED)) {
             Config::PIXEL_ART_ENABLED = !Config::PIXEL_ART_ENABLED;
-            need_save = true;
-        }
-        if (draw_toggle_tile(col1_x, ty3, col_w, btn_h, "Toon Shader (F8)", Config::TOON_SHADER_ENABLED)) {
-            Config::TOON_SHADER_ENABLED = !Config::TOON_SHADER_ENABLED;
             need_save = true;
         }
     } else if (active_tab == 1) {

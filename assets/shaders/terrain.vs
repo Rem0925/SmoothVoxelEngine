@@ -10,6 +10,7 @@ layout(location = 5) in vec2 vertexTexCoord2;
 uniform mat4 mvp;
 uniform float time;
 uniform vec3 cameraPos;
+uniform int pixelArtMode; // 1 = pixel art 3D activo: sin ondeo de hojas/pasto/bloques
 
 out vec2 fragTexCoord;
 out vec2 fragTexCoord2;
@@ -48,9 +49,10 @@ void main()
     outFlamePulse = 0.95 + 0.07 * sin(time * 4.2 + fseed) + 0.04 * sin(time * 7.3 + fseed * 1.6);
 
     vec3 animatedPos = vertexPosition;
+    float windScale = (pixelArtMode == 1) ? 0.0 : 1.0;
     if (waves_pri || waves_sec) {
-        animatedPos.x += sin(time * 0.8 + vertexPosition.y + vertexPosition.z) * 0.15;
-        animatedPos.z += cos(time * 0.6 + vertexPosition.x) * 0.15;
+        animatedPos.x += sin(time * 0.8 + vertexPosition.y + vertexPosition.z) * 0.15 * windScale;
+        animatedPos.z += cos(time * 0.6 + vertexPosition.x) * 0.15 * windScale;
     }
     if (flame_sway && flame_halo) {
         animatedPos.x += sin(time * 2.6 + fseed) * 0.005;
