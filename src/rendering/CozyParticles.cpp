@@ -553,15 +553,21 @@ void CozySystem::draw(Camera3D camera, World& world, float light_intensity,
         rlDrawRenderBatchActive();
         rlDisableDepthMask();
         rlDisableBackfaceCulling();
-        BeginBlendMode(BLEND_ALPHA);
+        rlEnableColorBlend();
+        rlSetBlendFactorsSeparate(RL_SRC_ALPHA, RL_ONE_MINUS_SRC_ALPHA,
+                                  RL_ONE, RL_ONE_MINUS_SRC_ALPHA,
+                                  RL_FUNC_ADD, RL_FUNC_ADD);
+        rlSetBlendMode(RL_BLEND_CUSTOM_SEPARATE);
         rlSetTexture(0);
 
         Vector3 r_horiz = Vector3CrossProduct(fwd, { 0.0f, 1.0f, 0.0f });
         float rlen2 = Vector3LengthSqr(r_horiz);
         r_horiz = (rlen2 > 1e-6f) ? Vector3Scale(r_horiz, 1.0f / std::sqrt(rlen2)) : Vector3{ 1.0f, 0.0f, 0.0f };
-        Vector3 hw = Vector3Scale(r_horiz, 0.011f);
+        float drop_hw = Config::PIXEL_ART_ENABLED ? 0.024f : 0.011f;
+        Vector3 hw = Vector3Scale(r_horiz, drop_hw);
 
-        unsigned char r_alpha = (unsigned char)std::clamp((int)(115.0f * rain_intensity), 0, 255);
+        float alpha_base = Config::PIXEL_ART_ENABLED ? 165.0f : 115.0f;
+        unsigned char r_alpha = (unsigned char)std::clamp((int)(alpha_base * rain_intensity), 0, 255);
         unsigned char r_rgb = (unsigned char)std::clamp((int)(168.0f + 70.0f * light_intensity), 95, 240);
         unsigned char r_g = (unsigned char)std::min(255, r_rgb + 15);
 
@@ -584,7 +590,7 @@ void CozySystem::draw(Camera3D camera, World& world, float light_intensity,
         }
         rlEnd();
         rlDrawRenderBatchActive();
-        EndBlendMode();
+        rlSetBlendMode(RL_BLEND_ALPHA);
         rlEnableBackfaceCulling();
         rlEnableDepthMask();
     }
@@ -595,8 +601,17 @@ void CozySystem::draw(Camera3D camera, World& world, float light_intensity,
         rlDrawRenderBatchActive();
         rlDisableDepthMask();
         rlDisableBackfaceCulling();
-        if (additive_pass) BeginBlendMode(BLEND_ADDITIVE);
-        else BeginBlendMode(BLEND_ALPHA);
+        rlEnableColorBlend();
+        if (additive_pass) {
+            rlSetBlendFactorsSeparate(RL_SRC_ALPHA, RL_ONE,
+                                      RL_ZERO, RL_ONE,
+                                      RL_FUNC_ADD, RL_FUNC_ADD);
+        } else {
+            rlSetBlendFactorsSeparate(RL_SRC_ALPHA, RL_ONE_MINUS_SRC_ALPHA,
+                                      RL_ONE, RL_ONE_MINUS_SRC_ALPHA,
+                                      RL_FUNC_ADD, RL_FUNC_ADD);
+        }
+        rlSetBlendMode(RL_BLEND_CUSTOM_SEPARATE);
 
         for (const auto& p : particles) {
             bool is_add = (p.kind == CozyParticleKind::SPARK || p.kind == CozyParticleKind::STAR);
@@ -689,7 +704,7 @@ void CozySystem::draw(Camera3D camera, World& world, float light_intensity,
         }
         rlSetTexture(0);
         rlDrawRenderBatchActive();
-        EndBlendMode();
+        rlSetBlendMode(RL_BLEND_ALPHA);
         rlEnableBackfaceCulling();
         rlEnableDepthMask();
     };

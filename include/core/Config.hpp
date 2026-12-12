@@ -50,9 +50,10 @@ namespace Config {
     inline bool DYNAMIC_HAND_LIGHT = true;
     inline bool POSTPROCESS_ENABLED = true;
 
-    // Pixel art 3D (texel splatting). F7 lo activa/desactiva en el juego.
+    // Pixel art 3D (texel splatting fijo a 320px, F7) y Toon Shader independiente (F8).
+    inline constexpr int PIXEL_ART_PROBE_RES = 320;
     inline bool PIXEL_ART_ENABLED = true;
-    inline int PIXEL_ART_PROBE_RES = 192;
+    inline bool TOON_SHADER_ENABLED = true;
 
     inline float get_fog_end() {
         return static_cast<float>(RENDER_DISTANCE * CHUNK_SIZE);

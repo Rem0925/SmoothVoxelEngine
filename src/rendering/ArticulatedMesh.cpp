@@ -1,4 +1,5 @@
 #include "rendering/ArticulatedMesh.hpp"
+#include "core/Config.hpp"
 
 #include <raymath.h>
 #include <rlgl.h>
@@ -20,17 +21,26 @@ inline Color shade_art_face(Color base,
                             bool emissive,
                             unsigned char alpha_val) {
     float mul = 1.0f;
+    float tr = 1.0f, tg = 1.0f, tb = 1.0f;
     if (!emissive) {
         float sun_dot = std::max(0.0f, n.x * 0.42f + n.y * 0.78f + n.z * 0.46f);
-        float hemi = 0.56f + 0.24f * n.y + 0.34f * sun_dot;
-        mul = std::clamp(hemi, 0.48f, 1.12f) * light;
+        if (Config::TOON_SHADER_ENABLED) {
+            float td = (sun_dot > 0.55f) ? 1.0f : ((sun_dot > 0.16f) ? 0.55f : 0.0f);
+            float th = (n.y > 0.35f) ? 0.85f : ((n.y > -0.25f) ? 0.50f : 0.15f);
+            mul = std::clamp(0.54f + 0.22f * th + 0.38f * td, 0.46f, 1.12f) * light;
+            if (td > 0.7f)      { tr = 1.05f; tg = 1.02f; tb = 0.94f; }
+            else if (td < 0.2f) { tr = 0.86f; tg = 0.92f; tb = 1.08f; }
+        } else {
+            float hemi = 0.56f + 0.24f * n.y + 0.34f * sun_dot;
+            mul = std::clamp(hemi, 0.48f, 1.12f) * light;
+        }
     } else {
         mul = std::max(0.75f, light);
     }
 
-    float r = static_cast<float>(base.r) * mul;
-    float g = static_cast<float>(base.g) * mul;
-    float b = static_cast<float>(base.b) * mul;
+    float r = static_cast<float>(base.r) * mul * tr;
+    float g = static_cast<float>(base.g) * mul * tg;
+    float b = static_cast<float>(base.b) * mul * tb;
     if (hurt_mix > 1.0f) {
         float w = std::clamp(hurt_mix - 1.0f, 0.0f, 1.0f);
         r = r + (255.0f - r) * w;

@@ -23,6 +23,7 @@ uniform float rainFactor;
 uniform vec3 dynLightPos;
 uniform vec3 dynLightColor;
 uniform float dynLightRadius;
+uniform int toonMode;
 
 // Color de salida
 out vec4 finalColor;
@@ -140,8 +141,16 @@ void main()
     float diff = max(dot(surfNormal, lightDir), 0.0);
     float backFill = max(dot(surfNormal, -lightDir), 0.0) * 0.38;
     float hemi = surfNormal.y * 0.5 + 0.5;
-    float sunFacetShade = 0.72 + 0.28 * max(diff, backFill * 0.55 + hemi * 0.35);
-    sunFacetShade = mix(sunFacetShade, 0.78 + 0.14 * hemi, rf * 0.75);
+    float sunFacetShade;
+    if (toonMode == 1) {
+        float toonDiff = smoothstep(0.12, 0.22, diff) * 0.55 + smoothstep(0.56, 0.66, diff) * 0.45;
+        float toonFill = smoothstep(0.25, 0.65, hemi) * 0.28 + backFill * 0.35;
+        sunFacetShade = 0.64 + 0.36 * max(toonDiff, toonFill);
+        sunFacetShade = mix(sunFacetShade, 0.76 + 0.16 * smoothstep(0.25, 0.75, hemi), rf * 0.75);
+    } else {
+        sunFacetShade = 0.72 + 0.28 * max(diff, backFill * 0.55 + hemi * 0.35);
+        sunFacetShade = mix(sunFacetShade, 0.78 + 0.14 * hemi, rf * 0.75);
+    }
 
     // 1. Luz Solar modulada por el ciclo día/noche con respuesta perceptual suave y nubosidad
     float sunAltitude = clamp(sunDir.y * 1.2 + 0.3, 0.05, 1.0) * (1.0 - rf * 0.45);
@@ -164,6 +173,10 @@ void main()
     // 3. Luz Total Combinada (con rebote hemisférico suave en cuevas)
     float ambientCave = 0.155 + 0.025 * hemi;
     float voxelLight = clamp(max(max(sunLight, totalBlockLight), ambientCave), 0.0, 1.0);
+    if (toonMode == 1) {
+        float vl = voxelLight * 5.0;
+        voxelLight = clamp((floor(vl) + smoothstep(0.30, 0.70, fract(vl))) / 5.0, 0.16, 1.0);
+    }
 
     // 4. Oclusión Ambiental
     float ao = (fragLightAO.x > 0.01) ? fragLightAO.x : 1.0;
@@ -171,11 +184,18 @@ void main()
     // 5. Iluminación final modulada
     float lighting = facetShade * mix(0.65, 1.0, ao) * voxelLight;
 
-    // Tinte cálido para antorchas, rebote de cielo y tinte nublado en lluvia (preservando luz dinámica/antorchas)
+    // Tinte cálido para antorchas, rebote de cielo y tinte nublado en lluvia
     vec3 torchWarmth = mix(vec3(1.0, 0.95, 0.85), dynLightColor, clamp(dynLight * 1.35, 0.0, 1.0));
     vec3 shadowSkyBounce = mix(vec3(0.88, 0.94, 1.04), vec3(1.0), clamp(sunLight * 1.8 + totalBlockLight, 0.0, 1.0));
     vec3 rainTint = mix(vec3(1.0), vec3(0.84, 0.90, 0.98), rf * 0.65);
     vec3 finalTint = mix(blockColor * shadowSkyBounce * rainTint, blockColor * torchWarmth, clamp(totalBlockLight, 0.0, 0.55));
+
+    if (toonMode == 1) {
+        float litBand = clamp(max(sunLight * (0.45 + 0.55 * diff), totalBlockLight), 0.0, 1.0);
+        finalTint *= mix(vec3(0.85, 0.91, 1.08), vec3(1.06, 1.03, 0.95), smoothstep(0.22, 0.68, litBand));
+        float texLuma = dot(blendedTex.rgb, vec3(0.2126, 0.7152, 0.0722));
+        blendedTex.rgb = mix(vec3(texLuma), blendedTex.rgb, mix(1.12, 0.92, rf));
+    }
 
     // Apply vertex color, lighting, and diffuse
     vec4 colorNoAlpha = vec4(finalTint * lighting, 1.0);

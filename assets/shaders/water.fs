@@ -20,6 +20,7 @@ uniform float rainFactor;
 uniform vec3 dynLightPos;
 uniform vec3 dynLightColor;
 uniform float dynLightRadius;
+uniform int toonMode;
 
 out vec4 finalColor;
 
@@ -203,6 +204,10 @@ void main()
 
     float tShallow = smoothstep(0.0, 0.90, waterDepth);
     float tDeep    = smoothstep(0.70, 2.85, waterDepth);
+    if (toonMode == 1) {
+        tShallow = smoothstep(0.28, 0.44, tShallow);
+        tDeep    = smoothstep(0.36, 0.54, tDeep);
+    }
     vec3 waterRGB  = mix(shallowCol, mix(midCol, deepCol, tDeep), tShallow);
     if (isSideWall) {
         waterRGB = vec3(0.32, 0.79, 0.94);
@@ -216,8 +221,9 @@ void main()
 
     // Cintas estilizadas de agua conectadas (se desvanecen con la distancia)
     if (!isSideWall) {
-        waterRGB *= mix(0.95, 1.04, swell);
-        waterRGB = mix(waterRGB, vec3(0.62, 0.93, 1.0), ribbon * 0.13 * detailFade * smoothstep(0.12, 0.42, shoreDist));
+        waterRGB *= (toonMode == 1) ? 1.0 : mix(0.95, 1.04, swell);
+        float ribbonFactor = (toonMode == 1) ? (smoothstep(0.35, 0.55, ribbon) * 0.22) : (ribbon * 0.13);
+        waterRGB = mix(waterRGB, vec3(0.68, 0.95, 1.0), ribbonFactor * detailFade * smoothstep(0.12, 0.42, shoreDist));
     }
 
     float ndotl = clamp(dot(perturbedN, sun) * 0.24 + 0.84, 0.65, 1.06);
@@ -225,6 +231,9 @@ void main()
     vec3 halfVec = normalize(sun + toCam);
     float sunVis = clamp(sun.y * 2.0, 0.0, 1.0) * voxelSun * litAmount * (1.0 - rf * 0.92);
     float softSpec = pow(max(dot(perturbedN, halfVec), 0.0), 64.0) * 0.22 * sunVis;
+    if (toonMode == 1) {
+        softSpec = smoothstep(0.05, 0.10, softSpec) * 0.34 * sunVis;
+    }
 
     // Espuma continua pegada a la curva real de la orilla (SDF) + segundo aro fino roto
     float nShore = vnoise(wp * 0.60 + vec2(time * 0.16, -time * 0.13));
@@ -241,6 +250,9 @@ void main()
 
     float waterfallFoam = isSideWall ? clamp(ribbon * 0.30 + 0.10, 0.0, 0.42) * litAmount : 0.0;
     float foamMask = clamp(max(primaryFoam * 0.95, secondaryFoam) + waterfallFoam, 0.0, 0.96) * litAmount;
+    if (toonMode == 1) {
+        foamMask = smoothstep(0.24, 0.48, foamMask) * 0.94 * litAmount;
+    }
 
     vec3 skyReflect = mix(waterRGB, max(fogColor, vec3(0.24, 0.52, 0.78)), fresnel * 0.28);
     vec3 litWater = skyReflect * ndotl * envLight;

@@ -542,6 +542,9 @@ int main(int argc, char** argv) {
     int terrainPlantsRainLoc = GetShaderLocation(terrainPlantsShader, "rainFactor");
     int waterSunDirLoc = GetShaderLocation(waterShader, "sunDir");
     int waterRainLoc = GetShaderLocation(waterShader, "rainFactor");
+    int terrainSolidToonLoc = GetShaderLocation(terrainSolidShader, "toonMode");
+    int terrainPlantsToonLoc = GetShaderLocation(terrainPlantsShader, "toonMode");
+    int waterToonLoc = GetShaderLocation(waterShader, "toonMode");
     int atlasGridLocSolid = GetShaderLocation(terrainSolidShader, "atlasGrid");
 
     int dynLightPosLocSolid = GetShaderLocation(terrainSolidShader, "dynLightPos");
@@ -2653,10 +2656,11 @@ int main(int argc, char** argv) {
                     ? "Pixel art 3D activado (F7)"
                     : "Pixel art 3D desactivado (F7)");
             } else if (IsKeyPressed(KEY_F8)) {
-                bool eye_on = pixel_art.toggle_eye();
-                chat.add_message(eye_on
-                    ? "Sonda de ojo activada (F8)"
-                    : "Sonda de ojo desactivada (F8)");
+                Config::TOON_SHADER_ENABLED = !Config::TOON_SHADER_ENABLED;
+                pixel_art.invalidate();
+                chat.add_message(Config::TOON_SHADER_ENABLED
+                    ? "Toon Shader activado (F8)"
+                    : "Toon Shader desactivado (F8)");
             } else if (IsKeyPressed(KEY_F9)) {
                 gs.show_chunks = !gs.show_chunks;
                 chat.add_message(gs.show_chunks ? "Limites de chunks visibles" : "Limites de chunks ocultos");
@@ -3595,6 +3599,16 @@ int main(int argc, char** argv) {
         if (terrainSolidRainLoc >= 0) SetShaderValue(world.mat_solid.shader, terrainSolidRainLoc, &rain_k, SHADER_UNIFORM_FLOAT);
         if (terrainPlantsRainLoc >= 0) SetShaderValue(world.mat_plants.shader, terrainPlantsRainLoc, &rain_k, SHADER_UNIFORM_FLOAT);
         if (waterRainLoc >= 0) SetShaderValue(world.mat_water.shader, waterRainLoc, &rain_k, SHADER_UNIFORM_FLOAT);
+
+        int toon_mode_u = Config::TOON_SHADER_ENABLED ? 1 : 0;
+        if (terrainSolidToonLoc >= 0) SetShaderValue(world.mat_solid.shader, terrainSolidToonLoc, &toon_mode_u, SHADER_UNIFORM_INT);
+        if (terrainPlantsToonLoc >= 0) SetShaderValue(world.mat_plants.shader, terrainPlantsToonLoc, &toon_mode_u, SHADER_UNIFORM_INT);
+        if (waterToonLoc >= 0) SetShaderValue(world.mat_water.shader, waterToonLoc, &toon_mode_u, SHADER_UNIFORM_INT);
+        static bool last_toon_state = Config::TOON_SHADER_ENABLED;
+        if (last_toon_state != Config::TOON_SHADER_ENABLED) {
+            last_toon_state = Config::TOON_SHADER_ENABLED;
+            pixel_art.invalidate();
+        }
 
         // Luz dinamica sostenida en la mano (Antorcha, Lava, Cubeta de Lava, Horno, Pasto con Luciernagas)
         float want_dyn_rad = 0.0f;

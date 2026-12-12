@@ -229,8 +229,8 @@ void MenuOptions::load_settings() {
         if (j.contains("pixel_art_enabled") && j["pixel_art_enabled"].is_boolean()) {
             Config::PIXEL_ART_ENABLED = j["pixel_art_enabled"].get<bool>();
         }
-        if (j.contains("pixel_art_probe_res") && j["pixel_art_probe_res"].is_number_integer()) {
-            Config::PIXEL_ART_PROBE_RES = std::clamp(j["pixel_art_probe_res"].get<int>(), 64, 384);
+        if (j.contains("toon_shader_enabled") && j["toon_shader_enabled"].is_boolean()) {
+            Config::TOON_SHADER_ENABLED = j["toon_shader_enabled"].get<bool>();
         }
         apply_runtime_settings();
     } catch (...) {}
@@ -263,7 +263,7 @@ void MenuOptions::save_settings() {
     j["sfx_volume"]          = AudioManager::get().get_sfx_volume();
     j["ambient_volume"]      = AudioManager::get().get_ambient_volume();
     j["pixel_art_enabled"]   = Config::PIXEL_ART_ENABLED;
-    j["pixel_art_probe_res"] = Config::PIXEL_ART_PROBE_RES;
+    j["toon_shader_enabled"] = Config::TOON_SHADER_ENABLED;
 
     std::ofstream ofs(SETTINGS_FILE);
     if (ofs.is_open()) {
@@ -400,13 +400,8 @@ void MenuOptions::draw(MenuManager& manager) {
             Config::PIXEL_ART_ENABLED = !Config::PIXEL_ART_ENABLED;
             need_save = true;
         }
-        std::string pa_res_lbl = TextFormat("Res. Pixel Art: %d px", Config::PIXEL_ART_PROBE_RES);
-        if (draw_btn(pa_res_lbl.c_str(), col1_x, ty3, col_w, btn_h, 14, Config::PIXEL_ART_ENABLED)) {
-            if (Config::PIXEL_ART_PROBE_RES < 144) Config::PIXEL_ART_PROBE_RES = 160;
-            else if (Config::PIXEL_ART_PROBE_RES < 176) Config::PIXEL_ART_PROBE_RES = 192;
-            else if (Config::PIXEL_ART_PROBE_RES < 224) Config::PIXEL_ART_PROBE_RES = 256;
-            else if (Config::PIXEL_ART_PROBE_RES < 288) Config::PIXEL_ART_PROBE_RES = 320;
-            else Config::PIXEL_ART_PROBE_RES = 128;
+        if (draw_toggle_tile(col1_x, ty3, col_w, btn_h, "Toon Shader (F8)", Config::TOON_SHADER_ENABLED)) {
+            Config::TOON_SHADER_ENABLED = !Config::TOON_SHADER_ENABLED;
             need_save = true;
         }
     } else if (active_tab == 1) {

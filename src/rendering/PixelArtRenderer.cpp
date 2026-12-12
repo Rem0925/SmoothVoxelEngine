@@ -91,7 +91,8 @@ void main() {
     float d = texelFetch(dynDepthTex, p, 0).r;
     float wd = (hasWorldDepth != 0) ? texelFetch(worldDepthTex, p, 0).r : 0.99999;
 
-    bool wroteDepth = (d < wd);
+    const float DEPTH_EPS = 1.0e-5;
+    bool wroteDepth = (d + DEPTH_EPS < wd);
     bool isOpaque = wroteDepth && (col.a >= 0.98);
 
     if (passKind == 0) {
@@ -727,6 +728,8 @@ void PixelArtRenderer::render_dynamic(const Camera3D& camera, int screen_w, int 
 
     rlSetClipPlanes(kProbeNear, Config::get_far_clip());
     BeginTextureMode(rt);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    rlEnableDepthMask();
     ClearBackground(BLANK);
 
     if (use_eye_depth) {
@@ -791,6 +794,8 @@ void PixelArtRenderer::render_viewmodel(int screen_w, int screen_h, const DrawFn
 
     rlSetClipPlanes(0.01, 1000.0);
     BeginTextureMode(rt);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    rlEnableDepthMask();
     ClearBackground(BLANK);
     rlEnableColorBlend();
     rlSetBlendFactorsSeparate(RL_SRC_ALPHA, RL_ONE_MINUS_SRC_ALPHA,
@@ -906,6 +911,10 @@ void PixelArtRenderer::draw_dynamic_overlay(int screen_w, int screen_h) {
     const int dep_unit = 1;
     const int wdep_unit = 2;
 
+    // Configurar el blend premultiplicado ANTES de enlazar shader y VAO
+    rlSetBlendFactors(RL_ONE, RL_ONE_MINUS_SRC_ALPHA, RL_FUNC_ADD);
+    rlSetBlendMode(RL_BLEND_CUSTOM);
+
     rlEnableShader(dyn_shader.id);
     if (loc_dyn_res >= 0) {
         float r[2] = { static_cast<float>(dyn_w), static_cast<float>(dyn_h) };
@@ -932,7 +941,7 @@ void PixelArtRenderer::draw_dynamic_overlay(int screen_w, int screen_h) {
     rlDisableBackfaceCulling();
     rlEnableVertexArray(vao);
 
-    // Pase A: geometria dinamica opaca (escribe depth en scene_rt para bloom/god rays/highlight)
+    // Pase A: geometria dinamica opaca (escribe depth en scene_rt)
     int pass0 = 0;
     if (loc_dyn_pass >= 0) rlSetUniform(loc_dyn_pass, &pass0, SHADER_UNIFORM_INT, 1);
     rlDisableColorBlend();
@@ -941,14 +950,12 @@ void PixelArtRenderer::draw_dynamic_overlay(int screen_w, int screen_h) {
     glDepthFunc(has_wd ? GL_ALWAYS : GL_LEQUAL);
     rlDrawVertexArray(0, 3);
 
-    // Pase B: particulas, fuego, capa externa de slimes y astillas semitransparentes
+    // Pase B: particulas, fuego, capa externa del Slime y astillas semitransparentes
     int pass1 = 1;
     if (loc_dyn_pass >= 0) rlSetUniform(loc_dyn_pass, &pass1, SHADER_UNIFORM_INT, 1);
     rlDisableDepthTest();
     rlDisableDepthMask();
     rlEnableColorBlend();
-    rlSetBlendFactors(RL_ONE, RL_ONE_MINUS_SRC_ALPHA, RL_FUNC_ADD);
-    rlSetBlendMode(RL_BLEND_CUSTOM);
     rlDrawVertexArray(0, 3);
 
     rlDisableVertexArray();
