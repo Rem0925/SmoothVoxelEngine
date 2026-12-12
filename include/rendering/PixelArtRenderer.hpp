@@ -3,20 +3,20 @@
 #include <cstdint>
 #include <functional>
 
-// Texel splatting con sondas de rejilla y de ojo.
+// Texel splatting con sondas de rejilla, sonda de ojo, capa dinamica y viewmodel.
 //
 // - Sonda de rejilla: cubemap (color+depth) capturada desde el centro de la
 //   celda de 1 bloque que contiene la camara. Ancla los texeles al mundo.
-// - Doble buffer + crossfade: al cruzar de celda se captura la sonda nueva
-//   mientras se sigue mostrando la vieja; al terminar, ambas se mezclan con un
-//   patron Bayer 4x4 escalado al tamano de texel durante `blend_duration`.
-// - Sonda de ojo: render de la vista actual a baja resolucion desde la camara.
-//   Se dibuja despues de los splats con profundidad sesgada para rellenar
-//   desoclusiones, objetos cercanos ocluidos desde la sonda y el cielo,
-//   manteniendo profundidad valida para mobs, particulas y postprocesado.
+// - Sonda de ojo: vista actual a baja resolucion (desoclusiones + cielo + depth).
+// - Capa dinamica (`dyn`): mobs, flechas, items tirados, jugador en 3ra persona,
+//   astillas y particulas renderizados a la misma rejilla que la sonda de ojo,
+//   con oclusion exacta contra `eye.depth` y composicion alfa premultiplicada.
+// - Capa de primera persona (`vm`): mano y objeto sostenido a baja resolucion
+//   estable (ligada al FOV base) compuesta antes del HUD.
 class PixelArtRenderer {
 public:
     using DrawProbeFn = std::function<void(const Camera3D&)>;
+    using DrawFn = std::function<void()>;
 
     bool init(int probe_res);
     void shutdown();
@@ -29,12 +29,24 @@ public:
     void reset();
 
     // Avanza la sonda, captura caras pendientes y actualiza la sonda de ojo.
-    // Devuelve cuantas caras capturo.
     int update(const Camera3D& camera, uint64_t edit_serial, size_t chunk_count,
                const DrawProbeFn& draw_probe, Color sky_color = BLACK);
 
-    // Proyecta la sonda sobre el framebuffer activo (dentro de BeginMode3D).
+    // Renderiza entidades dinamicas y particulas en el FBO de baja resolucion
+    // (llamar DESPUES de update() y ANTES de abrir scene_rt / BeginDrawing()).
+    void render_dynamic(const Camera3D& camera, int screen_w, int screen_h,
+                        const DrawFn& draw_dynamic);
+
+    // Renderiza la mano y objeto en 1ra persona en su FBO de baja resolucion
+    // (llamar ANTES de abrir scene_rt / BeginDrawing()).
+    void render_viewmodel(int screen_w, int screen_h, const DrawFn& draw_vm);
+    void clear_viewmodel() { vm_valid = false; }
+
+    // Proyecta mundo + sonda de ojo + capa dinamica dentro de BeginMode3D.
     void render(const Camera3D& camera, int screen_w, int screen_h);
+
+    // Dibuja el viewmodel pixelado sobre la pantalla (dentro de BeginDrawing, antes del HUD).
+    void draw_viewmodel_overlay(int screen_w, int screen_h);
 
     // DEBUG: vuelca las 6 caras actuales a PNG (para diagnosticos).
     void debug_dump_faces(const char* prefix);
@@ -86,8 +98,10 @@ private:
     bool update_eye(const Camera3D& camera, const DrawProbeFn& draw_probe,
                     double now, Color sky_color);
 
+    void seed_dyn_depth_from_eye();
     void draw_probe_background(const Camera3D& camera, const Matrix& mvp);
     void draw_eye_background(int screen_w, int screen_h, float far_clip);
+    void draw_dynamic_overlay(int screen_w, int screen_h);
     void draw_splat_set(int set, int probe_kind, const Camera3D& camera, float aspect);
 
     bool initialized = false;
@@ -145,6 +159,21 @@ private:
     double eye_min_interval = 0.0;
     size_t last_eye_ms_value = 0;
 
+    // Capa dinamica (mobs, items, particulas, jugador en 3ra persona).
+    FaceTarget dyn = {};
+    int dyn_w = 0;
+    int dyn_h = 0;
+    bool dyn_valid = false;
+    bool dyn_has_world_depth = false;
+
+    // Capa de primera persona (mano y objeto sostenido).
+    FaceTarget vm = {};
+    int vm_w = 0;
+    int vm_h = 0;
+    int last_vm_screen_w = 0;
+    int last_vm_screen_h = 0;
+    bool vm_valid = false;
+
     // Shader de splatting (1 cara por draw call: 2 samplers, cero ramificacion).
     Shader shader = { 0 };
     int loc_mvp = -1;
@@ -175,6 +204,19 @@ private:
     int loc_eye_screen = -1;
     int loc_eye_near = -1;
     int loc_eye_far = -1;
+
+    // Shaders internos en memoria: copia de depth (eye -> dyn) y composicion de dyn.
+    Shader depth_seed_shader = { 0 };
+    int loc_seed_depth = -1;
+
+    Shader dyn_shader = { 0 };
+    int loc_dyn_color = -1;
+    int loc_dyn_depth = -1;
+    int loc_dyn_world_depth = -1;
+    int loc_dyn_res = -1;
+    int loc_dyn_screen = -1;
+    int loc_dyn_pass = -1;
+    int loc_dyn_has_world_depth = -1;
 
     unsigned int vao = 0;
 

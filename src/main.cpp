@@ -3645,7 +3645,163 @@ int main(int argc, char** argv) {
         world.mat_water.maps[MATERIAL_MAP_DIFFUSE].color = { 255, 255, 255, 200 };
         world.mat_plants.maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
 
-        // ==================== PIXEL ART 3D (texel splatting) ====================
+        auto draw_dynamic_world = [&]() {
+            item_drops.draw(spritesheet, light_intensity, partial_ticks);
+            mob_system.draw(render_cam, world, light_intensity, partial_ticks, dyn_light_pos, gs.dyn_light_col, eff_dyn_rad);
+
+            if (gs.camera_mode != 0 && !gs.spectator_mode) {
+                Vector3 feet_p = { render_pos.x, render_pos.y + render_step - Config::PLAYER_EYE_HEIGHT, render_pos.z };
+                int pwx = (int)std::round(feet_p.x);
+                int pwy = std::clamp((int)std::round(feet_p.y + 0.9f), 0, Config::GRID_Y - 1);
+                int pwz = (int)std::round(feet_p.z);
+                uint8_t raw_pl = world.get_light(pwx, pwy, pwz);
+                float psun = (static_cast<float>(VoxelLighting::get_sunlight(raw_pl)) / 15.0f) * light_intensity;
+                float pblk = static_cast<float>(VoxelLighting::get_blocklight(raw_pl)) / 15.0f;
+                float pdyn = (eff_dyn_rad > 0.2f) ? std::min(0.95f, eff_dyn_rad * 0.09f) : 0.0f;
+                float plit = std::clamp(std::max({ psun, pblk, pdyn }), 0.16f, 1.0f);
+
+                auto ang_diff_r = [](float a, float b) -> float {
+                    float d = a - b;
+                    while (d > 180.0f) d -= 360.0f;
+                    while (d < -180.0f) d += 360.0f;
+                    return d;
+                };
+                float tp_byaw = gs.prev_body_yaw + ang_diff_r(gs.body_yaw, gs.prev_body_yaw) * partial_ticks;
+                float tp_hyaw = std::atan2(cam_forward.x, cam_forward.z) * RAD2DEG;
+                float tp_hpitch = std::asin(std::clamp(cam_forward.y, -1.0f, 1.0f)) * RAD2DEG;
+                float hurt_u_tp = (gs.hurt_flash_timer > 0.0f) ? (gs.hurt_flash_timer / 0.25f) : 0.0f;
+
+                ThirdPersonPlayerParams tpp = {
+                    feet_p, tp_byaw, tp_hyaw, tp_hpitch, render_walk_phase, render_walk_amt,
+                    plit, hurt_u_tp, gs.is_dead, gs.is_grounded, render_crouch
+                };
+                DrawThirdPersonPlayer(tpp, g_viewmodel_state, ui, spritesheet, spritesheet_items);
+            }
+
+            // Astillas/partículas 3D (texturizadas para bloques/plantas y flat-shaded para mobs)
+            if (!mining_chips.empty()) {
+                rlEnableDepthTest();
+                rlEnableDepthMask();
+                rlDisableBackfaceCulling();
+                unsigned int cur_tex = 999999u;
+                for (const auto& chip : mining_chips) {
+                    unsigned int want_tex = (chip.textured && spritesheet.id != 0) ? spritesheet.id : 0u;
+                    if (want_tex != cur_tex) {
+                        rlDrawRenderBatchActive();
+                        rlSetTexture(want_tex);
+                        cur_tex = want_tex;
+                    }
+                    Vector3 cpos = Vector3Lerp(chip.prev_pos, chip.pos, partial_ticks);
+                    float t = chip.age / chip.life;
+                    float s = 1.0f - t * 0.55f;
+                    float hx = chip.scale.x * s * 0.5f;
+                    float hy = chip.scale.y * s * 0.5f;
+                    float hz = chip.scale.z * s * 0.5f;
+                    unsigned char alpha = (unsigned char)(255.0f * (1.0f - t * t));
+                    auto shade = [&](float mul) -> Color {
+                        return Color{
+                            (unsigned char)std::clamp((int)(chip.col.r * light_intensity * mul), 0, 255),
+                            (unsigned char)std::clamp((int)(chip.col.g * light_intensity * mul), 0, 255),
+                            (unsigned char)std::clamp((int)(chip.col.b * light_intensity * mul), 0, 255),
+                            alpha
+                        };
+                    };
+                    Color c_top = shade(1.08f);
+                    Color c_fb  = shade(0.90f);
+                    Color c_lr  = shade(0.78f);
+                    Color c_bot = shade(0.62f);
+                    float u0 = chip.uv0.x, v0 = chip.uv0.y;
+                    float u1 = chip.uv1.x, v1 = chip.uv1.y;
+
+                    rlPushMatrix();
+                        rlTranslatef(cpos.x, cpos.y, cpos.z);
+                        rlRotatef(chip.rot, 0.35f, 1.0f, 0.25f);
+                        rlBegin(RL_QUADS);
+                            rlColor4ub(c_top.r, c_top.g, c_top.b, c_top.a);
+                            rlTexCoord2f(u0, v0); rlVertex3f(-hx,  hy, -hz);
+                            rlTexCoord2f(u0, v1); rlVertex3f(-hx,  hy,  hz);
+                            rlTexCoord2f(u1, v1); rlVertex3f( hx,  hy,  hz);
+                            rlTexCoord2f(u1, v0); rlVertex3f( hx,  hy, -hz);
+
+                            rlColor4ub(c_bot.r, c_bot.g, c_bot.b, c_bot.a);
+                            rlTexCoord2f(u0, v1); rlVertex3f(-hx, -hy,  hz);
+                            rlTexCoord2f(u0, v0); rlVertex3f(-hx, -hy, -hz);
+                            rlTexCoord2f(u1, v0); rlVertex3f( hx, -hy, -hz);
+                            rlTexCoord2f(u1, v1); rlVertex3f( hx, -hy,  hz);
+
+                            rlColor4ub(c_fb.r, c_fb.g, c_fb.b, c_fb.a);
+                            rlTexCoord2f(u0, v1); rlVertex3f(-hx, -hy,  hz);
+                            rlTexCoord2f(u1, v1); rlVertex3f( hx, -hy,  hz);
+                            rlTexCoord2f(u1, v0); rlVertex3f( hx,  hy,  hz);
+                            rlTexCoord2f(u0, v0); rlVertex3f(-hx,  hy,  hz);
+
+                            rlTexCoord2f(u1, v1); rlVertex3f( hx, -hy, -hz);
+                            rlTexCoord2f(u0, v1); rlVertex3f(-hx, -hy, -hz);
+                            rlTexCoord2f(u0, v0); rlVertex3f(-hx,  hy, -hz);
+                            rlTexCoord2f(u1, v0); rlVertex3f( hx,  hy, -hz);
+
+                            rlColor4ub(c_lr.r, c_lr.g, c_lr.b, c_lr.a);
+                            rlTexCoord2f(u1, v1); rlVertex3f( hx, -hy,  hz);
+                            rlTexCoord2f(u0, v1); rlVertex3f( hx, -hy, -hz);
+                            rlTexCoord2f(u0, v0); rlVertex3f( hx,  hy, -hz);
+                            rlTexCoord2f(u1, v0); rlVertex3f( hx,  hy,  hz);
+
+                            rlTexCoord2f(u0, v1); rlVertex3f(-hx, -hy, -hz);
+                            rlTexCoord2f(u1, v1); rlVertex3f(-hx, -hy,  hz);
+                            rlTexCoord2f(u1, v0); rlVertex3f(-hx,  hy,  hz);
+                            rlTexCoord2f(u0, v0); rlVertex3f(-hx,  hy, -hz);
+                        rlEnd();
+                    rlPopMatrix();
+                }
+                rlDrawRenderBatchActive();
+                rlSetTexture(0);
+                rlEnableBackfaceCulling();
+            }
+
+            g_cozy_system.draw(render_cam, world, light_intensity, dyn_light_pos, gs.dyn_light_col, eff_dyn_rad);
+
+            // Onda / destello volumetrico breve al romper un bloque
+            if (!break_bursts.empty()) {
+                rlSetTexture(0);
+                rlDisableDepthMask();
+                rlEnableColorBlend();
+                rlSetLineWidth(2.0f);
+                for (const auto& bb : break_bursts) {
+                    float u = std::clamp(bb.age / std::max(0.01f, bb.life), 0.0f, 1.0f);
+                    float ease = 1.0f - (1.0f - u) * (1.0f - u);
+                    float r = bb.max_radius * (0.35f + 0.65f * ease);
+                    float a = (1.0f - u) * (1.0f - u);
+                    Color wc = Color{
+                        static_cast<unsigned char>(std::min(255, (int)bb.col.r + 55)),
+                        static_cast<unsigned char>(std::min(255, (int)bb.col.g + 55)),
+                        static_cast<unsigned char>(std::min(255, (int)bb.col.b + 55)),
+                        static_cast<unsigned char>(210.0f * a)
+                    };
+                    rlPushMatrix();
+                        rlTranslatef(bb.pos.x, bb.pos.y, bb.pos.z);
+                        rlBegin(RL_LINES);
+                            rlColor4ub(wc.r, wc.g, wc.b, wc.a);
+                            rlVertex3f(-r, -r,  r); rlVertex3f( r, -r,  r);
+                            rlVertex3f( r, -r,  r); rlVertex3f( r,  r,  r);
+                            rlVertex3f( r,  r,  r); rlVertex3f(-r,  r,  r);
+                            rlVertex3f(-r,  r,  r); rlVertex3f(-r, -r,  r);
+                            rlVertex3f(-r, -r, -r); rlVertex3f( r, -r, -r);
+                            rlVertex3f( r, -r, -r); rlVertex3f( r,  r, -r);
+                            rlVertex3f( r,  r, -r); rlVertex3f(-r,  r, -r);
+                            rlVertex3f(-r,  r, -r); rlVertex3f(-r, -r, -r);
+                            rlVertex3f(-r, -r,  r); rlVertex3f(-r, -r, -r);
+                            rlVertex3f( r, -r,  r); rlVertex3f( r, -r, -r);
+                            rlVertex3f( r,  r,  r); rlVertex3f( r,  r, -r);
+                            rlVertex3f(-r,  r,  r); rlVertex3f(-r,  r, -r);
+                        rlEnd();
+                    rlPopMatrix();
+                }
+                rlSetLineWidth(1.0f);
+                rlEnableDepthMask();
+            }
+        };
+
+        // ==================== PIXEL ART 3D (texel splatting + dinamicos + viewmodel) ====================
         bool pixel_mode = Config::PIXEL_ART_ENABLED && !pixel_art_init_failed;
         if (pixel_mode && pixel_art.ready() && pixel_art.probe_resolution() != Config::PIXEL_ART_PROBE_RES) {
             pixel_art.shutdown();
@@ -3678,6 +3834,27 @@ int main(int argc, char** argv) {
             SetShaderValue(world.mat_plants.shader, camPosLocPlants, &render_cam.position, SHADER_UNIFORM_VEC3);
             SetShaderValue(world.mat_water.shader, camPosLocWater, &render_cam.position, SHADER_UNIFORM_VEC3);
 
+            // Actualizar/renderizar viewmodel antes de dinamicos (3ra persona lee swing_timer)
+            if (!gs.spectator_mode && !ui.is_open && !chat.is_open) {
+                if (gs.camera_mode == 0) {
+                    pixel_art.render_viewmodel(sw_rt, sh_rt, [&]() {
+                        DrawFirstPersonViewmodel(g_viewmodel_state, ui, spritesheet, spritesheet_items, light_intensity,
+                                                 gs.is_mining, gs.mining_progress, gs.is_grounded, GetFrameTime(),
+                                                 attack_charge, true, render_walk_phase, render_walk_amt, render_crouch);
+                    });
+                } else {
+                    pixel_art.clear_viewmodel();
+                    DrawFirstPersonViewmodel(g_viewmodel_state, ui, spritesheet, spritesheet_items, light_intensity,
+                                             gs.is_mining, gs.mining_progress, gs.is_grounded, GetFrameTime(),
+                                             attack_charge, false, render_walk_phase, render_walk_amt, render_crouch);
+                }
+            } else {
+                pixel_art.clear_viewmodel();
+            }
+
+            // Renderizar mobs, items, 3ra persona, astillas y particulas a baja resolucion
+            pixel_art.render_dynamic(render_cam, sw_rt, sh_rt, draw_dynamic_world);
+
             static double last_face_dump = -1.0;
             if (std::getenv("SVE_PIXELART_DUMP") && GetTime() - last_face_dump > 8.0) {
                 last_face_dump = GetTime();
@@ -3706,8 +3883,6 @@ int main(int argc, char** argv) {
         BeginMode3D(render_cam);
 
         if (pixel_mode && pixel_art.ready()) {
-            // Mundo y cielo vienen horneados en la sonda; las entidades dinamicas
-            // se siguen dibujando a resolucion completa (fase 0).
             pixel_art.render(render_cam, sw_rt, sh_rt);
         } else {
             DrawCelestialScene(render_cam, gs.day_time, light_intensity, tex_sun, tex_moon, tex_clouds,
@@ -3716,159 +3891,7 @@ int main(int argc, char** argv) {
                                world.mat_water, waterSunDirLoc, rain_k);
 
             world.draw(render_cam, cam_head_in_water || cam_head_in_lava, gs.spectator_mode);
-        }
-        item_drops.draw(spritesheet, light_intensity, partial_ticks);
-        mob_system.draw(render_cam, world, light_intensity, partial_ticks, dyn_light_pos, gs.dyn_light_col, eff_dyn_rad);
-
-        if (gs.camera_mode != 0 && !gs.spectator_mode) {
-            Vector3 feet_p = { render_pos.x, render_pos.y + render_step - Config::PLAYER_EYE_HEIGHT, render_pos.z };
-            int pwx = (int)std::round(feet_p.x);
-            int pwy = std::clamp((int)std::round(feet_p.y + 0.9f), 0, Config::GRID_Y - 1);
-            int pwz = (int)std::round(feet_p.z);
-            uint8_t raw_pl = world.get_light(pwx, pwy, pwz);
-            float psun = (static_cast<float>(VoxelLighting::get_sunlight(raw_pl)) / 15.0f) * light_intensity;
-            float pblk = static_cast<float>(VoxelLighting::get_blocklight(raw_pl)) / 15.0f;
-            float pdyn = (eff_dyn_rad > 0.2f) ? std::min(0.95f, eff_dyn_rad * 0.09f) : 0.0f;
-            float plit = std::clamp(std::max({ psun, pblk, pdyn }), 0.16f, 1.0f);
-
-            auto ang_diff_r = [](float a, float b) -> float {
-                float d = a - b;
-                while (d > 180.0f) d -= 360.0f;
-                while (d < -180.0f) d += 360.0f;
-                return d;
-            };
-            float tp_byaw = gs.prev_body_yaw + ang_diff_r(gs.body_yaw, gs.prev_body_yaw) * partial_ticks;
-            float tp_hyaw = std::atan2(cam_forward.x, cam_forward.z) * RAD2DEG;
-            float tp_hpitch = std::asin(std::clamp(cam_forward.y, -1.0f, 1.0f)) * RAD2DEG;
-            float hurt_u_tp = (gs.hurt_flash_timer > 0.0f) ? (gs.hurt_flash_timer / 0.25f) : 0.0f;
-
-            ThirdPersonPlayerParams tpp = {
-                feet_p, tp_byaw, tp_hyaw, tp_hpitch, render_walk_phase, render_walk_amt,
-                plit, hurt_u_tp, gs.is_dead, gs.is_grounded, render_crouch
-            };
-            DrawThirdPersonPlayer(tpp, g_viewmodel_state, ui, spritesheet, spritesheet_items);
-        }
-
-        // Astillas/partículas 3D (texturizadas para bloques/plantas y flat-shaded para mobs)
-        if (!mining_chips.empty()) {
-            rlEnableDepthTest();
-            rlEnableDepthMask();
-            rlDisableBackfaceCulling();
-            unsigned int cur_tex = 999999u;
-            for (const auto& chip : mining_chips) {
-                unsigned int want_tex = (chip.textured && spritesheet.id != 0) ? spritesheet.id : 0u;
-                if (want_tex != cur_tex) {
-                    rlDrawRenderBatchActive();
-                    rlSetTexture(want_tex);
-                    cur_tex = want_tex;
-                }
-                Vector3 cpos = Vector3Lerp(chip.prev_pos, chip.pos, partial_ticks);
-                float t = chip.age / chip.life;
-                float s = 1.0f - t * 0.55f;
-                float hx = chip.scale.x * s * 0.5f;
-                float hy = chip.scale.y * s * 0.5f;
-                float hz = chip.scale.z * s * 0.5f;
-                unsigned char alpha = (unsigned char)(255.0f * (1.0f - t * t));
-                auto shade = [&](float mul) -> Color {
-                    return Color{
-                        (unsigned char)std::clamp((int)(chip.col.r * light_intensity * mul), 0, 255),
-                        (unsigned char)std::clamp((int)(chip.col.g * light_intensity * mul), 0, 255),
-                        (unsigned char)std::clamp((int)(chip.col.b * light_intensity * mul), 0, 255),
-                        alpha
-                    };
-                };
-                Color c_top = shade(1.08f);
-                Color c_fb  = shade(0.90f);
-                Color c_lr  = shade(0.78f);
-                Color c_bot = shade(0.62f);
-                float u0 = chip.uv0.x, v0 = chip.uv0.y;
-                float u1 = chip.uv1.x, v1 = chip.uv1.y;
-
-                rlPushMatrix();
-                    rlTranslatef(cpos.x, cpos.y, cpos.z);
-                    rlRotatef(chip.rot, 0.35f, 1.0f, 0.25f);
-                    rlBegin(RL_QUADS);
-                        rlColor4ub(c_top.r, c_top.g, c_top.b, c_top.a);
-                        rlTexCoord2f(u0, v0); rlVertex3f(-hx,  hy, -hz);
-                        rlTexCoord2f(u0, v1); rlVertex3f(-hx,  hy,  hz);
-                        rlTexCoord2f(u1, v1); rlVertex3f( hx,  hy,  hz);
-                        rlTexCoord2f(u1, v0); rlVertex3f( hx,  hy, -hz);
-
-                        rlColor4ub(c_bot.r, c_bot.g, c_bot.b, c_bot.a);
-                        rlTexCoord2f(u0, v1); rlVertex3f(-hx, -hy,  hz);
-                        rlTexCoord2f(u0, v0); rlVertex3f(-hx, -hy, -hz);
-                        rlTexCoord2f(u1, v0); rlVertex3f( hx, -hy, -hz);
-                        rlTexCoord2f(u1, v1); rlVertex3f( hx, -hy,  hz);
-
-                        rlColor4ub(c_fb.r, c_fb.g, c_fb.b, c_fb.a);
-                        rlTexCoord2f(u0, v1); rlVertex3f(-hx, -hy,  hz);
-                        rlTexCoord2f(u1, v1); rlVertex3f( hx, -hy,  hz);
-                        rlTexCoord2f(u1, v0); rlVertex3f( hx,  hy,  hz);
-                        rlTexCoord2f(u0, v0); rlVertex3f(-hx,  hy,  hz);
-
-                        rlTexCoord2f(u1, v1); rlVertex3f( hx, -hy, -hz);
-                        rlTexCoord2f(u0, v1); rlVertex3f(-hx, -hy, -hz);
-                        rlTexCoord2f(u0, v0); rlVertex3f(-hx,  hy, -hz);
-                        rlTexCoord2f(u1, v0); rlVertex3f( hx,  hy, -hz);
-
-                        rlColor4ub(c_lr.r, c_lr.g, c_lr.b, c_lr.a);
-                        rlTexCoord2f(u1, v1); rlVertex3f( hx, -hy,  hz);
-                        rlTexCoord2f(u0, v1); rlVertex3f( hx, -hy, -hz);
-                        rlTexCoord2f(u0, v0); rlVertex3f( hx,  hy, -hz);
-                        rlTexCoord2f(u1, v0); rlVertex3f( hx,  hy,  hz);
-
-                        rlTexCoord2f(u0, v1); rlVertex3f(-hx, -hy, -hz);
-                        rlTexCoord2f(u1, v1); rlVertex3f(-hx, -hy,  hz);
-                        rlTexCoord2f(u1, v0); rlVertex3f(-hx,  hy,  hz);
-                        rlTexCoord2f(u0, v0); rlVertex3f(-hx,  hy, -hz);
-                    rlEnd();
-                rlPopMatrix();
-            }
-            rlDrawRenderBatchActive();
-            rlSetTexture(0);
-            rlEnableBackfaceCulling();
-        }
-
-        g_cozy_system.draw(render_cam, world, light_intensity, dyn_light_pos, gs.dyn_light_col, eff_dyn_rad);
-
-        // Onda / destello volumetrico breve al romper un bloque
-        if (!break_bursts.empty()) {
-            rlSetTexture(0);
-            rlDisableDepthMask();
-            rlEnableColorBlend();
-            rlSetLineWidth(2.0f);
-            for (const auto& bb : break_bursts) {
-                float u = std::clamp(bb.age / std::max(0.01f, bb.life), 0.0f, 1.0f);
-                float ease = 1.0f - (1.0f - u) * (1.0f - u);
-                float r = bb.max_radius * (0.35f + 0.65f * ease);
-                float a = (1.0f - u) * (1.0f - u);
-                Color wc = Color{
-                    static_cast<unsigned char>(std::min(255, (int)bb.col.r + 55)),
-                    static_cast<unsigned char>(std::min(255, (int)bb.col.g + 55)),
-                    static_cast<unsigned char>(std::min(255, (int)bb.col.b + 55)),
-                    static_cast<unsigned char>(210.0f * a)
-                };
-                rlPushMatrix();
-                    rlTranslatef(bb.pos.x, bb.pos.y, bb.pos.z);
-                    rlBegin(RL_LINES);
-                        rlColor4ub(wc.r, wc.g, wc.b, wc.a);
-                        rlVertex3f(-r, -r,  r); rlVertex3f( r, -r,  r);
-                        rlVertex3f( r, -r,  r); rlVertex3f( r,  r,  r);
-                        rlVertex3f( r,  r,  r); rlVertex3f(-r,  r,  r);
-                        rlVertex3f(-r,  r,  r); rlVertex3f(-r, -r,  r);
-                        rlVertex3f(-r, -r, -r); rlVertex3f( r, -r, -r);
-                        rlVertex3f( r, -r, -r); rlVertex3f( r,  r, -r);
-                        rlVertex3f( r,  r, -r); rlVertex3f(-r,  r, -r);
-                        rlVertex3f(-r,  r, -r); rlVertex3f(-r, -r, -r);
-                        rlVertex3f(-r, -r,  r); rlVertex3f(-r, -r, -r);
-                        rlVertex3f( r, -r,  r); rlVertex3f( r, -r, -r);
-                        rlVertex3f( r,  r,  r); rlVertex3f( r,  r, -r);
-                        rlVertex3f(-r,  r,  r); rlVertex3f(-r,  r, -r);
-                    rlEnd();
-                rlPopMatrix();
-            }
-            rlSetLineWidth(1.0f);
-            rlEnableDepthMask();
+            draw_dynamic_world();
         }
 
         if (gs.show_chunks) {
@@ -3967,7 +3990,15 @@ int main(int argc, char** argv) {
         // === PRIMERA PERSONA: MANO Y OBJETO EN MANO (VIEWMODEL 3D fuera del SSAO/FBO) ===
         rlSetClipPlanes(0.01, 1000.0);
         if (!gs.spectator_mode && !ui.is_open && !chat.is_open) {
-            DrawFirstPersonViewmodel(g_viewmodel_state, ui, spritesheet, spritesheet_items, light_intensity, gs.is_mining, gs.mining_progress, gs.is_grounded, GetFrameTime(), attack_charge, gs.camera_mode == 0, render_walk_phase, render_walk_amt, render_crouch);
+            if (pixel_mode && pixel_art.ready()) {
+                // En 1ra persona el FBO `vm` ya se renderizo a baja resolucion antes
+                // del pase de escena; en 3ra persona solo se actualizo el estado.
+                if (gs.camera_mode == 0) {
+                    pixel_art.draw_viewmodel_overlay(sw_rt, sh_rt);
+                }
+            } else {
+                DrawFirstPersonViewmodel(g_viewmodel_state, ui, spritesheet, spritesheet_items, light_intensity, gs.is_mining, gs.mining_progress, gs.is_grounded, GetFrameTime(), attack_charge, gs.camera_mode == 0, render_walk_phase, render_walk_amt, render_crouch);
+            }
         }
 
         int cam_x = (int)std::floor(camera.position.x + 0.5f);
