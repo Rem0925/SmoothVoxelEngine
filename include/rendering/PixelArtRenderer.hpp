@@ -17,6 +17,7 @@ class PixelArtRenderer {
 public:
     using DrawProbeFn = std::function<void(const Camera3D&, float)>;
     using DrawFn = std::function<void()>;
+    using SanitizeOriginFn = std::function<Vector3(Vector3, Vector3)>;
 
     bool init(int probe_res);
     void shutdown();
@@ -28,10 +29,13 @@ public:
     // Reinicia el estado de sondas sin destruir FBOs (cambio de mundo / respawn).
     void reset();
 
+    void set_sun_dir(Vector3 dir) { sun_dir_world = dir; }
+
     // Avanza la sonda, captura caras pendientes y actualiza la sonda de ojo.
     int update(const Camera3D& camera, uint64_t edit_serial, size_t chunk_count,
                uint64_t world_tick, float light_signature,
-               const DrawProbeFn& draw_probe, Color sky_color = BLACK);
+               const DrawProbeFn& draw_probe, Color sky_color = BLACK,
+               const SanitizeOriginFn& sanitize_origin = nullptr);
 
     // Renderiza entidades dinamicas y particulas en el FBO de baja resolucion
     // (llamar DESPUES de update() y ANTES de abrir scene_rt / BeginDrawing()).
@@ -57,6 +61,7 @@ public:
         eye_enabled = !eye_enabled;
         eye_valid = false;
         eye_stale = true;
+        eye_ready_mask = 0;
         return eye_enabled;
     }
     bool eye_enabled_now() const { return eye_enabled; }
@@ -68,7 +73,7 @@ public:
     size_t last_eye_ms() const { return last_eye_ms_value; }
     float blend_progress() const { return fade_t; }
     int phase_id() const { return static_cast<int>(phase); }
-    bool eye_active() const { return eye_enabled && eye_valid; }
+    bool eye_active() const { return eye_enabled && eye_valid && eye_ready_mask != 0; }
 
 private:
     struct FaceTarget {
@@ -92,18 +97,19 @@ private:
                       const DrawProbeFn& draw_probe, Color sky_color);
 
     Vector3 snap_origin(const Vector3& p) const;
-    void update_desired_origin(const Camera3D& camera);
+    void update_desired_origin(const Camera3D& camera, const SanitizeOriginFn& sanitize_origin);
     uint32_t visible_face_mask(Vector3 origin, const Camera3D& camera, float aspect) const;
+    uint32_t eye_frustum_face_mask(const Camera3D& camera, float aspect) const;
     void capture_order(const Camera3D& camera, int out_order[6]) const;
 
-    bool update_eye(const Camera3D& camera, const DrawProbeFn& draw_probe,
+    bool update_eye(const Camera3D& camera, float aspect, const DrawProbeFn& draw_probe,
                     double now, Color sky_color);
 
-    void seed_dyn_depth_from_eye();
+    void seed_dyn_depth_from_eye(const Camera3D& camera, int target_w, int target_h);
     void draw_probe_background(const Camera3D& camera, const Matrix& mvp);
-    void draw_eye_background(int screen_w, int screen_h, float far_clip);
-    void draw_dynamic_overlay(int screen_w, int screen_h);
+    void draw_dynamic_overlay(const Camera3D& camera, int screen_w, int screen_h);
     void draw_splat_set(int set, int probe_kind, const Camera3D& camera, float aspect);
+    void draw_eye_splats(const Camera3D& camera, float aspect);
 
     bool initialized = false;
     int res = 0;
@@ -145,24 +151,17 @@ private:
     int idle_face_cursor = 0;
     int idle_tick_counter = 0;
     int light_burst = 0;
+    Vector3 sun_dir_world = { 0.557086f, 0.742781f, -0.371391f };
 
-    // Sonda de ojo (vista actual a baja resolucion).
+    // Sonda de ojo (cubemap 6 caras a resolucion de sonda centrada en la camara).
     bool eye_enabled = true;
     bool eye_valid = false;
     bool eye_stale = true;
     float blend_duration = 0.5f;
     bool blend_use_speed = true;
-    FaceTarget eye = {};
-    int eye_w = 0;
-    int eye_h = 0;
-    int eye_active_w = 0;
-    int eye_active_h = 0;
-    int last_eye_screen_w = 0;
-    int last_eye_screen_h = 0;
+    FaceTarget eye_faces[kNumFaces] = {};
+    uint8_t eye_ready_mask = 0;
     Vector3 eye_pos = { 0.0f, 0.0f, 0.0f };
-    Vector3 eye_fwd = { 0.0f, 0.0f, 1.0f };
-    Vector3 eye_up = { 0.0f, 1.0f, 0.0f };
-    float eye_fovy = 90.0f;
     double last_eye_time = -1.0;
     double eye_min_interval = 0.0;
     size_t last_eye_ms_value = 0;
@@ -195,6 +194,7 @@ private:
     int loc_fade = -1;
     int loc_probe_kind = -1;
     int loc_bayer_scale = -1;
+    int loc_sun_dir = -1;
     int loc_color = -1;
     int loc_depth = -1;
 
@@ -205,27 +205,34 @@ private:
     int loc_bg_res = -1;
     int loc_bg_color[kNumFaces] = { -1, -1, -1, -1, -1, -1 };
 
-    // Pase de sonda de ojo: color + depth sesgado -> pantalla.
-    Shader eye_shader = { 0 };
-    int loc_eye_tex = -1;
-    int loc_eye_depth = -1;
-    int loc_eye_res = -1;
-    int loc_eye_screen = -1;
-    int loc_eye_near = -1;
-    int loc_eye_far = -1;
-
-    // Shaders internos en memoria: copia de depth (eye -> dyn) y composicion de dyn.
+    // Shaders internos en memoria: copia de depth (cubemap -> dyn), composicion dyn y vm.
     Shader depth_seed_shader = { 0 };
-    int loc_seed_depth = -1;
+    int loc_seed_inv_vp = -1;
+    int loc_seed_fwd = -1;
+    int loc_seed_near = -1;
+    int loc_seed_far = -1;
+    int loc_seed_res = -1;
+    int loc_seed_depth[kNumFaces] = { -1, -1, -1, -1, -1, -1 };
 
     Shader dyn_shader = { 0 };
     int loc_dyn_color = -1;
     int loc_dyn_depth = -1;
-    int loc_dyn_world_depth = -1;
+    int loc_dyn_world_depth[kNumFaces] = { -1, -1, -1, -1, -1, -1 };
+    int loc_dyn_inv_vp = -1;
+    int loc_dyn_fwd = -1;
+    int loc_dyn_near = -1;
+    int loc_dyn_far = -1;
+    int loc_dyn_probe_res = -1;
     int loc_dyn_res = -1;
     int loc_dyn_screen = -1;
     int loc_dyn_pass = -1;
     int loc_dyn_has_world_depth = -1;
+
+    Shader vm_shader = { 0 };
+    int loc_vm_color = -1;
+    int loc_vm_depth = -1;
+    int loc_vm_res = -1;
+    int loc_vm_screen = -1;
 
     unsigned int vao = 0;
 

@@ -462,7 +462,17 @@ static Texture2D get_block_crack_tex(int stage) {
     return stages[s_idx];
 }
 
-static void draw_box_crack_overlay(Vector3 center, Vector3 size, float mp, Vector3 cam_pos, Vector3 sun_dir, float light_intensity) {
+static void apply_bh_blend(bool pixel_art_pass) {
+    rlEnableColorBlend();
+    if (pixel_art_pass) {
+        rlSetBlendFactorsSeparate(RL_SRC_ALPHA, RL_ONE_MINUS_SRC_ALPHA,
+                                  RL_ONE, RL_ONE_MINUS_SRC_ALPHA,
+                                  RL_FUNC_ADD, RL_FUNC_ADD);
+        rlSetBlendMode(RL_BLEND_CUSTOM_SEPARATE);
+    }
+}
+
+static void draw_box_crack_overlay(Vector3 center, Vector3 size, float mp, Vector3 cam_pos, Vector3 sun_dir, float light_intensity, bool pixel_art_pass) {
     if (mp <= 0.02f) return;
     int stage = std::clamp(static_cast<int>(mp * 10.0f), 0, 9);
     Texture2D ctex = get_block_crack_tex(stage);
@@ -488,7 +498,7 @@ static void draw_box_crack_overlay(Vector3 center, Vector3 size, float mp, Vecto
     rlDrawRenderBatchActive();
     rlDisableDepthTest();
     rlDisableBackfaceCulling();
-    rlEnableColorBlend();
+    apply_bh_blend(pixel_art_pass);
     if (cs.ready) {
         BeginShaderMode(cs.shader);
         Vector3 zero_off = { 0.0f, 0.0f, 0.0f };
@@ -520,7 +530,10 @@ static void draw_box_crack_overlay(Vector3 center, Vector3 size, float mp, Vecto
     rlEnd();
     rlDrawRenderBatchActive();
     rlSetTexture(0);
-    if (cs.ready) EndShaderMode();
+    if (cs.ready) {
+        EndShaderMode();
+        apply_bh_blend(pixel_art_pass);
+    }
     rlEnableBackfaceCulling();
     rlEnableDepthTest();
 }
@@ -575,7 +588,7 @@ static void draw_facing_marker(int bx, int by, int bz, uint8_t rot, Color col, V
 
 static void draw_construction_guide(BlockShape shape, int bx, int by, int bz, uint8_t rot, float mp,
                                     Color wire_col, Color face_col, Vector3 hit_pt, Vector3 cam_pos, bool is_placing,
-                                    Vector3 sun_dir, float light_intensity) {
+                                    Vector3 sun_dir, float light_intensity, bool pixel_art_pass) {
     float inflate = is_placing ? 0.002f : 0.008f;
     float bias = is_placing ? 0.004f : 0.012f;
 
@@ -586,7 +599,7 @@ static void draw_construction_guide(BlockShape shape, int bx, int by, int bz, ui
         }
         draw_box_edges_front(c, box_sz, wire_col, cam_pos, bias);
         if (!is_placing && mp > 0.02f) {
-            draw_box_crack_overlay(c, box_sz, mp, cam_pos, sun_dir, light_intensity);
+            draw_box_crack_overlay(c, box_sz, mp, cam_pos, sun_dir, light_intensity, pixel_art_pass);
         }
     };
 
@@ -735,14 +748,14 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
     }
     if (!is_valid_tool || !p.ray_hit_valid) return;
 
-    BeginMode3D(p.camera);
+    if (!p.pixel_art_pass) BeginMode3D(p.camera);
     rlEnableDepthTest();
     glDepthFunc(GL_LEQUAL);
     rlDisableDepthMask();
     rlDisableBackfaceCulling();
+    apply_bh_blend(p.pixel_art_pass);
     rlSetTexture(0);
-    rlEnableColorBlend();
-    rlSetLineWidth(2.0f);
+    rlSetLineWidth(p.pixel_art_pass ? 1.0f : 2.0f);
 
     if (p.plant_hit && p.plant_hit->hit && p.ui.selected_slot == 0) {
         const auto& ph = *p.plant_hit;
@@ -761,7 +774,11 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
         rlEnableDepthTest();
         rlEnableDepthMask();
         rlEnableBackfaceCulling();
-        EndMode3D();
+        if (!p.pixel_art_pass) {
+            EndMode3D();
+        } else {
+            apply_bh_blend(true);
+        }
         return;
     }
 
@@ -857,15 +874,15 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
             draw_cardinal_face_highlight(p.target_solid, diff, Color{205, 248, 228, 36}, p.camera.position, 0.008f);
         }
 
-        draw_construction_guide(shape, bx, by, bz, place_rot, 0.0f, wire_col, face_col, p.hit, p.camera.position, true, p.sun_dir, p.light_intensity);
+        draw_construction_guide(shape, bx, by, bz, place_rot, 0.0f, wire_col, face_col, p.hit, p.camera.position, true, p.sun_dir, p.light_intensity, p.pixel_art_pass);
     } else if (is_construction_targeted) {
         float mp = std::clamp(p.mining_progress, 0.0f, 1.0f);
-        rlSetLineWidth(2.0f + mp * 0.8f);
+        rlSetLineWidth(p.pixel_art_pass ? 1.0f : (2.0f + mp * 0.8f));
         Color wire_col = Color{ 240, 246, 255, 210 };
         Color face_col = (mp > 0.01f) ? Color{ 255, 255, 255, 0 } : Color{ 235, 245, 255, 16 };
 
         auto shape = BLOCKS.at(target_b).shape;
-        draw_construction_guide(shape, bx, by, bz, target_rot, mp, wire_col, face_col, p.hit, p.camera.position, false, p.sun_dir, p.light_intensity);
+        draw_construction_guide(shape, bx, by, bz, target_rot, mp, wire_col, face_col, p.hit, p.camera.position, false, p.sun_dir, p.light_intensity, p.pixel_art_pass);
     } else {
         std::vector<float> d_before(size_x * size_y * size_z, -1.0f);
         for (int dx = off_min_x; dx <= off_max_x; dx++) {
@@ -1437,7 +1454,7 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
 
         auto draw_edge_group = [&](Color col, float width, float bias, auto pred) {
             rlDrawRenderBatchActive();
-            rlSetLineWidth(width);
+            rlSetLineWidth(p.pixel_art_pass ? 1.0f : width);
             rlBegin(RL_LINES);
             rlColor4ub(col.r, col.g, col.b, col.a);
             for (const auto& edge : clean_edges) {
@@ -1460,7 +1477,7 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
 
             if (density_mode && !hammer_border_pts.empty()) {
                 rlDrawRenderBatchActive();
-                rlSetLineWidth(2.6f + mp * 0.8f);
+                rlSetLineWidth(p.pixel_art_pass ? 1.0f : (2.6f + mp * 0.8f));
                 rlBegin(RL_LINES);
                 rlColor4ub(wire_col.r, wire_col.g, wire_col.b, wire_col.a);
                 for (size_t i = 0; i + 1 < hammer_border_pts.size(); ++i) {
@@ -1491,7 +1508,7 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
 
                 auto draw_flat_grid = [&](Color lc, float width) {
                     rlDrawRenderBatchActive();
-                    rlSetLineWidth(width);
+                    rlSetLineWidth(p.pixel_art_pass ? 1.0f : width);
                     rlBegin(RL_LINES);
                     rlColor4ub(lc.r, lc.g, lc.b, lc.a);
                     rlVertex3f(q0.x, q0.y, q0.z); rlVertex3f(q1.x, q1.y, q1.z);
@@ -1543,7 +1560,7 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
                 rlDrawRenderBatchActive();
                 rlDisableDepthTest();
                 rlDisableBackfaceCulling();
-                rlEnableColorBlend();
+                apply_bh_blend(p.pixel_art_pass);
                 if (cs.ready) {
                     BeginShaderMode(cs.shader);
                     if (cs.sunDirLoc >= 0) SetShaderValue(cs.shader, cs.sunDirLoc, &p.sun_dir, SHADER_UNIFORM_VEC3);
@@ -1584,7 +1601,10 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
                 rlEnd();
                 rlDrawRenderBatchActive();
                 rlSetTexture(0);
-                if (cs.ready) EndShaderMode();
+                if (cs.ready) {
+                    EndShaderMode();
+                    apply_bh_blend(p.pixel_art_pass);
+                }
                 rlEnableBackfaceCulling();
             }
             rlEnableDepthTest();
@@ -1607,5 +1627,9 @@ void DrawBlockHighlight(const BlockHighlightParams& p) {
     rlEnableDepthTest();
     rlEnableDepthMask();
     rlEnableBackfaceCulling();
-    EndMode3D();
+    if (!p.pixel_art_pass) {
+        EndMode3D();
+    } else {
+        apply_bh_blend(true);
+    }
 }

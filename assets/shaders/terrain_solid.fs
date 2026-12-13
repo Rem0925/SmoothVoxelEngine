@@ -23,6 +23,7 @@ uniform float rainFactor;
 uniform vec3 dynLightPos;
 uniform vec3 dynLightColor;
 uniform float dynLightRadius;
+uniform int pixelArtMode;
 
 // Color de salida
 out vec4 finalColor;
@@ -36,6 +37,13 @@ vec4 samplePixelAA(sampler2D tex, vec2 uvRaw, vec2 grid) {
     vec2 cellIdx = floor(cellUV);
     vec2 localUV = cellUV - cellIdx;
     vec2 tilePixels = max(floor(texSize / g + 0.5), vec2(1.0));
+    ivec2 maxLocal = ivec2(tilePixels) - ivec2(1);
+    ivec2 tileOrigin = ivec2(floor(cellIdx * tilePixels + 0.5));
+
+    if (pixelArtMode == 1) {
+        ivec2 nearest = clamp(ivec2(floor(localUV * tilePixels)), ivec2(0), maxLocal);
+        return texelFetch(tex, tileOrigin + nearest, 0);
+    }
 
     vec2 p = localUV * tilePixels - 0.5;
     vec2 ip = floor(p);
@@ -43,12 +51,10 @@ vec4 samplePixelAA(sampler2D tex, vec2 uvRaw, vec2 grid) {
     vec2 fw = clamp(fwidth(uvRaw * texSize), vec2(1e-4), vec2(1.0));
     vec2 w = clamp((fp - 0.5) / fw + 0.5, 0.0, 1.0);
 
-    ivec2 maxLocal = ivec2(tilePixels) - ivec2(1);
     ivec2 c00 = clamp(ivec2(ip), ivec2(0), maxLocal);
     ivec2 c10 = clamp(ivec2(ip) + ivec2(1, 0), ivec2(0), maxLocal);
     ivec2 c01 = clamp(ivec2(ip) + ivec2(0, 1), ivec2(0), maxLocal);
     ivec2 c11 = clamp(ivec2(ip) + ivec2(1, 1), ivec2(0), maxLocal);
-    ivec2 tileOrigin = ivec2(floor(cellIdx * tilePixels + 0.5));
 
     vec4 t00 = texelFetch(tex, tileOrigin + c00, 0);
     vec4 t10 = texelFetch(tex, tileOrigin + c10, 0);
@@ -141,7 +147,7 @@ void main()
         float noiseOffset = (noise - 0.5) * 0.6;
         float edgeVal = (baseWeight + noiseOffset) - 0.5;
         float edgeAA = clamp(fwidth(edgeVal) * 1.25, 0.004, 0.020);
-        float blendFactor = smoothstep(-edgeAA, edgeAA, edgeVal);
+        float blendFactor = (pixelArtMode == 1) ? step(0.0, edgeVal) : smoothstep(-edgeAA, edgeAA, edgeVal);
 
         blendedTex = mix(texSecondary, texPrimary, blendFactor);
         vec3 tintPri = (outFoliageFlags.x > 0.5) ? fragColor.rgb : vec3(1.0);
@@ -155,8 +161,12 @@ void main()
     float diff = max(dot(surfNormal, lightDir), 0.0);
     float backFill = max(dot(surfNormal, -lightDir), 0.0) * 0.38;
     float hemi = surfNormal.y * 0.5 + 0.5;
-    float toonDiff = smoothstep(0.12, 0.22, diff) * 0.55 + smoothstep(0.56, 0.66, diff) * 0.45;
-    float toonFill = smoothstep(0.25, 0.65, hemi) * 0.28 + backFill * 0.35;
+    float toonDiff = (pixelArtMode == 1)
+        ? (step(0.17, diff) * 0.55 + step(0.61, diff) * 0.45)
+        : (smoothstep(0.12, 0.22, diff) * 0.55 + smoothstep(0.56, 0.66, diff) * 0.45);
+    float toonFill = (pixelArtMode == 1)
+        ? (step(0.45, hemi) * 0.28 + step(0.14, backFill) * 0.12)
+        : (smoothstep(0.25, 0.65, hemi) * 0.28 + backFill * 0.35);
     float sunFacetShade = 0.64 + 0.36 * max(toonDiff, toonFill);
     sunFacetShade = mix(sunFacetShade, 0.76 + 0.16 * smoothstep(0.25, 0.75, hemi), rf * 0.75);
 

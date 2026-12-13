@@ -43,28 +43,98 @@ constexpr float kProbeFov = 90.0f;
 constexpr float kEditSettleDelay = 0.14f;
 constexpr float kChunkSettleDelay = 0.45f;
 
-constexpr float kGridStep = 0.75f;
+constexpr float kGridStep = 1.0f;
 constexpr float kTeleportSnapDist = 4.0f;
 constexpr double kEyeIdleRefresh = 0.50;
 
 const char* kFullscreenTriVs = R"GLSL(
 #version 330
+out vec2 vNdc;
 void main() {
     vec2 p;
     if (gl_VertexID == 0)      p = vec2(-1.0, -1.0);
     else if (gl_VertexID == 1) p = vec2( 3.0, -1.0);
     else                       p = vec2(-1.0,  3.0);
+    vNdc = p;
     gl_Position = vec4(p, 0.0, 1.0);
 }
 )GLSL";
 
 const char* kDepthSeedFs = R"GLSL(
 #version 330
-uniform sampler2D depthTex;
+in vec2 vNdc;
+uniform mat4 invViewProj;
+uniform vec3 camFwd;
+uniform float probeNear;
+uniform float probeFar;
+uniform int probeRes;
+uniform sampler2D depthTex0;
+uniform sampler2D depthTex1;
+uniform sampler2D depthTex2;
+uniform sampler2D depthTex3;
+uniform sampler2D depthTex4;
+uniform sampler2D depthTex5;
 out vec4 finalColor;
+
+vec3 dir_to_face_uv(vec3 dir) {
+    vec3 a = abs(dir);
+    float face;
+    float u;
+    float v;
+    if (a.x >= a.y && a.x >= a.z) {
+        if (dir.x > 0.0) { face = 0.0; u = -dir.z / a.x; v = -dir.y / a.x; }
+        else             { face = 1.0; u =  dir.z / a.x; v = -dir.y / a.x; }
+    } else if (a.y >= a.x && a.y >= a.z) {
+        if (dir.y > 0.0) { face = 2.0; u =  dir.x / a.y; v =  dir.z / a.y; }
+        else             { face = 3.0; u =  dir.x / a.y; v = -dir.z / a.y; }
+    } else {
+        if (dir.z > 0.0) { face = 4.0; u =  dir.x / a.z; v = -dir.y / a.z; }
+        else             { face = 5.0; u = -dir.x / a.z; v = -dir.y / a.z; }
+    }
+    return vec3(face, u * 0.5 + 0.5, v * 0.5 + 0.5);
+}
+
+float read_face_depth(int face, ivec2 p) {
+    if (face == 0) return texelFetch(depthTex0, p, 0).r;
+    if (face == 1) return texelFetch(depthTex1, p, 0).r;
+    if (face == 2) return texelFetch(depthTex2, p, 0).r;
+    if (face == 3) return texelFetch(depthTex3, p, 0).r;
+    if (face == 4) return texelFetch(depthTex4, p, 0).r;
+    return texelFetch(depthTex5, p, 0).r;
+}
+
 void main() {
-    ivec2 p = ivec2(gl_FragCoord.xy);
-    gl_FragDepth = texelFetch(depthTex, p, 0).r;
+    vec4 farPoint = invViewProj * vec4(vNdc, 1.0, 1.0);
+    vec3 ray = normalize(farPoint.xyz / farPoint.w);
+    vec3 fuv = dir_to_face_uv(ray);
+    int face = int(fuv.x + 0.5);
+    int n = max(probeRes, 1);
+    int px = clamp(int(fuv.y * float(n)), 0, n - 1);
+    int py = clamp(int(fuv.z * float(n)), 0, n - 1);
+
+    float df = read_face_depth(face, ivec2(px, py));
+    if (df >= 0.99999) {
+        gl_FragDepth = 0.99999;
+        finalColor = vec4(0.0);
+        return;
+    }
+
+    float ndc_f = df * 2.0 - 1.0;
+    float z_face = (2.0 * probeNear * probeFar) /
+                   max(probeFar + probeNear - ndc_f * (probeFar - probeNear), 1e-4);
+    vec3 a = abs(ray);
+    float maxComp = max(a.x, max(a.y, a.z));
+    vec3 p_rel = (ray / max(maxComp, 1e-5)) * z_face;
+    float z_cam = dot(p_rel, camFwd);
+    if (z_cam <= probeNear) {
+        gl_FragDepth = 0.0;
+    } else if (z_cam >= probeFar) {
+        gl_FragDepth = 0.99999;
+    } else {
+        float z_ndc = (probeFar + probeNear - (2.0 * probeNear * probeFar) / z_cam) /
+                      max(probeFar - probeNear, 1e-4);
+        gl_FragDepth = clamp(z_ndc * 0.5 + 0.5, 0.0, 0.99999);
+    }
     finalColor = vec4(0.0);
 }
 )GLSL";
@@ -73,22 +143,148 @@ const char* kDynCompositeFs = R"GLSL(
 #version 330
 uniform sampler2D dynColorTex;
 uniform sampler2D dynDepthTex;
-uniform sampler2D worldDepthTex;
+uniform sampler2D worldDepthTex0;
+uniform sampler2D worldDepthTex1;
+uniform sampler2D worldDepthTex2;
+uniform sampler2D worldDepthTex3;
+uniform sampler2D worldDepthTex4;
+uniform sampler2D worldDepthTex5;
+uniform mat4 invViewProj;
+uniform vec3 camFwd;
+uniform float probeNear;
+uniform float probeFar;
+uniform int probeRes;
 uniform vec2 dynRes;
 uniform vec2 screenRes;
-uniform int passKind;       // 0 = opaco (escribe depth), 1 = translucido / aditivo
-uniform int hasWorldDepth;  // 1 = comparar contra worldDepthTex, 0 = comparar contra 0.99999
+uniform int passKind;       // 0 = opaco (escribe depth + bordes + OKLab), 1 = translucido / aditivo
+uniform int hasWorldDepth;  // 1 = comparar contra cubemap del mundo, 0 = comparar contra 0.99999
 out vec4 finalColor;
+
+vec3 dir_to_face_uv(vec3 dir) {
+    vec3 a = abs(dir);
+    float face;
+    float u;
+    float v;
+    if (a.x >= a.y && a.x >= a.z) {
+        if (dir.x > 0.0) { face = 0.0; u = -dir.z / a.x; v = -dir.y / a.x; }
+        else             { face = 1.0; u =  dir.z / a.x; v = -dir.y / a.x; }
+    } else if (a.y >= a.x && a.y >= a.z) {
+        if (dir.y > 0.0) { face = 2.0; u =  dir.x / a.y; v =  dir.z / a.y; }
+        else             { face = 3.0; u =  dir.x / a.y; v = -dir.z / a.y; }
+    } else {
+        if (dir.z > 0.0) { face = 4.0; u =  dir.x / a.z; v = -dir.y / a.z; }
+        else             { face = 5.0; u = -dir.x / a.z; v = -dir.y / a.z; }
+    }
+    return vec3(face, u * 0.5 + 0.5, v * 0.5 + 0.5);
+}
+
+float read_world_depth(int face, ivec2 p) {
+    if (face == 0) return texelFetch(worldDepthTex0, p, 0).r;
+    if (face == 1) return texelFetch(worldDepthTex1, p, 0).r;
+    if (face == 2) return texelFetch(worldDepthTex2, p, 0).r;
+    if (face == 3) return texelFetch(worldDepthTex3, p, 0).r;
+    if (face == 4) return texelFetch(worldDepthTex4, p, 0).r;
+    return texelFetch(worldDepthTex5, p, 0).r;
+}
+
+float linear_depth_cam(float d) {
+    if (d >= 0.99999) return probeFar;
+    float ndc = d * 2.0 - 1.0;
+    return (2.0 * probeNear * probeFar) /
+           max(probeFar + probeNear - ndc * (probeFar - probeNear), 1e-4);
+}
+
+float sample_world_win_depth(ivec2 dynP) {
+    if (hasWorldDepth == 0) return 0.99999;
+    vec2 ndc = ((vec2(dynP) + 0.5) / max(dynRes, vec2(1.0))) * 2.0 - 1.0;
+    vec4 farPoint = invViewProj * vec4(ndc, 1.0, 1.0);
+    vec3 ray = normalize(farPoint.xyz / farPoint.w);
+    vec3 fuv = dir_to_face_uv(ray);
+    int face = int(fuv.x + 0.5);
+    int n = max(probeRes, 1);
+    int px = clamp(int(fuv.y * float(n)), 0, n - 1);
+    int py = clamp(int(fuv.z * float(n)), 0, n - 1);
+
+    float df = read_world_depth(face, ivec2(px, py));
+    if (df >= 0.99999) return 0.99999;
+    float ndc_f = df * 2.0 - 1.0;
+    float z_face = (2.0 * probeNear * probeFar) /
+                   max(probeFar + probeNear - ndc_f * (probeFar - probeNear), 1e-4);
+    vec3 a = abs(ray);
+    float maxComp = max(a.x, max(a.y, a.z));
+    vec3 p_rel = (ray / max(maxComp, 1e-5)) * z_face;
+    float z_cam = dot(p_rel, camFwd);
+    if (z_cam <= probeNear) return 0.0;
+    if (z_cam >= probeFar) return 0.99999;
+    float z_ndc = (probeFar + probeNear - (2.0 * probeNear * probeFar) / z_cam) /
+                  max(probeFar - probeNear, 1e-4);
+    return clamp(z_ndc * 0.5 + 0.5, 0.0, 0.99999);
+}
+
+float bayer4(ivec2 p) {
+    int x = p.x & 3;
+    int y = p.y & 3;
+    const float b[16] = float[16](
+         0.5 / 16.0,  8.5 / 16.0,  2.5 / 16.0, 10.5 / 16.0,
+        12.5 / 16.0,  4.5 / 16.0, 14.5 / 16.0,  6.5 / 16.0,
+         3.5 / 16.0, 11.5 / 16.0,  1.5 / 16.0,  9.5 / 16.0,
+        15.5 / 16.0,  7.5 / 16.0, 13.5 / 16.0,  5.5 / 16.0
+    );
+    return b[y * 4 + x];
+}
+
+vec3 srgb_to_linear(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    vec3 lo = c / 12.92;
+    vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));
+    return mix(hi, lo, vec3(lessThanEqual(c, vec3(0.04045))));
+}
+
+vec3 linear_to_srgb(vec3 c) {
+    c = max(c, vec3(0.0));
+    vec3 lo = c * 12.92;
+    vec3 hi = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;
+    return clamp(mix(hi, lo, vec3(lessThanEqual(c, vec3(0.0031308)))), 0.0, 1.0);
+}
+
+vec3 linear_to_oklab(vec3 c) {
+    float l = 0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b;
+    float m = 0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b;
+    float s = 0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b;
+    vec3 lms = vec3(l, m, s);
+    vec3 cbrt = sign(lms) * pow(max(abs(lms), vec3(1e-7)), vec3(1.0 / 3.0));
+    return vec3(
+        0.2104542553 * cbrt.x + 0.7936177850 * cbrt.y - 0.0040720468 * cbrt.z,
+        1.9779984951 * cbrt.x - 2.4285922050 * cbrt.y + 0.4505937099 * cbrt.z,
+        0.0259040371 * cbrt.x + 0.7827717662 * cbrt.y - 0.8086757660 * cbrt.z
+    );
+}
+
+vec3 oklab_to_linear(vec3 lab) {
+    float l_ = lab.x + 0.3963377774 * lab.y + 0.2158037573 * lab.z;
+    float m_ = lab.x - 0.1055613458 * lab.y - 0.0638541728 * lab.z;
+    float s_ = lab.x - 0.0894841775 * lab.y - 1.2914855480 * lab.z;
+    float l = l_ * l_ * l_;
+    float m = m_ * m_ * m_;
+    float s = s_ * s_ * s_;
+    return vec3(
+        +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
+    );
+}
 
 void main() {
     vec2 fc = gl_FragCoord.xy;
-    int x = clamp(int(fc.x * dynRes.x / max(screenRes.x, 1.0)), 0, int(dynRes.x) - 1);
-    int y = clamp(int(fc.y * dynRes.y / max(screenRes.y, 1.0)), 0, int(dynRes.y) - 1);
+    int maxX = max(int(dynRes.x) - 1, 0);
+    int maxY = max(int(dynRes.y) - 1, 0);
+    int x = clamp(int(fc.x * dynRes.x / max(screenRes.x, 1.0)), 0, maxX);
+    int y = clamp(int(fc.y * dynRes.y / max(screenRes.y, 1.0)), 0, maxY);
     ivec2 p = ivec2(x, y);
 
     vec4 col = texelFetch(dynColorTex, p, 0);
     float d = texelFetch(dynDepthTex, p, 0).r;
-    float wd = (hasWorldDepth != 0) ? texelFetch(worldDepthTex, p, 0).r : 0.99999;
+    float wd = sample_world_win_depth(p);
 
     const float DEPTH_EPS = 1.0e-5;
     bool wroteDepth = (d + DEPTH_EPS < wd);
@@ -96,14 +292,176 @@ void main() {
 
     if (passKind == 0) {
         if (!isOpaque) discard;
+
+        float zc = linear_depth_cam(d);
+        float invZc = 1.0 / max(zc, 0.05);
+        float edgeShift = 0.0;
+
+        ivec2 offs[4] = ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
+        for (int i = 0; i < 4; ++i) {
+            ivec2 q = p + offs[i];
+            if (q.x < 0 || q.y < 0 || q.x > maxX || q.y > maxY) {
+                edgeShift = min(edgeShift, -0.14);
+                continue;
+            }
+            vec4 cq = texelFetch(dynColorTex, q, 0);
+            float dq = texelFetch(dynDepthTex, q, 0).r;
+            float wdq = sample_world_win_depth(q);
+            bool qOpaque = (dq + DEPTH_EPS < wdq) && (cq.a >= 0.98);
+            if (!qOpaque) {
+                // Solo silueta contra cielo/terreno detras del mob (no si un bloque tapa por delante).
+                if (dq > d + 0.0002 || wdq >= 0.9999) {
+                    edgeShift = min(edgeShift, -0.14);
+                }
+            } else {
+                float zq = linear_depth_cam(dq);
+                float invZq = 1.0 / max(zq, 0.05);
+                if (invZc - invZq > 0.09) {
+                    edgeShift = min(edgeShift, -0.10);
+                }
+            }
+        }
+
+        vec3 lab = linear_to_oklab(srgb_to_linear(col.rgb));
+        lab.x = clamp(lab.x + edgeShift, 0.02, 0.99);
+
+        float dither = bayer4(p) - 0.5;
+        const float L_BANDS = 22.0;
+        const float C_BANDS = 28.0;
+        lab.x = clamp(floor((lab.x + dither * (0.75 / L_BANDS)) * L_BANDS + 0.5) / L_BANDS, 0.02, 0.99);
+        lab.y = floor(lab.y * C_BANDS + 0.5) / C_BANDS;
+        lab.z = floor(lab.z * C_BANDS + 0.5) / C_BANDS;
+        lab.z += (lab.x - 0.5) * 0.025;
+
         gl_FragDepth = d;
-        finalColor = vec4(col.rgb, 1.0);
+        finalColor = vec4(linear_to_srgb(oklab_to_linear(lab)), 1.0);
     } else {
         if (isOpaque) discard;
         float maxRgb = max(col.r, max(col.g, col.b));
         if (col.a <= 0.001 && maxRgb <= 0.001) discard;
         finalColor = col;
     }
+}
+)GLSL";
+
+const char* kVmCompositeFs = R"GLSL(
+#version 330
+uniform sampler2D vmColorTex;
+uniform sampler2D vmDepthTex;
+uniform vec2 vmRes;
+uniform vec2 screenRes;
+out vec4 finalColor;
+
+float linear_vm(float d) {
+    if (d >= 0.99999) return 1000.0;
+    float ndc = d * 2.0 - 1.0;
+    return (2.0 * 0.01 * 1000.0) / max(1000.01 - ndc * 999.99, 1e-4);
+}
+
+float bayer4(ivec2 p) {
+    int x = p.x & 3;
+    int y = p.y & 3;
+    const float b[16] = float[16](
+         0.5 / 16.0,  8.5 / 16.0,  2.5 / 16.0, 10.5 / 16.0,
+        12.5 / 16.0,  4.5 / 16.0, 14.5 / 16.0,  6.5 / 16.0,
+         3.5 / 16.0, 11.5 / 16.0,  1.5 / 16.0,  9.5 / 16.0,
+        15.5 / 16.0,  7.5 / 16.0, 13.5 / 16.0,  5.5 / 16.0
+    );
+    return b[y * 4 + x];
+}
+
+vec3 srgb_to_linear(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    vec3 lo = c / 12.92;
+    vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));
+    return mix(hi, lo, vec3(lessThanEqual(c, vec3(0.04045))));
+}
+
+vec3 linear_to_srgb(vec3 c) {
+    c = max(c, vec3(0.0));
+    vec3 lo = c * 12.92;
+    vec3 hi = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;
+    return clamp(mix(hi, lo, vec3(lessThanEqual(c, vec3(0.0031308)))), 0.0, 1.0);
+}
+
+vec3 linear_to_oklab(vec3 c) {
+    float l = 0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b;
+    float m = 0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b;
+    float s = 0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b;
+    vec3 lms = vec3(l, m, s);
+    vec3 cbrt = sign(lms) * pow(max(abs(lms), vec3(1e-7)), vec3(1.0 / 3.0));
+    return vec3(
+        0.2104542553 * cbrt.x + 0.7936177850 * cbrt.y - 0.0040720468 * cbrt.z,
+        1.9779984951 * cbrt.x - 2.4285922050 * cbrt.y + 0.4505937099 * cbrt.z,
+        0.0259040371 * cbrt.x + 0.7827717662 * cbrt.y - 0.8086757660 * cbrt.z
+    );
+}
+
+vec3 oklab_to_linear(vec3 lab) {
+    float l_ = lab.x + 0.3963377774 * lab.y + 0.2158037573 * lab.z;
+    float m_ = lab.x - 0.1055613458 * lab.y - 0.0638541728 * lab.z;
+    float s_ = lab.x - 0.0894841775 * lab.y - 1.2914855480 * lab.z;
+    float l = l_ * l_ * l_;
+    float m = m_ * m_ * m_;
+    float s = s_ * s_ * s_;
+    return vec3(
+        +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
+    );
+}
+
+void main() {
+    vec2 fc = gl_FragCoord.xy;
+    int maxX = max(int(vmRes.x) - 1, 0);
+    int maxY = max(int(vmRes.y) - 1, 0);
+    int x = clamp(int(fc.x * vmRes.x / max(screenRes.x, 1.0)), 0, maxX);
+    int y = clamp(int(fc.y * vmRes.y / max(screenRes.y, 1.0)), 0, maxY);
+    ivec2 p = ivec2(x, y);
+
+    vec4 col = texelFetch(vmColorTex, p, 0);
+    if (col.a <= 0.001 && max(col.r, max(col.g, col.b)) <= 0.001) discard;
+
+    float d = texelFetch(vmDepthTex, p, 0).r;
+    float zc = linear_vm(d);
+    float invZc = 1.0 / max(zc, 0.02);
+    float edgeShift = 0.0;
+
+    if (col.a >= 0.5) {
+        ivec2 offs[4] = ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
+        for (int i = 0; i < 4; ++i) {
+            ivec2 q = p + offs[i];
+            if (q.x < 0 || q.y < 0 || q.x > maxX || q.y > maxY) {
+                edgeShift = min(edgeShift, -0.14);
+                continue;
+            }
+            vec4 cq = texelFetch(vmColorTex, q, 0);
+            if (cq.a < 0.5) {
+                edgeShift = min(edgeShift, -0.14);
+            } else {
+                float zq = linear_vm(texelFetch(vmDepthTex, q, 0).r);
+                float invZq = 1.0 / max(zq, 0.02);
+                if (invZc - invZq > 0.12) {
+                    edgeShift = min(edgeShift, -0.10);
+                }
+            }
+        }
+    }
+
+    vec3 base = col.rgb / max(col.a, 1e-4);
+    vec3 lab = linear_to_oklab(srgb_to_linear(base));
+    lab.x = clamp(lab.x + edgeShift, 0.02, 0.99);
+
+    float dither = bayer4(p) - 0.5;
+    const float L_BANDS = 22.0;
+    const float C_BANDS = 28.0;
+    lab.x = clamp(floor((lab.x + dither * (0.75 / L_BANDS)) * L_BANDS + 0.5) / L_BANDS, 0.02, 0.99);
+    lab.y = floor(lab.y * C_BANDS + 0.5) / C_BANDS;
+    lab.z = floor(lab.z * C_BANDS + 0.5) / C_BANDS;
+    lab.z += (lab.x - 0.5) * 0.025;
+
+    vec3 outRgb = linear_to_srgb(oklab_to_linear(lab));
+    finalColor = vec4(outRgb * col.a, col.a);
 }
 )GLSL";
 } // namespace
@@ -122,6 +480,15 @@ bool PixelArtRenderer::init(int probe_res) {
         }
     }
 
+    for (int i = 0; i < kNumFaces; ++i) {
+        if (!create_target(eye_faces[i], res, res)) {
+            TraceLog(LOG_WARNING, "PIXELART: cubemap de ojo %dx%d no disponible; se usara la sonda del mundo", res, res);
+            eye_enabled = false;
+            for (int j = 0; j <= i; ++j) destroy_target(eye_faces[j]);
+            break;
+        }
+    }
+
     shader = LoadShader("assets/shaders/pixelart_splat.vs", "assets/shaders/pixelart_splat.fs");
     if (shader.id == 0) {
         TraceLog(LOG_WARNING, "PIXELART: no se pudo cargar el shader de splatting");
@@ -136,14 +503,9 @@ bool PixelArtRenderer::init(int probe_res) {
         return false;
     }
 
-    eye_shader = LoadShader("assets/shaders/pixelart_bg.vs", "assets/shaders/pixelart_eye.fs");
-    if (eye_shader.id == 0) {
-        TraceLog(LOG_WARNING, "PIXELART: sonda de ojo no disponible; se usara el fondo de la sonda");
-        eye_enabled = false;
-    }
-
     depth_seed_shader = LoadShaderFromMemory(kFullscreenTriVs, kDepthSeedFs);
     dyn_shader = LoadShaderFromMemory(kFullscreenTriVs, kDynCompositeFs);
+    vm_shader = LoadShaderFromMemory(kFullscreenTriVs, kVmCompositeFs);
 
     loc_mvp = GetShaderLocation(shader, "mvp");
     loc_origin = GetShaderLocation(shader, "faceOrigin");
@@ -154,6 +516,7 @@ bool PixelArtRenderer::init(int probe_res) {
     loc_fade = GetShaderLocation(shader, "fadeT");
     loc_probe_kind = GetShaderLocation(shader, "probeKind");
     loc_bayer_scale = GetShaderLocation(shader, "bayerScale");
+    loc_sun_dir = GetShaderLocation(shader, "sunDirWorld");
     loc_color = GetShaderLocation(shader, "colorTex");
     loc_depth = GetShaderLocation(shader, "depthTex");
 
@@ -166,26 +529,41 @@ bool PixelArtRenderer::init(int probe_res) {
         loc_bg_color[i] = GetShaderLocation(bg_shader, name);
     }
 
-    if (eye_shader.id != 0) {
-        loc_eye_tex = GetShaderLocation(eye_shader, "eyeTex");
-        loc_eye_depth = GetShaderLocation(eye_shader, "eyeDepthTex");
-        loc_eye_res = GetShaderLocation(eye_shader, "eyeRes");
-        loc_eye_screen = GetShaderLocation(eye_shader, "screenRes");
-        loc_eye_near = GetShaderLocation(eye_shader, "probeNear");
-        loc_eye_far = GetShaderLocation(eye_shader, "probeFar");
-    }
-
     if (depth_seed_shader.id != 0) {
-        loc_seed_depth = GetShaderLocation(depth_seed_shader, "depthTex");
+        loc_seed_inv_vp = GetShaderLocation(depth_seed_shader, "invViewProj");
+        loc_seed_fwd = GetShaderLocation(depth_seed_shader, "camFwd");
+        loc_seed_near = GetShaderLocation(depth_seed_shader, "probeNear");
+        loc_seed_far = GetShaderLocation(depth_seed_shader, "probeFar");
+        loc_seed_res = GetShaderLocation(depth_seed_shader, "probeRes");
+        for (int i = 0; i < kNumFaces; ++i) {
+            char name[32];
+            std::snprintf(name, sizeof(name), "depthTex%d", i);
+            loc_seed_depth[i] = GetShaderLocation(depth_seed_shader, name);
+        }
     }
     if (dyn_shader.id != 0) {
         loc_dyn_color = GetShaderLocation(dyn_shader, "dynColorTex");
         loc_dyn_depth = GetShaderLocation(dyn_shader, "dynDepthTex");
-        loc_dyn_world_depth = GetShaderLocation(dyn_shader, "worldDepthTex");
+        for (int i = 0; i < kNumFaces; ++i) {
+            char name[32];
+            std::snprintf(name, sizeof(name), "worldDepthTex%d", i);
+            loc_dyn_world_depth[i] = GetShaderLocation(dyn_shader, name);
+        }
+        loc_dyn_inv_vp = GetShaderLocation(dyn_shader, "invViewProj");
+        loc_dyn_fwd = GetShaderLocation(dyn_shader, "camFwd");
+        loc_dyn_near = GetShaderLocation(dyn_shader, "probeNear");
+        loc_dyn_far = GetShaderLocation(dyn_shader, "probeFar");
+        loc_dyn_probe_res = GetShaderLocation(dyn_shader, "probeRes");
         loc_dyn_res = GetShaderLocation(dyn_shader, "dynRes");
         loc_dyn_screen = GetShaderLocation(dyn_shader, "screenRes");
         loc_dyn_pass = GetShaderLocation(dyn_shader, "passKind");
         loc_dyn_has_world_depth = GetShaderLocation(dyn_shader, "hasWorldDepth");
+    }
+    if (vm_shader.id != 0) {
+        loc_vm_color = GetShaderLocation(vm_shader, "vmColorTex");
+        loc_vm_depth = GetShaderLocation(vm_shader, "vmDepthTex");
+        loc_vm_res = GetShaderLocation(vm_shader, "vmRes");
+        loc_vm_screen = GetShaderLocation(vm_shader, "screenRes");
     }
 
     const char* eye_env = std::getenv("SVE_PIXELART_EYE");
@@ -277,10 +655,6 @@ void PixelArtRenderer::shutdown() {
         UnloadShader(bg_shader);
         bg_shader = { 0 };
     }
-    if (eye_shader.id != 0) {
-        UnloadShader(eye_shader);
-        eye_shader = { 0 };
-    }
     if (depth_seed_shader.id != 0) {
         UnloadShader(depth_seed_shader);
         depth_seed_shader = { 0 };
@@ -289,14 +663,17 @@ void PixelArtRenderer::shutdown() {
         UnloadShader(dyn_shader);
         dyn_shader = { 0 };
     }
+    if (vm_shader.id != 0) {
+        UnloadShader(vm_shader);
+        vm_shader = { 0 };
+    }
     for (int s = 0; s < 2; ++s) {
         for (int i = 0; i < kNumFaces; ++i) destroy_target(sets[s][i]);
     }
-    destroy_target(eye);
+    for (int i = 0; i < kNumFaces; ++i) destroy_target(eye_faces[i]);
     destroy_target(dyn);
     destroy_target(vm);
-    eye_w = eye_h = eye_active_w = eye_active_h = 0;
-    last_eye_screen_w = last_eye_screen_h = 0;
+    eye_ready_mask = 0;
     dyn_w = dyn_h = dyn_active_w = dyn_active_h = 0;
     vm_w = vm_h = 0;
     last_vm_screen_w = last_vm_screen_h = 0;
@@ -326,9 +703,9 @@ void PixelArtRenderer::reset() {
     light_burst = 0;
     eye_valid = false;
     eye_stale = true;
+    eye_ready_mask = 0;
     last_eye_time = -1.0;
     last_eye_ms_value = 0;
-    eye_active_w = eye_active_h = 0;
     dyn_valid = false;
     dyn_has_world_depth = false;
     dyn_active_w = dyn_active_h = 0;
@@ -342,55 +719,58 @@ void PixelArtRenderer::invalidate() {
 
 Vector3 PixelArtRenderer::snap_origin(const Vector3& p) const {
     return {
-        (std::floor(p.x / kGridStep) + 0.5f) * kGridStep,
-        (std::floor(p.y / kGridStep) + 0.5f) * kGridStep,
-        (std::floor(p.z / kGridStep) + 0.5f) * kGridStep
+        std::floor(p.x / kGridStep + 0.5f) * kGridStep,
+        std::floor(p.y / kGridStep + 0.5f) * kGridStep,
+        std::floor(p.z / kGridStep + 0.5f) * kGridStep
     };
 }
 
-void PixelArtRenderer::update_desired_origin(const Camera3D& camera) {
+void PixelArtRenderer::update_desired_origin(const Camera3D& camera,
+                                             const SanitizeOriginFn& sanitize_origin) {
     const Vector3 p = camera.position;
-    const int cx = static_cast<int>(std::floor(p.x / kGridStep));
-    const int cy = static_cast<int>(std::floor(p.y / kGridStep));
-    const int cz = static_cast<int>(std::floor(p.z / kGridStep));
+    const int cx = static_cast<int>(std::floor(p.x / kGridStep + 0.5f));
+    const int cy = static_cast<int>(std::floor(p.y / kGridStep + 0.5f));
+    const int cz = static_cast<int>(std::floor(p.z / kGridStep + 0.5f));
 
     if (!cell_valid) {
         cell_x = cx;
         cell_y = cy;
         cell_z = cz;
-        desired_origin = {
-            (static_cast<float>(cx) + 0.5f) * kGridStep,
-            (static_cast<float>(cy) + 0.5f) * kGridStep,
-            (static_cast<float>(cz) + 0.5f) * kGridStep
+        Vector3 raw = {
+            static_cast<float>(cx) * kGridStep,
+            static_cast<float>(cy) * kGridStep,
+            static_cast<float>(cz) * kGridStep
         };
+        desired_origin = sanitize_origin ? sanitize_origin(raw, p) : raw;
         cell_valid = true;
         return;
     }
 
-    constexpr float kMargin = 0.06f;
+    constexpr float kMargin = 0.08f;
     bool changed = false;
-    if (p.x < static_cast<float>(cell_x) * kGridStep - kMargin ||
-        p.x > static_cast<float>(cell_x + 1) * kGridStep + kMargin) {
+    if (p.x < (static_cast<float>(cell_x) - 0.5f) * kGridStep - kMargin ||
+        p.x > (static_cast<float>(cell_x) + 0.5f) * kGridStep + kMargin) {
         cell_x = cx;
         changed = true;
     }
-    if (p.y < static_cast<float>(cell_y) * kGridStep - kMargin ||
-        p.y > static_cast<float>(cell_y + 1) * kGridStep + kMargin) {
+    if (p.y < (static_cast<float>(cell_y) - 0.5f) * kGridStep - kMargin ||
+        p.y > (static_cast<float>(cell_y) + 0.5f) * kGridStep + kMargin) {
         cell_y = cy;
         changed = true;
     }
-    if (p.z < static_cast<float>(cell_z) * kGridStep - kMargin ||
-        p.z > static_cast<float>(cell_z + 1) * kGridStep + kMargin) {
+    if (p.z < (static_cast<float>(cell_z) - 0.5f) * kGridStep - kMargin ||
+        p.z > (static_cast<float>(cell_z) + 0.5f) * kGridStep + kMargin) {
         cell_z = cz;
         changed = true;
     }
 
     if (changed) {
-        desired_origin = {
-            (static_cast<float>(cell_x) + 0.5f) * kGridStep,
-            (static_cast<float>(cell_y) + 0.5f) * kGridStep,
-            (static_cast<float>(cell_z) + 0.5f) * kGridStep
+        Vector3 raw = {
+            static_cast<float>(cell_x) * kGridStep,
+            static_cast<float>(cell_y) * kGridStep,
+            static_cast<float>(cell_z) * kGridStep
         };
+        desired_origin = sanitize_origin ? sanitize_origin(raw, p) : raw;
     }
 }
 
@@ -417,6 +797,23 @@ uint32_t PixelArtRenderer::visible_face_mask(Vector3 origin, const Camera3D& cam
     return mask == 0 ? 0x3Fu : mask;
 }
 
+uint32_t PixelArtRenderer::eye_frustum_face_mask(const Camera3D& camera, float aspect) const {
+    const Vector3 fwd = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
+    const float tan_half_y = std::tan(camera.fovy * 0.5f * DEG2RAD);
+    const float tan_half_x = tan_half_y * std::max(aspect, 0.25f);
+    const float cam_half_angle = std::atan(std::sqrt(tan_half_x * tan_half_x + tan_half_y * tan_half_y));
+    constexpr float kFaceHalfAngle = 58.0f * DEG2RAD;
+    const float min_cos = std::cos(std::min(PI, cam_half_angle + kFaceHalfAngle));
+
+    uint32_t mask = 0;
+    for (int i = 0; i < kNumFaces; ++i) {
+        if (Vector3DotProduct(kFaceDir[i], fwd) >= min_cos) {
+            mask |= (1u << i);
+        }
+    }
+    return mask == 0 ? 0x3Fu : mask;
+}
+
 void PixelArtRenderer::capture_order(const Camera3D& camera, int out_order[6]) const {
     const Vector3 fwd = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
     for (int i = 0; i < kNumFaces; ++i) out_order[i] = i;
@@ -436,7 +833,8 @@ void PixelArtRenderer::capture_order(const Camera3D& camera, int out_order[6]) c
 
 int PixelArtRenderer::update(const Camera3D& camera, uint64_t edit_serial, size_t chunk_count,
                              uint64_t world_tick, float light_signature,
-                             const DrawProbeFn& draw_probe, Color sky_color) {
+                             const DrawProbeFn& draw_probe, Color sky_color,
+                             const SanitizeOriginFn& sanitize_origin) {
     last_captured = 0;
     last_capture_ms_value = 0;
     last_eye_ms_value = 0;
@@ -497,7 +895,7 @@ int PixelArtRenderer::update(const Camera3D& camera, uint64_t edit_serial, size_
         }
     }
 
-    update_desired_origin(camera);
+    update_desired_origin(camera, sanitize_origin);
 
     const bool snap_now = !captured_once ||
                           (Vector3Distance(desired_origin, cur_origin) > kTeleportSnapDist);
@@ -525,6 +923,7 @@ int PixelArtRenderer::update(const Camera3D& camera, uint64_t edit_serial, size_
         capture_pending = 0;
         refresh_pending = 0;
         light_burst = 0;
+        eye_ready_mask = 0;
         eye_stale = true;
     } else {
         const double start = GetTime();
@@ -560,7 +959,7 @@ int PixelArtRenderer::update(const Camera3D& camera, uint64_t edit_serial, size_
             // La sonda de ojo puede tapar las caras que aun no se capturaron.
             // Sin ojo hay que esperar las 6 para no mostrar fondo vacio.
             const uint8_t vis_next = static_cast<uint8_t>(visible_face_mask(next_origin, camera, aspect));
-            const uint8_t needed_next = (eye_enabled && eye_valid) ? vis_next : 0x3F;
+            const uint8_t needed_next = (eye_enabled && eye_valid && eye_ready_mask != 0) ? vis_next : 0x3F;
             if ((set_ready[next_set] & needed_next) == needed_next) {
                 prev_set = cur_set;
                 prev_origin = cur_origin;
@@ -637,7 +1036,7 @@ int PixelArtRenderer::update(const Camera3D& camera, uint64_t edit_serial, size_
     }
 
     if (eye_enabled) {
-        update_eye(camera, draw_probe, now, sky_color);
+        update_eye(camera, aspect, draw_probe, now, sky_color);
     }
     return last_captured;
 }
@@ -668,102 +1067,57 @@ void PixelArtRenderer::capture_face(FaceTarget& target, int index, Vector3 origi
     EndTextureMode();
 }
 
-bool PixelArtRenderer::update_eye(const Camera3D& camera, const DrawProbeFn& draw_probe,
+bool PixelArtRenderer::update_eye(const Camera3D& camera, float aspect, const DrawProbeFn& draw_probe,
                                   double now, Color sky_color) {
-    if (eye_shader.id == 0) return false;
-
-    const int screen_w = std::max(1, GetScreenWidth());
-    const int screen_h = std::max(1, GetScreenHeight());
-
-    // Resolucion fija segun Config::FOV (NO camera.fovy): evita destruir/recrear
-    // el FBO al hacer zoom (Z), correr, nadar o tensar el arco.
-    int target_eye_h = static_cast<int>(std::lround(
-        static_cast<float>(res) * std::tan(Config::FOV * 0.5f * DEG2RAD)));
-    target_eye_h = std::clamp(target_eye_h, 64, 512);
-    int target_eye_w = static_cast<int>(std::lround(
-        static_cast<float>(target_eye_h) * static_cast<float>(screen_w) / static_cast<float>(screen_h)));
-    target_eye_w = std::clamp(target_eye_w, 64, 1024);
-
-    if (target_eye_w != this->eye_w || target_eye_h != this->eye_h ||
-        screen_w != last_eye_screen_w || screen_h != last_eye_screen_h) {
-        destroy_target(eye);
-        if (!create_target(eye, target_eye_w, target_eye_h)) {
-            TraceLog(LOG_WARNING, "PIXELART: no se pudo crear la sonda de ojo %dx%d",
-                     target_eye_w, target_eye_h);
-            eye_enabled = false;
-            return false;
-        }
-        this->eye_w = target_eye_w;
-        this->eye_h = target_eye_h;
-        last_eye_screen_w = screen_w;
-        last_eye_screen_h = screen_h;
-        eye_valid = false;
-    }
-
-    // Sub-viewport activo igualado al tamano de texel de la cubemap para el FOV actual
-    // (reduce la resolucion en zoom sin destruir ni realojar el FBO en VRAM).
-    int new_active_h = static_cast<int>(std::lround(
-        static_cast<float>(res) * std::tan(camera.fovy * 0.5f * DEG2RAD)));
-    new_active_h = std::clamp(new_active_h, 32, this->eye_h);
-    int new_active_w = static_cast<int>(std::lround(
-        static_cast<float>(new_active_h) * static_cast<float>(screen_w) / static_cast<float>(screen_h)));
-    new_active_w = std::clamp(new_active_w, 32, this->eye_w);
+    if (!eye_enabled) return false;
 
     const bool zooming_now = (camera.fovy < Config::FOV * 0.78f);
-    const Vector3 fwd = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
-    const Vector3 up_n = Vector3Normalize(camera.up);
     const bool moved = !eye_valid || Vector3Distance(camera.position, eye_pos) > 0.002f;
-    const bool rotated = !eye_valid || (1.0f - Vector3DotProduct(fwd, eye_fwd)) > 1.0e-6f;
-    const bool rolled = !eye_valid || (1.0f - Vector3DotProduct(up_n, eye_up)) > 1.0e-5f;
-    const bool fov_changed = !eye_valid || std::fabs(camera.fovy - eye_fovy) > 0.05f;
-    const bool active_res_changed = !eye_valid || (new_active_w != eye_active_w) || (new_active_h != eye_active_h);
     const bool teleported = !eye_valid || Vector3Distance(camera.position, eye_pos) > 2.0f;
     const bool idle_refresh = !zooming_now &&
                               ((last_eye_time < 0.0) || (now - last_eye_time >= kEyeIdleRefresh));
+    const uint32_t want_mask = eye_frustum_face_mask(camera, aspect);
 
-    if (!moved && !rotated && !rolled && !fov_changed && !active_res_changed &&
-        !teleported && !eye_stale && !idle_refresh) {
-        return false;
-    }
-    if (!eye_stale && !teleported && !fov_changed && !active_res_changed && last_eye_time >= 0.0 &&
-        (now - last_eye_time) < eye_min_interval) {
-        return false;
+    const bool allow_refresh = eye_stale || teleported || !eye_valid ||
+                               last_eye_time < 0.0 ||
+                               ((now - last_eye_time) >= eye_min_interval);
+    if ((moved || eye_stale || idle_refresh) && allow_refresh) {
+        eye_pos = camera.position;
+        eye_ready_mask = 0;
     }
 
-    RenderTexture2D rt = { 0 };
-    rt.id = eye.fbo;
-    rt.texture = eye.color;
-    rt.depth = eye.depth;
+    const uint32_t missing = want_mask & static_cast<uint32_t>(~eye_ready_mask);
+    if (missing == 0) return false;
+    if (!eye_valid) eye_pos = camera.position;
 
     const double start = GetTime();
-    rlSetClipPlanes(kProbeNear, Config::get_far_clip());
-    BeginTextureMode(rt);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    rlEnableDepthMask();
-    ClearBackground(sky_color);
-    rlDrawRenderBatchActive();
-    rlViewport(0, 0, new_active_w, new_active_h);
-    BeginMode3D(camera);
-    draw_probe(camera, static_cast<float>(screen_w) / static_cast<float>(screen_h));
-    EndMode3D();
-    rlDrawRenderBatchActive();
-    EndTextureMode();
+    int order[6];
+    capture_order(camera, order);
+    for (int k = 0; k < kNumFaces; ++k) {
+        const int face = order[k];
+        if ((missing & (1u << face)) == 0) continue;
+        capture_face(eye_faces[face], face, eye_pos, draw_probe, sky_color);
+        eye_ready_mask |= static_cast<uint8_t>(1u << face);
+    }
 
-    eye_active_w = new_active_w;
-    eye_active_h = new_active_h;
-    eye_pos = camera.position;
-    eye_fwd = fwd;
-    eye_up = up_n;
-    eye_fovy = camera.fovy;
-    eye_valid = true;
+    eye_valid = (eye_ready_mask != 0);
     eye_stale = false;
     last_eye_time = GetTime();
     last_eye_ms_value = static_cast<size_t>((last_eye_time - start) * 1000.0);
     return true;
 }
 
-void PixelArtRenderer::seed_dyn_depth_from_eye() {
-    if (depth_seed_shader.id == 0 || eye.depth.id == 0) return;
+void PixelArtRenderer::seed_dyn_depth_from_eye(const Camera3D& camera, int target_w, int target_h) {
+    (void)target_w;
+    (void)target_h;
+    if (depth_seed_shader.id == 0 || !eye_valid || eye_ready_mask == 0) return;
+
+    const float dyn_aspect = static_cast<float>(dyn_w) / static_cast<float>(std::max(1, dyn_h));
+    const float far_clip = Config::get_far_clip();
+    const Vector3 cam_fwd = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
+    const Matrix view_rel = MatrixLookAt({ 0.0f, 0.0f, 0.0f }, cam_fwd, camera.up);
+    const Matrix proj = MatrixPerspective(camera.fovy * DEG2RAD, dyn_aspect, kProbeNear, far_clip);
+    const Matrix inv_vp = MatrixInvert(MatrixMultiply(view_rel, proj));
 
     rlDrawRenderBatchActive();
     glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
@@ -774,18 +1128,28 @@ void PixelArtRenderer::seed_dyn_depth_from_eye() {
     glDepthFunc(GL_ALWAYS);
 
     rlEnableShader(depth_seed_shader.id);
-    const int unit = 0;
-    rlActiveTextureSlot(unit);
-    rlEnableTexture(eye.depth.id);
-    if (loc_seed_depth >= 0) rlSetUniform(loc_seed_depth, &unit, SHADER_UNIFORM_INT, 1);
+    if (loc_seed_inv_vp >= 0) rlSetUniformMatrix(loc_seed_inv_vp, inv_vp);
+    if (loc_seed_fwd >= 0) rlSetUniform(loc_seed_fwd, &cam_fwd, SHADER_UNIFORM_VEC3, 1);
+    if (loc_seed_near >= 0) rlSetUniform(loc_seed_near, &kProbeNear, SHADER_UNIFORM_FLOAT, 1);
+    if (loc_seed_far >= 0) rlSetUniform(loc_seed_far, &far_clip, SHADER_UNIFORM_FLOAT, 1);
+    if (loc_seed_res >= 0) rlSetUniform(loc_seed_res, &res, SHADER_UNIFORM_INT, 1);
+
+    for (int i = 0; i < kNumFaces; ++i) {
+        const int unit = i;
+        rlActiveTextureSlot(unit);
+        rlEnableTexture(eye_faces[i].depth.id);
+        if (loc_seed_depth[i] >= 0) rlSetUniform(loc_seed_depth[i], &unit, SHADER_UNIFORM_INT, 1);
+    }
 
     rlEnableVertexArray(vao);
     rlDrawVertexArray(0, 3);
     rlDisableVertexArray();
     rlDisableShader();
 
-    rlActiveTextureSlot(0);
-    rlDisableTexture();
+    for (int i = kNumFaces - 1; i >= 0; --i) {
+        rlActiveTextureSlot(i);
+        rlDisableTexture();
+    }
 
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glDepthFunc(GL_LEQUAL);
@@ -799,22 +1163,12 @@ void PixelArtRenderer::render_dynamic(const Camera3D& camera, int screen_w, int 
     dyn_has_world_depth = false;
     if (!ready() || !draw_dynamic || dyn_shader.id == 0 || screen_w <= 0 || screen_h <= 0) return;
 
-    const bool use_eye_depth = (eye_enabled && eye_valid && eye_w > 0 && eye_h > 0 &&
-                                eye_active_w > 0 && eye_active_h > 0 &&
-                                eye.depth.id != 0 && depth_seed_shader.id != 0);
-    int target_w = 0;
-    int target_h = 0;
-    if (use_eye_depth) {
-        target_w = eye_w;
-        target_h = eye_h;
-    } else {
-        target_h = static_cast<int>(std::lround(
-            static_cast<float>(res) * std::tan(Config::FOV * 0.5f * DEG2RAD)));
-        target_h = std::clamp(target_h, 64, 512);
-        target_w = static_cast<int>(std::lround(
-            static_cast<float>(target_h) * static_cast<float>(screen_w) / static_cast<float>(screen_h)));
-        target_w = std::clamp(target_w, 64, 1024);
-    }
+    int target_h = static_cast<int>(std::lround(
+        static_cast<float>(res) * std::tan(Config::FOV * 0.5f * DEG2RAD)));
+    target_h = std::clamp(target_h, 64, 512);
+    int target_w = static_cast<int>(std::lround(
+        static_cast<float>(target_h) * static_cast<float>(screen_w) / static_cast<float>(screen_h)));
+    target_w = std::clamp(target_w, 64, 1024);
 
     if (target_w != dyn_w || target_h != dyn_h || dyn.fbo == 0) {
         destroy_target(dyn);
@@ -826,16 +1180,15 @@ void PixelArtRenderer::render_dynamic(const Camera3D& camera, int screen_w, int 
         dyn_h = target_h;
     }
 
-    int target_active_w = use_eye_depth ? eye_active_w : dyn_w;
-    int target_active_h = use_eye_depth ? eye_active_h : dyn_h;
-    if (!use_eye_depth) {
-        target_active_h = static_cast<int>(std::lround(
-            static_cast<float>(res) * std::tan(camera.fovy * 0.5f * DEG2RAD)));
-        target_active_h = std::clamp(target_active_h, 32, dyn_h);
-        target_active_w = static_cast<int>(std::lround(
-            static_cast<float>(target_active_h) * static_cast<float>(screen_w) / static_cast<float>(screen_h)));
-        target_active_w = std::clamp(target_active_w, 32, dyn_w);
-    }
+    int target_active_h = static_cast<int>(std::lround(
+        static_cast<float>(res) * std::tan(camera.fovy * 0.5f * DEG2RAD)));
+    target_active_h = std::clamp(target_active_h, 32, dyn_h);
+    int target_active_w = static_cast<int>(std::lround(
+        static_cast<float>(target_active_h) * static_cast<float>(screen_w) / static_cast<float>(screen_h)));
+    target_active_w = std::clamp(target_active_w, 32, dyn_w);
+
+    const bool use_eye_depth = (eye_enabled && eye_valid && eye_ready_mask != 0 &&
+                                depth_seed_shader.id != 0);
 
     RenderTexture2D rt = { 0 };
     rt.id = dyn.fbo;
@@ -851,7 +1204,7 @@ void PixelArtRenderer::render_dynamic(const Camera3D& camera, int screen_w, int 
     rlViewport(0, 0, target_active_w, target_active_h);
 
     if (use_eye_depth) {
-        seed_dyn_depth_from_eye();
+        seed_dyn_depth_from_eye(camera, target_active_w, target_active_h);
         dyn_has_world_depth = true;
     }
 
@@ -938,16 +1291,58 @@ void PixelArtRenderer::draw_viewmodel_overlay(int screen_w, int screen_h) {
     rlSetBlendFactors(RL_ONE, RL_ONE_MINUS_SRC_ALPHA, RL_FUNC_ADD);
     rlSetBlendMode(RL_BLEND_CUSTOM);
 
-    DrawTexturePro(
-        vm.color,
-        Rectangle{ 0.0f, 0.0f, static_cast<float>(vm.color.width), -static_cast<float>(vm.color.height) },
-        Rectangle{ 0.0f, 0.0f, static_cast<float>(screen_w), static_cast<float>(screen_h) },
-        Vector2{ 0.0f, 0.0f },
-        0.0f,
-        WHITE
-    );
+    if (vm_shader.id != 0 && vm.depth.id != 0) {
+        rlEnableColorBlend();
+        rlDisableDepthTest();
+        rlDisableDepthMask();
+        rlDisableBackfaceCulling();
 
-    rlDrawRenderBatchActive();
+        rlEnableShader(vm_shader.id);
+        if (loc_vm_res >= 0) {
+            float r[2] = { static_cast<float>(vm_w), static_cast<float>(vm_h) };
+            rlSetUniform(loc_vm_res, r, SHADER_UNIFORM_VEC2, 1);
+        }
+        if (loc_vm_screen >= 0) {
+            float s[2] = { static_cast<float>(screen_w), static_cast<float>(screen_h) };
+            rlSetUniform(loc_vm_screen, s, SHADER_UNIFORM_VEC2, 1);
+        }
+
+        const int col_unit = 0;
+        const int dep_unit = 1;
+        rlActiveTextureSlot(col_unit);
+        rlEnableTexture(vm.color.id);
+        if (loc_vm_color >= 0) rlSetUniform(loc_vm_color, &col_unit, SHADER_UNIFORM_INT, 1);
+
+        rlActiveTextureSlot(dep_unit);
+        rlEnableTexture(vm.depth.id);
+        if (loc_vm_depth >= 0) rlSetUniform(loc_vm_depth, &dep_unit, SHADER_UNIFORM_INT, 1);
+
+        rlEnableVertexArray(vao);
+        rlDrawVertexArray(0, 3);
+        rlDisableVertexArray();
+        rlDisableShader();
+
+        rlActiveTextureSlot(1);
+        rlDisableTexture();
+        rlActiveTextureSlot(0);
+        rlDisableTexture();
+
+        glDepthFunc(GL_LEQUAL);
+        rlEnableDepthTest();
+        rlEnableDepthMask();
+        rlEnableBackfaceCulling();
+    } else {
+        DrawTexturePro(
+            vm.color,
+            Rectangle{ 0.0f, 0.0f, static_cast<float>(vm.color.width), -static_cast<float>(vm.color.height) },
+            Rectangle{ 0.0f, 0.0f, static_cast<float>(screen_w), static_cast<float>(screen_h) },
+            Vector2{ 0.0f, 0.0f },
+            0.0f,
+            WHITE
+        );
+        rlDrawRenderBatchActive();
+    }
+
     rlSetBlendMode(RL_BLEND_ALPHA);
 }
 
@@ -968,8 +1363,9 @@ void PixelArtRenderer::draw_probe_background(const Camera3D& camera, const Matri
 
     for (int i = 0; i < kNumFaces; ++i) {
         const int color_unit = i;
+        const bool use_eye_face = (eye_enabled && eye_valid && (eye_ready_mask & (1u << i)) != 0);
         rlActiveTextureSlot(color_unit);
-        rlEnableTexture(sets[cur_set][i].color.id);
+        rlEnableTexture(use_eye_face ? eye_faces[i].color.id : sets[cur_set][i].color.id);
         if (loc_bg_color[i] >= 0) rlSetUniform(loc_bg_color[i], &color_unit, SHADER_UNIFORM_INT, 1);
     }
 
@@ -978,68 +1374,72 @@ void PixelArtRenderer::draw_probe_background(const Camera3D& camera, const Matri
     rlDisableVertexArray();
     rlDisableShader();
 
-    for (int i = 0; i < kNumFaces; ++i) {
+    for (int i = kNumFaces - 1; i >= 0; --i) {
         rlActiveTextureSlot(i);
         rlDisableTexture();
     }
-    rlActiveTextureSlot(0);
 }
 
-void PixelArtRenderer::draw_eye_background(int screen_w, int screen_h, float far_clip) {
-    rlDisableColorBlend();
-    rlEnableDepthTest();
-    rlEnableDepthMask();
-    rlDisableBackfaceCulling();
-    glDepthFunc(GL_LESS);
+void PixelArtRenderer::draw_eye_splats(const Camera3D& camera, float aspect) {
+    if (!eye_enabled || !eye_valid || eye_ready_mask == 0) return;
 
-    rlEnableShader(eye_shader.id);
-    if (loc_eye_res >= 0) {
-        int aw = (eye_active_w > 0) ? eye_active_w : eye_w;
-        int ah = (eye_active_h > 0) ? eye_active_h : eye_h;
-        float eye_res[2] = { static_cast<float>(aw), static_cast<float>(ah) };
-        rlSetUniform(loc_eye_res, eye_res, SHADER_UNIFORM_VEC2, 1);
-    }
-    if (loc_eye_screen >= 0) {
-        float screen_res[2] = { static_cast<float>(screen_w), static_cast<float>(screen_h) };
-        rlSetUniform(loc_eye_screen, screen_res, SHADER_UNIFORM_VEC2, 1);
-    }
-    if (loc_eye_near >= 0) rlSetUniform(loc_eye_near, &kProbeNear, SHADER_UNIFORM_FLOAT, 1);
-    if (loc_eye_far >= 0) rlSetUniform(loc_eye_far, &far_clip, SHADER_UNIFORM_FLOAT, 1);
+    const float one = 1.0f;
+    const int kind = 2;
+    if (loc_fade >= 0) rlSetUniform(loc_fade, &one, SHADER_UNIFORM_FLOAT, 1);
+    if (loc_probe_kind >= 0) rlSetUniform(loc_probe_kind, &kind, SHADER_UNIFORM_INT, 1);
 
+    const uint32_t mask = eye_frustum_face_mask(camera, aspect);
     const int color_unit = 0;
     const int depth_unit = 1;
-    rlActiveTextureSlot(color_unit);
-    rlEnableTexture(eye.color.id);
-    if (loc_eye_tex >= 0) rlSetUniform(loc_eye_tex, &color_unit, SHADER_UNIFORM_INT, 1);
+    if (loc_color >= 0) rlSetUniform(loc_color, &color_unit, SHADER_UNIFORM_INT, 1);
+    if (loc_depth >= 0) rlSetUniform(loc_depth, &depth_unit, SHADER_UNIFORM_INT, 1);
 
-    rlActiveTextureSlot(depth_unit);
-    rlEnableTexture(eye.depth.id);
-    if (loc_eye_depth >= 0) rlSetUniform(loc_eye_depth, &depth_unit, SHADER_UNIFORM_INT, 1);
+    const Vector3 rel_origin = Vector3Subtract(eye_pos, camera.position);
+    if (loc_origin >= 0) rlSetUniform(loc_origin, &rel_origin, SHADER_UNIFORM_VEC3, 1);
 
     rlEnableVertexArray(vao);
-    rlDrawVertexArray(0, 3);
-    rlDisableVertexArray();
-    rlDisableShader();
+    int order[6];
+    capture_order(camera, order);
+    for (int k = 0; k < kNumFaces; ++k) {
+        const int face = order[k];
+        if ((mask & (1u << face)) == 0) continue;
+        if ((eye_ready_mask & (1u << face)) == 0) continue;
 
-    rlActiveTextureSlot(1);
-    rlDisableTexture();
-    rlActiveTextureSlot(0);
-    rlDisableTexture();
+        if (loc_face >= 0) rlSetUniform(loc_face, &face, SHADER_UNIFORM_INT, 1);
+        rlActiveTextureSlot(color_unit);
+        rlEnableTexture(eye_faces[face].color.id);
+        rlActiveTextureSlot(depth_unit);
+        rlEnableTexture(eye_faces[face].depth.id);
+
+        rlDrawVertexArrayInstanced(0, 6, res * res);
+    }
+    rlDisableVertexArray();
 }
 
-void PixelArtRenderer::draw_dynamic_overlay(int screen_w, int screen_h) {
+void PixelArtRenderer::draw_dynamic_overlay(const Camera3D& camera, int screen_w, int screen_h) {
     if (!dyn_valid || dyn_shader.id == 0 || dyn.color.id == 0 || dyn.depth.id == 0) return;
 
-    const int has_wd = (dyn_has_world_depth && eye.depth.id != 0) ? 1 : 0;
+    const int has_wd = (dyn_has_world_depth && eye_valid && eye_ready_mask != 0) ? 1 : 0;
+    const float dyn_aspect = static_cast<float>(dyn_w) / static_cast<float>(std::max(1, dyn_h));
+    const float far_clip = Config::get_far_clip();
+    const Vector3 cam_fwd = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
+    const Matrix view_rel = MatrixLookAt({ 0.0f, 0.0f, 0.0f }, cam_fwd, camera.up);
+    const Matrix proj = MatrixPerspective(camera.fovy * DEG2RAD, dyn_aspect, kProbeNear, far_clip);
+    const Matrix inv_vp = MatrixInvert(MatrixMultiply(view_rel, proj));
+
     const int col_unit = 0;
     const int dep_unit = 1;
-    const int wdep_unit = 2;
 
     // Configurar el blend premultiplicado ANTES de enlazar shader y VAO
     rlSetBlendFactors(RL_ONE, RL_ONE_MINUS_SRC_ALPHA, RL_FUNC_ADD);
     rlSetBlendMode(RL_BLEND_CUSTOM);
 
     rlEnableShader(dyn_shader.id);
+    if (loc_dyn_inv_vp >= 0) rlSetUniformMatrix(loc_dyn_inv_vp, inv_vp);
+    if (loc_dyn_fwd >= 0) rlSetUniform(loc_dyn_fwd, &cam_fwd, SHADER_UNIFORM_VEC3, 1);
+    if (loc_dyn_near >= 0) rlSetUniform(loc_dyn_near, &kProbeNear, SHADER_UNIFORM_FLOAT, 1);
+    if (loc_dyn_far >= 0) rlSetUniform(loc_dyn_far, &far_clip, SHADER_UNIFORM_FLOAT, 1);
+    if (loc_dyn_probe_res >= 0) rlSetUniform(loc_dyn_probe_res, &res, SHADER_UNIFORM_INT, 1);
     if (loc_dyn_res >= 0) {
         int aw = (dyn_active_w > 0) ? dyn_active_w : dyn_w;
         int ah = (dyn_active_h > 0) ? dyn_active_h : dyn_h;
@@ -1060,14 +1460,18 @@ void PixelArtRenderer::draw_dynamic_overlay(int screen_w, int screen_h) {
     rlEnableTexture(dyn.depth.id);
     if (loc_dyn_depth >= 0) rlSetUniform(loc_dyn_depth, &dep_unit, SHADER_UNIFORM_INT, 1);
 
-    rlActiveTextureSlot(wdep_unit);
-    rlEnableTexture(has_wd ? eye.depth.id : dyn.depth.id);
-    if (loc_dyn_world_depth >= 0) rlSetUniform(loc_dyn_world_depth, &wdep_unit, SHADER_UNIFORM_INT, 1);
+    for (int i = 0; i < kNumFaces; ++i) {
+        const int unit = 2 + i;
+        rlActiveTextureSlot(unit);
+        const bool ok_face = (has_wd != 0) && ((eye_ready_mask & (1u << i)) != 0) && (eye_faces[i].depth.id != 0);
+        rlEnableTexture(ok_face ? eye_faces[i].depth.id : dyn.depth.id);
+        if (loc_dyn_world_depth[i] >= 0) rlSetUniform(loc_dyn_world_depth[i], &unit, SHADER_UNIFORM_INT, 1);
+    }
 
     rlDisableBackfaceCulling();
     rlEnableVertexArray(vao);
 
-    // Pase A: geometria dinamica opaca (escribe depth en scene_rt)
+    // Pase A: geometria dinamica opaca (escribe depth en scene_rt + bordes + OKLab)
     int pass0 = 0;
     if (loc_dyn_pass >= 0) rlSetUniform(loc_dyn_pass, &pass0, SHADER_UNIFORM_INT, 1);
     rlDisableColorBlend();
@@ -1076,7 +1480,7 @@ void PixelArtRenderer::draw_dynamic_overlay(int screen_w, int screen_h) {
     glDepthFunc(has_wd ? GL_ALWAYS : GL_LEQUAL);
     rlDrawVertexArray(0, 3);
 
-    // Pase B: particulas, fuego, capa externa del Slime y astillas semitransparentes
+    // Pase B: particulas, fuego, capa externa del Slime y highlights semitransparentes
     int pass1 = 1;
     if (loc_dyn_pass >= 0) rlSetUniform(loc_dyn_pass, &pass1, SHADER_UNIFORM_INT, 1);
     rlDisableDepthTest();
@@ -1087,12 +1491,10 @@ void PixelArtRenderer::draw_dynamic_overlay(int screen_w, int screen_h) {
     rlDisableVertexArray();
     rlDisableShader();
 
-    rlActiveTextureSlot(2);
-    rlDisableTexture();
-    rlActiveTextureSlot(1);
-    rlDisableTexture();
-    rlActiveTextureSlot(0);
-    rlDisableTexture();
+    for (int i = 7; i >= 0; --i) {
+        rlActiveTextureSlot(i);
+        rlDisableTexture();
+    }
 
     rlSetBlendMode(RL_BLEND_ALPHA);
     glDepthFunc(GL_LEQUAL);
@@ -1150,11 +1552,7 @@ void PixelArtRenderer::render(const Camera3D& camera, int screen_w, int screen_h
     const Matrix proj = MatrixPerspective(camera.fovy * DEG2RAD, aspect, kProbeNear, far_clip);
     const Matrix mvp_rel = MatrixMultiply(view_rel, proj);
 
-    const bool use_eye = (eye_enabled && eye_valid && eye_shader.id != 0);
-
-    if (!use_eye) {
-        draw_probe_background(camera, mvp_rel);
-    }
+    draw_probe_background(camera, mvp_rel);
 
     // ---- 1. Pase de splats anclados al mundo ----
     rlDisableColorBlend();
@@ -1172,12 +1570,18 @@ void PixelArtRenderer::render(const Camera3D& camera, int screen_w, int screen_h
     if (loc_far >= 0) rlSetUniform(loc_far, &far_clip, SHADER_UNIFORM_FLOAT, 1);
     if (loc_res >= 0) rlSetUniform(loc_res, &res, SHADER_UNIFORM_INT, 1);
     if (loc_bayer_scale >= 0) rlSetUniform(loc_bayer_scale, &bayer_scale, SHADER_UNIFORM_INT, 1);
+    if (loc_sun_dir >= 0) rlSetUniform(loc_sun_dir, &sun_dir_world, SHADER_UNIFORM_VEC3, 1);
 
     const bool blending = (phase == PhaseBlending) && (fade_t < 1.0f);
     if (blending) {
         draw_splat_set(prev_set, 0, camera, aspect);
     }
     draw_splat_set(cur_set, 1, camera, aspect);
+
+    // ---- 2. Splats de desoclusion de la cubemap del ojo ----
+    if (eye_enabled && eye_valid && eye_ready_mask != 0) {
+        draw_eye_splats(camera, aspect);
+    }
 
     rlDisableShader();
 
@@ -1186,14 +1590,9 @@ void PixelArtRenderer::render(const Camera3D& camera, int screen_w, int screen_h
     rlActiveTextureSlot(0);
     rlDisableTexture();
 
-    // ---- 2. Pase de sonda de ojo ----
-    if (use_eye) {
-        draw_eye_background(screen_w, screen_h, far_clip);
-    }
-
-    // ---- 3. Capa dinamica pixelada (mobs, items, 3ra persona, particulas) ----
+    // ---- 3. Capa dinamica pixelada (mobs, items, 3ra persona, particulas, highlight) ----
     if (dyn_valid) {
-        draw_dynamic_overlay(screen_w, screen_h);
+        draw_dynamic_overlay(camera, screen_w, screen_h);
     }
 
     glDepthFunc(GL_LEQUAL);
@@ -1212,11 +1611,14 @@ void PixelArtRenderer::debug_dump_faces(const char* prefix) {
         ExportImage(img, path);
         UnloadImage(img);
     }
-    if (eye_valid && eye.color.id != 0) {
-        Image img = LoadImageFromTexture(eye.color);
-        ImageFlipVertical(&img);
-        std::snprintf(path, sizeof(path), "%s_eye.png", prefix);
-        ExportImage(img, path);
-        UnloadImage(img);
+    if (eye_valid) {
+        for (int i = 0; i < kNumFaces; ++i) {
+            if ((eye_ready_mask & (1u << i)) == 0 || eye_faces[i].color.id == 0) continue;
+            Image img = LoadImageFromTexture(eye_faces[i].color);
+            ImageFlipVertical(&img);
+            std::snprintf(path, sizeof(path), "%s_eye%d.png", prefix, i);
+            ExportImage(img, path);
+            UnloadImage(img);
+        }
     }
 }

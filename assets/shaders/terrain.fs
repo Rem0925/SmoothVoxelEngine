@@ -27,6 +27,7 @@ uniform vec3 dynLightPos;
 uniform vec3 dynLightColor;
 uniform float dynLightRadius;
 uniform int isPlantPass;
+uniform int pixelArtMode;
 
 // Color de salida
 out vec4 finalColor;
@@ -123,8 +124,12 @@ void main()
     float diff = max(dot(shadeNormal, lightDir), 0.0);
     float backFill = max(dot(shadeNormal, -lightDir), 0.0) * 0.38;
     float hemi = shadeNormal.y * 0.5 + 0.5;
-    float toonDiff = smoothstep(0.12, 0.22, diff) * 0.55 + smoothstep(0.56, 0.66, diff) * 0.45;
-    float toonFill = smoothstep(0.25, 0.65, hemi) * 0.28 + backFill * 0.35;
+    float toonDiff = (pixelArtMode == 1)
+        ? (step(0.17, diff) * 0.55 + step(0.61, diff) * 0.45)
+        : (smoothstep(0.12, 0.22, diff) * 0.55 + smoothstep(0.56, 0.66, diff) * 0.45);
+    float toonFill = (pixelArtMode == 1)
+        ? (step(0.45, hemi) * 0.28 + step(0.14, backFill) * 0.12)
+        : (smoothstep(0.25, 0.65, hemi) * 0.28 + backFill * 0.35);
     float facetShade = 0.64 + 0.36 * max(toonDiff, toonFill);
     facetShade = mix(facetShade, 0.76 + 0.16 * smoothstep(0.25, 0.75, hemi), rf * 0.75);
 

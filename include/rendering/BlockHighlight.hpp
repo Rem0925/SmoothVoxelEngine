@@ -19,6 +19,7 @@ struct BlockHighlightParams {
     Vector3 sun_dir = { 0.45f, 0.85f, 0.25f };
     float light_intensity = 1.0f;
     int hammer_flatten_y = -1;
+    bool pixel_art_pass = false;
 };
 
 void DrawBlockHighlight(const BlockHighlightParams& params);

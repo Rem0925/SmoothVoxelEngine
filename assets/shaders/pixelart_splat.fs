@@ -1,9 +1,11 @@
 #version 330
 
 flat in vec4 vColor;
+flat in float vEdgeShift;
+flat in ivec2 vTexelCoord;
 out vec4 finalColor;
 
-uniform int probeKind;   // 0 = sonda anterior, 1 = sonda actual
+uniform int probeKind;   // 0 = sonda anterior, 1 = sonda actual, 2 = ojo (cubemap desoclusion)
 uniform float fadeT;     // 0 = solo anterior, 1 = solo actual
 uniform int bayerScale;  // tamano de bloque en pixeles de pantalla (evita mixels)
 
@@ -21,18 +23,67 @@ float bayer4(ivec2 p) {
     return b[idx];
 }
 
+vec3 srgb_to_linear(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    vec3 lo = c / 12.92;
+    vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));
+    return mix(hi, lo, vec3(lessThanEqual(c, vec3(0.04045))));
+}
+
+vec3 linear_to_srgb(vec3 c) {
+    c = max(c, vec3(0.0));
+    vec3 lo = c * 12.92;
+    vec3 hi = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;
+    return clamp(mix(hi, lo, vec3(lessThanEqual(c, vec3(0.0031308)))), 0.0, 1.0);
+}
+
+vec3 linear_to_oklab(vec3 c) {
+    float l = 0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b;
+    float m = 0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b;
+    float s = 0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b;
+    vec3 lms = vec3(l, m, s);
+    vec3 cbrt = sign(lms) * pow(max(abs(lms), vec3(1e-7)), vec3(1.0 / 3.0));
+    return vec3(
+        0.2104542553 * cbrt.x + 0.7936177850 * cbrt.y - 0.0040720468 * cbrt.z,
+        1.9779984951 * cbrt.x - 2.4285922050 * cbrt.y + 0.4505937099 * cbrt.z,
+        0.0259040371 * cbrt.x + 0.7827717662 * cbrt.y - 0.8086757660 * cbrt.z
+    );
+}
+
+vec3 oklab_to_linear(vec3 lab) {
+    float l_ = lab.x + 0.3963377774 * lab.y + 0.2158037573 * lab.z;
+    float m_ = lab.x - 0.1055613458 * lab.y - 0.0638541728 * lab.z;
+    float s_ = lab.x - 0.0894841775 * lab.y - 1.2914855480 * lab.z;
+    float l = l_ * l_ * l_;
+    float m = m_ * m_ * m_;
+    float s = s_ * s_ * s_;
+    return vec3(
+        +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
+    );
+}
+
 void main() {
-    if (fadeT < 0.9999) {
+    if (probeKind == 0) {
+        if (fadeT >= 0.9999) discard;
         ivec2 cell = ivec2(gl_FragCoord.xy) / max(bayerScale, 1);
-        float thresh = bayer4(cell);
-        if (probeKind == 1) {
-            if (thresh >= fadeT) discard;
-        } else {
-            if (thresh < fadeT) discard;
-        }
-    } else if (probeKind == 0) {
-        discard;
+        if (bayer4(cell) < fadeT) discard;
+    } else if (probeKind == 1 && fadeT < 0.9999) {
+        ivec2 cell = ivec2(gl_FragCoord.xy) / max(bayerScale, 1);
+        if (bayer4(cell) >= fadeT) discard;
     }
 
-    finalColor = vec4(vColor.rgb, 1.0);
+    vec3 lab = linear_to_oklab(srgb_to_linear(vColor.rgb));
+    lab.x = clamp(lab.x + vEdgeShift, 0.04, 0.99);
+
+    float dither = bayer4(vTexelCoord) - 0.5;
+    const float L_BANDS = 24.0;
+    const float C_BANDS = 30.0;
+    lab.x = clamp(floor((lab.x + dither * (0.68 / L_BANDS)) * L_BANDS + 0.5) / L_BANDS, 0.04, 0.99);
+    lab.y = floor(lab.y * C_BANDS + 0.5) / C_BANDS;
+    lab.z = floor(lab.z * C_BANDS + 0.5) / C_BANDS;
+    lab.z += (lab.x - 0.5) * 0.025;
+
+    finalColor = vec4(linear_to_srgb(oklab_to_linear(lab)), 1.0);
 }
