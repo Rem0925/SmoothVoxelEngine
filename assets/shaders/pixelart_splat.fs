@@ -8,8 +8,9 @@ out vec4 finalColor;
 uniform int probeKind;   // 0 = sonda anterior, 1 = sonda actual, 2 = ojo (cubemap desoclusion)
 uniform float fadeT;     // 0 = solo anterior, 1 = solo actual
 uniform int bayerScale;  // tamano de bloque en pixeles de pantalla (evita mixels)
+uniform sampler2D paletteLut;
 
-// Crossfade espacial 4x4 estilo Bayer alineado al tamano aproximado del texel.
+// Crossfade espacial 4x4 solo para la transicion rapida entre sondas al caminar.
 float bayer4(ivec2 p) {
     int x = p.x & 3;
     int y = p.y & 3;
@@ -64,6 +65,16 @@ vec3 oklab_to_linear(vec3 lab) {
     );
 }
 
+vec3 sample_palette(vec3 rgb) {
+    vec3 c = clamp(rgb, 0.0, 1.0) * 63.0;
+    int r = clamp(int(c.r + 0.5), 0, 63);
+    int g = clamp(int(c.g + 0.5), 0, 63);
+    int b = clamp(int(c.b + 0.5), 0, 63);
+    int tileX = b & 7;
+    int tileY = b >> 3;
+    return texelFetch(paletteLut, ivec2(tileX * 64 + r, tileY * 64 + g), 0).rgb;
+}
+
 void main() {
     if (probeKind == 0) {
         if (fadeT >= 0.9999) discard;
@@ -75,15 +86,20 @@ void main() {
     }
 
     vec3 lab = linear_to_oklab(srgb_to_linear(vColor.rgb));
-    lab.x = clamp(lab.x + vEdgeShift, 0.04, 0.99);
 
-    float dither = bayer4(vTexelCoord) - 0.5;
-    const float L_BANDS = 24.0;
-    const float C_BANDS = 30.0;
-    lab.x = clamp(floor((lab.x + dither * (0.68 / L_BANDS)) * L_BANDS + 0.5) / L_BANDS, 0.04, 0.99);
-    lab.y = floor(lab.y * C_BANDS + 0.5) / C_BANDS;
-    lab.z = floor(lab.z * C_BANDS + 0.5) / C_BANDS;
-    lab.z += (lab.x - 0.5) * 0.025;
+    // Siluetas tenyidas proporcionales (evita contornos negros planos en arboles/follaje)
+    // y realce calido sutil en aristas convexas iluminadas, preservando fielmente los tonos base.
+    if (vEdgeShift < 0.0) {
+        float k = clamp(-vEdgeShift / 0.115, 0.0, 1.0);
+        lab.x = max(0.13, lab.x * mix(1.0, 0.66, k));
+        lab.y *= mix(1.0, 1.06, k);
+        lab.z = lab.z * mix(1.0, 1.06, k) - 0.012 * k;
+    } else if (vEdgeShift > 0.0) {
+        float k = clamp(vEdgeShift / 0.045, 0.0, 1.0);
+        lab.x = min(0.98, lab.x + 0.038 * k);
+        lab.z += 0.008 * k;
+    }
 
-    finalColor = vec4(linear_to_srgb(oklab_to_linear(lab)), 1.0);
+    vec3 shadedRgb = linear_to_srgb(oklab_to_linear(lab));
+    finalColor = vec4(sample_palette(shadedRgb), 1.0);
 }

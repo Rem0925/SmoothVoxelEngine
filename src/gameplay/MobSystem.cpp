@@ -144,6 +144,70 @@ Texture2D get_mob_fire_tex() {
     return tex;
 }
 
+Texture2D get_mob_shadow_tex() {
+    static Texture2D tex = {};
+    static bool initialized = false;
+    if (!initialized) {
+        constexpr int S = 64;
+        std::vector<Color> pixels(S * S, Color{ 0, 0, 0, 0 });
+        for (int y = 0; y < S; ++y) {
+            for (int x = 0; x < S; ++x) {
+                float dx = (static_cast<float>(x) + 0.5f) / 32.0f - 1.0f;
+                float dy = (static_cast<float>(y) + 0.5f) / 32.0f - 1.0f;
+                float r = std::hypot(dx, dy);
+                if (r < 0.96f) {
+                    float falloff = std::pow(std::max(0.0f, 1.0f - r * r), 1.35f);
+                    unsigned char a = static_cast<unsigned char>(std::clamp(falloff * 168.0f, 0.0f, 168.0f));
+                    pixels[y * S + x] = Color{ 14, 18, 28, a };
+                }
+            }
+        }
+        Image img = {};
+        img.data = pixels.data();
+        img.width = S;
+        img.height = S;
+        img.mipmaps = 1;
+        img.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+        tex = LoadTextureFromImage(img);
+        SetTextureFilter(tex, TEXTURE_FILTER_BILINEAR);
+        SetTextureWrap(tex, TEXTURE_WRAP_CLAMP);
+        initialized = true;
+    }
+    return tex;
+}
+
+Texture2D get_mob_shadow_tex_pixelart() {
+    static Texture2D tex = {};
+    static bool initialized = false;
+    if (!initialized) {
+        constexpr int S = 64;
+        std::vector<Color> pixels(S * S, Color{ 0, 0, 0, 0 });
+        for (int y = 0; y < S; ++y) {
+            for (int x = 0; x < S; ++x) {
+                float dx = (static_cast<float>(x) + 0.5f) / 32.0f - 1.0f;
+                float dy = (static_cast<float>(y) + 0.5f) / 32.0f - 1.0f;
+                float r = std::hypot(dx, dy);
+                if (r <= 0.68f) {
+                    pixels[y * S + x] = Color{ 14, 18, 28, 138 };
+                } else if (r <= 0.94f) {
+                    pixels[y * S + x] = Color{ 14, 18, 28, 68 };
+                }
+            }
+        }
+        Image img = {};
+        img.data = pixels.data();
+        img.width = S;
+        img.height = S;
+        img.mipmaps = 1;
+        img.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+        tex = LoadTextureFromImage(img);
+        SetTextureFilter(tex, TEXTURE_FILTER_BILINEAR);
+        SetTextureWrap(tex, TEXTURE_WRAP_CLAMP);
+        initialized = true;
+    }
+    return tex;
+}
+
 void draw_mob_fire_planes(const MobEntity& m, float time_sec) {
     constexpr int FRAMES = 8;
     float w = std::max(0.38f, m.half_width * 1.25f);
@@ -766,6 +830,101 @@ float get_mob_surface_height(World& world, float px, float pz, float ref_feet_y,
     max_g = std::max(max_g, sample_mob_surface_at(world, px - off, pz + off, ref_feet_y));
     max_g = std::max(max_g, sample_mob_surface_at(world, px + off, pz + off, ref_feet_y));
     return max_g;
+}
+
+float sample_mob_shadow_ground(World& world, float px, float pz, float ref_feet_y) {
+    float ground_y = -999.0f;
+    float scan_top = ref_feet_y + 0.45f;
+    float scan_bot = ref_feet_y - 3.60f;
+
+    float prev_y = scan_top;
+    float prev_d = world.sample_density_trilinear(px, prev_y, pz);
+    for (float y = scan_top - 0.15f; y >= scan_bot - 0.05f; y -= 0.15f) {
+        float d = world.sample_density_trilinear(px, y, pz);
+        if (prev_d < Config::ISO_SURFACE && d >= Config::ISO_SURFACE) {
+            float lo = y;
+            float hi = prev_y;
+            for (int i = 0; i < 7; ++i) {
+                float mid = (lo + hi) * 0.5f;
+                if (world.sample_density_trilinear(px, mid, pz) >= Config::ISO_SURFACE) lo = mid;
+                else hi = mid;
+            }
+            ground_y = (lo + hi) * 0.5f;
+            break;
+        }
+        prev_y = y;
+        prev_d = d;
+    }
+
+    int bx = static_cast<int>(std::floor(px + 0.5f));
+    int bz = static_cast<int>(std::floor(pz + 0.5f));
+    int base_by = static_cast<int>(std::floor(ref_feet_y + 0.5f));
+    for (int dy = 0; dy >= -4; --dy) {
+        int by = base_by + dy;
+        uint8_t b = world.get_block(bx, by, bz);
+        if (b != Config::AIR && !Config::is_fluid_block(b) && Config::BLOCKS.count(b)) {
+            const auto& bt = Config::BLOCKS.at(b);
+            if (bt.shape != Config::SHAPE_TERRAIN && bt.shape != Config::SHAPE_TORCH && bt.shape != Config::SHAPE_FLUID) {
+                if (Config::is_plant_block(b)) continue;
+                if (bt.shape == Config::SHAPE_DOOR && !is_in_closed_door_mob(world, bx, by, bz, px, pz)) continue;
+                if (bt.shape == Config::SHAPE_FENCE_GATE && (world.get_rotation(bx, by, bz) & 4)) continue;
+                float block_top = static_cast<float>(by) + 0.5f;
+                if (block_top > ground_y && block_top <= ref_feet_y + 0.45f) {
+                    ground_y = block_top;
+                }
+            }
+        }
+    }
+    return ground_y;
+}
+
+void draw_mob_shadow(World& world, const MobEntity& m, Vector3 rpos, float light, float death_u) {
+    float gy_c = sample_mob_shadow_ground(world, rpos.x, rpos.z, rpos.y);
+    if (gy_c < -900.0f || gy_c > rpos.y + 0.40f) return;
+
+    float height_above = std::max(0.0f, rpos.y - gy_c);
+    if (height_above > 3.2f) return;
+
+    float height_fade = 1.0f - height_above / 3.2f;
+    float rad = std::clamp(m.half_width * 1.48f, 0.36f, 1.35f) * std::max(0.45f, 1.0f - height_above * 0.16f);
+    float alpha_k = height_fade * (1.0f - death_u) * std::clamp(light * 0.85f + 0.20f, 0.25f, 1.0f);
+    unsigned char a_byte = static_cast<unsigned char>(std::clamp(alpha_k * 230.0f, 0.0f, 230.0f));
+    if (a_byte < 6) return;
+
+    const float offs[3] = { -rad, 0.0f, rad };
+    const float uvs[3]  = { 0.0f, 0.5f, 1.0f };
+    const float y_lift  = Config::PIXEL_ART_ENABLED ? 0.065f : 0.035f;
+
+    float gy[3][3] = {};
+    for (int j = 0; j < 3; ++j) {
+        for (int i = 0; i < 3; ++i) {
+            if (i == 1 && j == 1) {
+                gy[j][i] = gy_c;
+            } else {
+                float s = sample_mob_shadow_ground(world, rpos.x + offs[i], rpos.z + offs[j], gy_c + 0.45f);
+                if (s < -900.0f) s = gy_c;
+                else if (std::fabs(s - gy_c) > 0.65f) s = std::clamp(s, gy_c - 0.55f, gy_c + 0.55f);
+                gy[j][i] = s;
+            }
+        }
+    }
+
+    rlBegin(RL_QUADS);
+    rlColor4ub(255, 255, 255, a_byte);
+    for (int j = 0; j < 2; ++j) {
+        for (int i = 0; i < 2; ++i) {
+            float x0 = rpos.x + offs[i];
+            float x1 = rpos.x + offs[i + 1];
+            float z0 = rpos.z + offs[j];
+            float z1 = rpos.z + offs[j + 1];
+
+            rlTexCoord2f(uvs[i],     uvs[j]);     rlVertex3f(x0, gy[j][i]         + y_lift, z0);
+            rlTexCoord2f(uvs[i],     uvs[j + 1]); rlVertex3f(x0, gy[j + 1][i]     + y_lift, z1);
+            rlTexCoord2f(uvs[i + 1], uvs[j + 1]); rlVertex3f(x1, gy[j + 1][i + 1] + y_lift, z1);
+            rlTexCoord2f(uvs[i + 1], uvs[j]);     rlVertex3f(x1, gy[j][i + 1]     + y_lift, z0);
+        }
+    }
+    rlEnd();
 }
 
 void drop_mob_loot(const MobEntity& m, const MobDefinition& def, ItemDropManager& drops) {
@@ -2075,6 +2234,28 @@ void MobSystem::draw(const Camera3D& camera, World& world, float day_light_inten
             rlPopMatrix();
         }
     };
+
+    // Pass 0: Sombras basicas estilo Minecraft conformadas al terreno bajo cada mob
+    if (!mobs.empty()) {
+        rlDrawRenderBatchActive();
+        rlDisableDepthMask();
+        rlEnableColorBlend();
+        rlDisableBackfaceCulling();
+        rlSetTexture(Config::PIXEL_ART_ENABLED ? get_mob_shadow_tex_pixelart().id : get_mob_shadow_tex().id);
+        for (const auto& m : mobs) {
+            Vector3 rpos = Vector3Lerp(m.prev_pos, m.pos, partial_ticks);
+            if (Vector3DistanceSqr(rpos, camera.position) > 48.0f * 48.0f) continue;
+            float light = sample_mob_light({ rpos.x, rpos.y + m.height * 0.55f, rpos.z });
+            float death_u = m.is_dying
+                ? std::clamp((m.prev_death_timer + (m.death_timer - m.prev_death_timer) * partial_ticks) / kDeathDuration, 0.0f, 1.0f)
+                : 0.0f;
+            draw_mob_shadow(world, m, rpos, light, death_u);
+        }
+        rlDrawRenderBatchActive();
+        rlSetTexture(0);
+        rlEnableBackfaceCulling();
+        rlEnableDepthMask();
+    }
 
     // Pass 1: Grupos opacos + flechas en vuelo/clavadas
     draw_pass(false);

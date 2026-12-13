@@ -1800,6 +1800,110 @@ int main(int argc, char** argv) {
             render_and_save(name, zcam, noon_time, true, 0.0f, 0.0f, true);
         }
 
+        // Secuencia 4b: Escenario de sombras basicas de mobs (claro soleado cercano)
+        {
+            const int mcx = icx - 10;
+            const int mcz = icz + 8;
+            float base_gy = find_ground_y(static_cast<float>(mcx), static_cast<float>(mcz));
+            int mfloor_y = static_cast<int>(std::floor(base_gy));
+            for (int wx = mcx - 7; wx <= mcx + 7; ++wx) {
+                for (int wz = mcz - 7; wz <= mcz + 7; ++wz) {
+                    for (int wy = mfloor_y - 2; wy <= mfloor_y + 14; ++wy) {
+                        uint8_t b = cap_world.get_block(wx, wy, wz);
+                        if (b == Config::WOOD || b == Config::BIRCH_WOOD || b == Config::LEAVES || Config::is_plant_block(b)) {
+                            cap_world.set_block(wx, wy, wz, Config::AIR);
+                            cap_world.set_density(wx, wy, wz, -1.0f, Config::AIR);
+                        }
+                    }
+                }
+            }
+            wait_chunks();
+
+            MobSystem shadow_mobs;
+            auto add_shadow_mob = [&](const std::string& id, float mx, float mz, float yaw, float y_off = 0.0f, int sz = 0) {
+                float gy = find_ground_y(mx, mz);
+                if (shadow_mobs.spawn_mob(id, { mx, gy + y_off, mz }, sz)) {
+                    auto& m = shadow_mobs.mobs.back();
+                    m.yaw = yaw;
+                    m.prev_yaw = yaw;
+                    m.walk_phase = 0.25f;
+                    m.grounded = (y_off <= 0.01f);
+                }
+            };
+            const float mx0 = static_cast<float>(mcx);
+            const float mz0 = static_cast<float>(mcz);
+            add_shadow_mob("sheep",  mx0 - 2.6f, mz0 - 0.6f, 20.0f);
+            add_shadow_mob("deer",   mx0 - 0.9f, mz0 - 1.3f, 12.0f);
+            add_shadow_mob("zombie", mx0 + 0.9f, mz0 - 1.1f, -8.0f);
+            add_shadow_mob("boar",   mx0 + 2.5f, mz0 - 0.4f, -24.0f);
+            add_shadow_mob("slime",  mx0 - 1.5f, mz0 + 1.2f, 8.0f, 0.0f, 2);
+            add_shadow_mob("slime",  mx0 + 1.4f, mz0 + 1.1f, -10.0f, 0.50f, 2);
+
+            float cam_g = find_ground_y(mx0, mz0 + 5.6f);
+            Camera3D mcam = make_cam({ mx0, cam_g + Config::PLAYER_EYE_HEIGHT + 0.65f, mz0 + 5.6f }, -90.0f, -16.0f, 90.0f);
+
+            std::swap(cap_mobs.mobs, shadow_mobs.mobs);
+            cap_pa.reset();
+            render_and_save("", mcam, noon_time, true, 0.0f, 0.0f, false);
+            render_and_save("", mcam, noon_time, true, 0.0f, 0.0f, false);
+            render_and_save("mobs_standard.png", mcam, noon_time, false, 0.0f, 0.0f, true);
+            render_and_save("mobs_pixelart.png", mcam, noon_time, true, 0.0f, 0.0f, true);
+            std::swap(cap_mobs.mobs, shadow_mobs.mobs);
+        }
+
+        // Secuencia 5: Caminata por colina suave de pasto (18 frames)
+        {
+            const int hcx = icx + 14;
+            const int hcz = icz + 6;
+            const float hx0 = static_cast<float>(hcx);
+            const float hz0 = static_cast<float>(hcz);
+            float hill_base_y = find_ground_y(hx0, hz0);
+            int hbase_i = static_cast<int>(std::floor(hill_base_y));
+
+            // Despejar arboles/plantas y esculpir una colina suave de pasto (~2.4 bloques de alto)
+            for (int wx = hcx - 10; wx <= hcx + 10; ++wx) {
+                for (int wz = hcz - 10; wz <= hcz + 10; ++wz) {
+                    float dx = static_cast<float>(wx) - hx0;
+                    float dz = static_cast<float>(wz) - hz0;
+                    float dist = std::sqrt(dx * dx + dz * dz);
+                    float mound = (dist < 7.0f) ? (2.4f * 0.5f * (1.0f + std::cos(PI * dist / 7.0f))) : 0.0f;
+                    float target_h = hill_base_y + mound;
+
+                    for (int wy = hbase_i - 4; wy <= hbase_i + 16; ++wy) {
+                        uint8_t cur_b = cap_world.get_block(wx, wy, wz);
+                        if (cur_b == Config::WOOD || cur_b == Config::BIRCH_WOOD || cur_b == Config::LEAVES || Config::is_plant_block(cur_b)) {
+                            cap_world.set_block(wx, wy, wz, Config::AIR);
+                            cap_world.set_density(wx, wy, wz, -1.0f, Config::AIR);
+                        }
+                        if (dist <= 8.5f && wy <= hbase_i + 6) {
+                            float d_val = std::clamp(target_h - static_cast<float>(wy), -1.0f, 1.0f);
+                            uint8_t blk = (d_val >= 0.0f) ? ((static_cast<float>(wy) >= target_h - 1.5f) ? Config::GRASS : Config::DIRT) : Config::AIR;
+                            cap_world.set_block(wx, wy, wz, blk);
+                            cap_world.set_density(wx, wy, wz, d_val, blk);
+                        }
+                    }
+                }
+            }
+            wait_chunks();
+
+            const float start_z = hz0 - 5.4f;
+            float start_g = find_ground_y(hx0, start_z);
+            Camera3D hcam0 = make_cam({ hx0, start_g + Config::PLAYER_EYE_HEIGHT + 0.15f, start_z }, 90.0f, -13.0f, 90.0f);
+            cap_pa.reset();
+            render_and_save("", hcam0, noon_time, true, 0.0f, 0.0f, false);
+            render_and_save("", hcam0, noon_time, true, 0.0f, 0.0f, false);
+
+            for (int f = 0; f < 18; ++f) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(35));
+                float pz = start_z + static_cast<float>(f) * 0.32f;
+                float py = find_ground_y(hx0, pz) + Config::PLAYER_EYE_HEIGHT + 0.15f;
+                Camera3D hcam = make_cam({ hx0, py, pz }, 90.0f, -13.0f, 90.0f);
+                char name[64];
+                std::snprintf(name, sizeof(name), "hill_%02d.png", f);
+                render_and_save(name, hcam, noon_time, true, static_cast<float>(f) * 0.45f, 1.0f, true);
+            }
+        }
+
         std::cout << "[CapturePixelArt] Saved sequences to " << cli_capture_pixelart_dir << std::endl;
 
         UnloadRenderTexture(final_rt);

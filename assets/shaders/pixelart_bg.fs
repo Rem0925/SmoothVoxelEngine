@@ -19,6 +19,7 @@ uniform sampler2D colorTex2;
 uniform sampler2D colorTex3;
 uniform sampler2D colorTex4;
 uniform sampler2D colorTex5;
+uniform sampler2D paletteLut;
 
 vec4 read_color(int face, ivec2 p) {
     if (face == 0) return texelFetch(colorTex0, p, 0);
@@ -101,6 +102,16 @@ vec3 oklab_to_linear(vec3 lab) {
     );
 }
 
+vec3 sample_palette(vec3 rgb) {
+    vec3 c = clamp(rgb, 0.0, 1.0) * 63.0;
+    int r = clamp(int(c.r + 0.5), 0, 63);
+    int g = clamp(int(c.g + 0.5), 0, 63);
+    int b = clamp(int(c.b + 0.5), 0, 63);
+    int tileX = b & 7;
+    int tileY = b >> 3;
+    return texelFetch(paletteLut, ivec2(tileX * 64 + r, tileY * 64 + g), 0).rgb;
+}
+
 void main() {
     // Punto del plano lejano para este pixel; el rayo va de la camara a el.
     vec4 farPoint = invViewProj * vec4(vNdc, 1.0, 1.0);
@@ -113,15 +124,6 @@ void main() {
     int py = clamp(int(fuv.z * float(n)), 0, n - 1);
 
     vec4 c = read_color(face, ivec2(px, py));
-    vec3 lab = linear_to_oklab(srgb_to_linear(c.rgb));
-
-    float dither = bayer4(ivec2(face * n + px, py)) - 0.5;
-    const float L_BANDS = 28.0;
-    const float C_BANDS = 30.0;
-    lab.x = clamp(floor((lab.x + dither * (0.48 / L_BANDS)) * L_BANDS + 0.5) / L_BANDS, 0.03, 1.0);
-    lab.y = floor(lab.y * C_BANDS + 0.5) / C_BANDS;
-    lab.z = floor(lab.z * C_BANDS + 0.5) / C_BANDS;
-    lab.z += (lab.x - 0.5) * 0.015;
-
-    finalColor = vec4(linear_to_srgb(oklab_to_linear(lab)), 1.0);
+    // Cielo y fondo limpios con la misma paleta curada (sin dithering Bayer en el cielo)
+    finalColor = vec4(sample_palette(c.rgb), 1.0);
 }

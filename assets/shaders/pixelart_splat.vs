@@ -17,7 +17,7 @@ flat out float vEdgeShift;
 flat out ivec2 vTexelCoord;
 
 const float DEPTH_EPS = 0.99999;
-const float PLANAR_TWIST_MAX = 0.022;
+const float PLANAR_TWIST_MAX = 0.045;
 
 vec3 face_dir(int face, vec2 uv) {
     float x = uv.x * 2.0 - 1.0;
@@ -48,7 +48,7 @@ float fetch_lin(ivec2 p, int n) {
 bool quad_continuous(float a, float b, float c, float d, out float corner_z) {
     float zMin = min(min(a, b), min(c, d));
     float zMax = max(max(a, b), max(c, d));
-    float maxJump = min(0.32 + zMin * 0.042, 1.35);
+    float maxJump = min(0.40 + zMin * 0.055, 1.65);
     if (zMin <= 0.0 || (zMax - zMin) > maxJump) {
         corner_z = -1.0;
         return false;
@@ -64,6 +64,22 @@ bool quad_continuous(float a, float b, float c, float d, out float corner_z) {
     }
     corner_z = 4.0 / ((wa + wb) + (wc + wd));
     return true;
+}
+
+float eval_sil_neighbor(float zc, float z_nb, float z_opp, bool nb_ok, bool opp_ok,
+                        float silThresh, float effSilThresh, float silStrength,
+                        float groundSilScale, float skySilScale) {
+    if (!nb_ok) return 0.0;
+    if (z_nb < 0.0) return silStrength * skySilScale;
+    float z_pred = zc;
+    if (opp_ok && z_opp > 0.0) {
+        float w_pred = (2.0 / zc) - (1.0 / z_opp);
+        z_pred = (w_pred > 1e-4) ? (1.0 / w_pred) : 1e6;
+    }
+    if ((z_nb - zc) > effSilThresh && (z_nb - max(zc, z_pred)) > silThresh) {
+        return silStrength * groundSilScale;
+    }
+    return 0.0;
 }
 
 void main() {
@@ -162,6 +178,7 @@ void main() {
         surfN = cr / crLen;
         if (dot(surfN, center_pos) > 0.0) surfN = -surfN;
     }
+    float ndotv = abs(dot(surfN, viewDir));
 
     vec2 uv;
     if (this_shared) {
@@ -170,62 +187,77 @@ void main() {
         uv = vec2(float(vx), float(vy)) / nf;
     } else {
         float half_texel = 0.5 / nf;
-        float ndotv = abs(dot(surfN, viewDir));
-        float grazing = 1.0 + (1.0 - smoothstep(0.15, 0.70, ndotv)) * 0.34;
+        float grazing = 1.0 + (1.0 - smoothstep(0.15, 0.70, ndotv)) * 0.36;
         bool face_border = (px == 0 || py == 0 || px == n - 1 || py == n - 1);
-        float seam_pad = mix(1.36, 1.08, clamp(zc / 48.0, 0.0, 1.0));
-        float pad = half_texel * (face_border ? seam_pad : (1.08 * grazing));
+        float seam_pad = mix(1.38, 1.12, clamp(zc / 48.0, 0.0, 1.0));
+        float pad = half_texel * (face_border ? seam_pad : (1.15 * grazing));
         uv = center_uv + corner * pad;
     }
 
-    vec3 rel_pos = faceOrigin + face_dir(drawFace, uv) * corner_z;
+    // Desempate fisico determinista en profundidad lineal para quads no compartidos
+    // y bordes de cara de cubemap: evita z-fighting a cualquier distancia sin romper oclusion.
+    float eff_z = corner_z;
+    if (!all_shared) {
+        uint tid = uint(drawFace * (n * n) + py * n + px);
+        uint h = (tid * 2654435761u) >> 24u;
+        eff_z += (float(h) / 255.0) * (0.0025 + corner_z * 0.0008);
+    }
+
+    vec3 rel_pos = faceOrigin + face_dir(drawFace, uv) * eff_z;
     vec4 clip = mvp * vec4(rel_pos, 1.0);
 
     if (probeKind == 2) {
-        float eye_bias = max(0.24, corner_z * 0.045);
-        vec3 biased_pos = faceOrigin + face_dir(drawFace, uv) * (corner_z + eye_bias);
+        float eye_bias = max(0.24, eff_z * 0.045);
+        vec3 biased_pos = faceOrigin + face_dir(drawFace, uv) * (eff_z + eye_bias);
         vec4 biased_clip = mvp * vec4(biased_pos, 1.0);
         clip.z = min(biased_clip.z, 0.99994 * clip.w);
     }
 
-    if (!all_shared) {
-        uint tid = uint(drawFace * (n * n) + py * n + px);
-        uint h = (tid * 2654435761u) >> 24u;
-        clip.z += (float(h) / 255.0) * 3.0e-7 * clip.w;
-    }
+    float silThresh = min(0.42 + zc * 0.052, 1.65);
+    float silStrength = mix(-0.105, -0.035, clamp((zc - 14.0) / 48.0, 0.0, 1.0));
+    float slopeStep = (zc * (2.0 / nf)) / max(ndotv, 0.12);
+    float effSilThresh = max(silThresh, slopeStep * 2.6);
 
-    float silThresh = min(0.32 + zc * 0.042, 1.35);
-    float silStrength = mix(-0.115, -0.04, clamp((zc - 16.0) / 52.0, 0.0, 1.0));
+    // Atenuacion en terreno horizontal/suave a angulo rasante: evita que en colinas
+    // de pasto el contorno se desplace por el suelo como una sombra falsa al caminar,
+    // manteniendo siluetas nitidas en paredes, arboles, pasto alto, bloques y cielo.
+    float horizGround = smoothstep(0.48, 0.78, abs(surfN.y));
+    float grazingFloor = horizGround * (1.0 - smoothstep(0.14, 0.44, ndotv));
+    float groundSilScale = 1.0 - grazingFloor;
+    float skySilScale = 1.0 - grazingFloor * 0.55;
+
     float edgeShift = 0.0;
-
-    if (px > 0 && (z01 < 0.0 || (z01 - zc) > silThresh)) edgeShift = min(edgeShift, silStrength);
-    if (px < n - 1 && (z21 < 0.0 || (z21 - zc) > silThresh)) edgeShift = min(edgeShift, silStrength);
-    if (py > 0 && (z10 < 0.0 || (z10 - zc) > silThresh)) edgeShift = min(edgeShift, silStrength);
-    if (py < n - 1 && (z12 < 0.0 || (z12 - zc) > silThresh)) edgeShift = min(edgeShift, silStrength);
+    edgeShift = min(edgeShift, eval_sil_neighbor(zc, z01, z21, px > 0,     px < n - 1, silThresh, effSilThresh, silStrength, groundSilScale, skySilScale));
+    edgeShift = min(edgeShift, eval_sil_neighbor(zc, z21, z01, px < n - 1, px > 0,     silThresh, effSilThresh, silStrength, groundSilScale, skySilScale));
+    edgeShift = min(edgeShift, eval_sil_neighbor(zc, z10, z12, py > 0,     py < n - 1, silThresh, effSilThresh, silStrength, groundSilScale, skySilScale));
+    edgeShift = min(edgeShift, eval_sil_neighbor(zc, z12, z10, py < n - 1, py > 0,     silThresh, effSilThresh, silStrength, groundSilScale, skySilScale));
 
     // Pliegues concavos / resaltado convexo de aristas segun curvatura proyectiva 1/z
-    if (zc < 36.0) {
+    // (atenuado en suelo horizontal para no pintar bandas falsas en colinas suaves).
+    if (zc < 32.0) {
         float wC = 1.0 / zc;
-        float distAtt = 1.0 - smoothstep(14.0, 36.0, zc);
-        float maxCurv = 0.0;
-        float minCurv = 0.0;
-        if (px > 0 && px < n - 1 && z01 > 0.0 && z21 > 0.0 &&
-            abs(z01 - zc) <= silThresh && abs(z21 - zc) <= silThresh) {
-            float rel = ((0.5 / z01 + 0.5 / z21) - wC) / wC;
-            maxCurv = max(maxCurv, rel);
-            minCurv = min(minCurv, rel);
-        }
-        if (py > 0 && py < n - 1 && z10 > 0.0 && z12 > 0.0 &&
-            abs(z10 - zc) <= silThresh && abs(z12 - zc) <= silThresh) {
-            float rel = ((0.5 / z10 + 0.5 / z12) - wC) / wC;
-            maxCurv = max(maxCurv, rel);
-            minCurv = min(minCurv, rel);
-        }
-        if (maxCurv > 0.009) {
-            edgeShift = min(edgeShift, -0.055 * distAtt);
-        } else if (edgeShift == 0.0 && minCurv < -0.009) {
-            float sunLight = smoothstep(0.05, 0.70, dot(surfN, normalize(sunDirWorld)));
-            edgeShift = 0.045 * distAtt * mix(0.35, 1.0, sunLight);
+        float distAtt = (1.0 - smoothstep(12.0, 32.0, zc)) * (1.0 - horizGround * 0.90);
+        if (distAtt > 0.02) {
+            float maxCurv = 0.0;
+            float minCurv = 0.0;
+            if (px > 0 && px < n - 1 && z01 > 0.0 && z21 > 0.0 &&
+                abs(z01 - zc) <= silThresh && abs(z21 - zc) <= silThresh) {
+                float rel = ((0.5 / z01 + 0.5 / z21) - wC) / wC;
+                maxCurv = max(maxCurv, rel);
+                minCurv = min(minCurv, rel);
+            }
+            if (py > 0 && py < n - 1 && z10 > 0.0 && z12 > 0.0 &&
+                abs(z10 - zc) <= silThresh && abs(z12 - zc) <= silThresh) {
+                float rel = ((0.5 / z10 + 0.5 / z12) - wC) / wC;
+                maxCurv = max(maxCurv, rel);
+                minCurv = min(minCurv, rel);
+            }
+            if (maxCurv > 0.032) {
+                edgeShift = min(edgeShift, -0.055 * distAtt);
+            } else if (edgeShift == 0.0 && minCurv < -0.032) {
+                float sunLight = smoothstep(0.05, 0.70, dot(surfN, normalize(sunDirWorld)));
+                edgeShift = 0.045 * distAtt * mix(0.35, 1.0, sunLight);
+            }
         }
     }
 

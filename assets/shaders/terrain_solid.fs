@@ -42,7 +42,43 @@ vec4 samplePixelAA(sampler2D tex, vec2 uvRaw, vec2 grid) {
 
     if (pixelArtMode == 1) {
         ivec2 nearest = clamp(ivec2(floor(localUV * tilePixels)), ivec2(0), maxLocal);
-        return texelFetch(tex, tileOrigin + nearest, 0);
+        vec4 crisp = texelFetch(tex, tileOrigin + nearest, 0);
+
+        // Filtrado intra-tile adaptativo en distancia media/lejana: mantiene texturas
+        // nitidas de cerca pero elimina el parpadeo/aliasing de 1 px en hojas y ladrillos lejanos.
+        vec2 fw = fwidth(uvRaw * texSize);
+        float fpSize = max(fw.x, fw.y);
+        float boxMix = smoothstep(1.6, 4.5, fpSize);
+        float farMix = smoothstep(14.0, 42.0, viewDist) * 0.65;
+        float filterMix = max(boxMix, farMix);
+        if (filterMix > 0.001) {
+            vec2 centerP = localUV * tilePixels;
+            vec2 r = clamp(vec2(fpSize * 0.25), vec2(0.75), tilePixels * 0.30);
+            ivec2 b00 = clamp(ivec2(floor(centerP + vec2(-r.x, -r.y))), ivec2(0), maxLocal);
+            ivec2 b10 = clamp(ivec2(floor(centerP + vec2( r.x, -r.y))), ivec2(0), maxLocal);
+            ivec2 b01 = clamp(ivec2(floor(centerP + vec2(-r.x,  r.y))), ivec2(0), maxLocal);
+            ivec2 b11 = clamp(ivec2(floor(centerP + vec2( r.x,  r.y))), ivec2(0), maxLocal);
+            vec4 boxAvg = 0.25 * (
+                texelFetch(tex, tileOrigin + b00, 0) +
+                texelFetch(tex, tileOrigin + b10, 0) +
+                texelFetch(tex, tileOrigin + b01, 0) +
+                texelFetch(tex, tileOrigin + b11, 0)
+            );
+            vec4 filtered = mix(crisp, boxAvg, boxMix);
+            if (farMix > 0.001) {
+                ivec2 q1 = clamp(ivec2(tilePixels * 0.25), ivec2(0), maxLocal);
+                ivec2 q3 = clamp(ivec2(tilePixels * 0.75), ivec2(0), maxLocal);
+                vec4 tileAvg = 0.25 * (
+                    texelFetch(tex, tileOrigin + ivec2(q1.x, q1.y), 0) +
+                    texelFetch(tex, tileOrigin + ivec2(q3.x, q1.y), 0) +
+                    texelFetch(tex, tileOrigin + ivec2(q1.x, q3.y), 0) +
+                    texelFetch(tex, tileOrigin + ivec2(q3.x, q3.y), 0)
+                );
+                filtered = mix(filtered, tileAvg, farMix);
+            }
+            return filtered;
+        }
+        return crisp;
     }
 
     vec2 p = localUV * tilePixels - 0.5;

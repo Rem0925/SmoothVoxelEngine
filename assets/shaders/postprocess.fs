@@ -179,7 +179,7 @@ void main() {
         vec2 aspectDelta = toSun * vec2(res.x / max(res.y, 1.0), 1.0);
         float sunDist = length(aspectDelta);
         vec2 stepVec = toSun * (0.96 / 16.0);
-        float rayJitter = (pixelArtMode == 1) ? bayer4(pcell) : ign;
+        float rayJitter = (pixelArtMode == 1) ? 0.5 : ign;
         vec2 rayUv = rayBaseUv + stepVec * rayJitter;
         float shaftSum = 0.0;
         float weight = 1.0;
@@ -198,7 +198,7 @@ void main() {
         float strength = isSky ? 0.10 : 0.42;
         float shaft = shaftRatio * radial * sunVisibility * strength;
         if (pixelArtMode == 1) {
-            shaft = max(0.0, floor(shaft * 6.0 + (bayer4(pcell) - 0.5) * 0.5 + 0.5) / 6.0);
+            shaft = max(0.0, floor(shaft * 6.0 + 0.5) / 6.0);
         }
         vec3 rayTint = mix(vec3(1.0, 0.68, 0.36), vec3(1.0, 0.90, 0.62), clamp(dayFactor, 0.0, 1.0));
         vec3 rayCol = clamp(rayTint * shaft, vec3(0.0), vec3(0.65));
@@ -243,15 +243,14 @@ void main() {
         col = mix(col, col * vec3(1.25, 0.58, 0.25) + vec3(0.30, 0.06, 0.01), 0.52);
     }
 
-    // 8. Vineta optica muy sutil + vineta reactiva por dano o vida baja
+    // 8. Vineta optica muy sutil (desactivada en pixel art para evitar bandas circulares y preservar la paleta OKLab) + vineta reactiva por dano o vida baja
     vec2 vigUv = (pixelArtMode == 1) ? quantUv : uv;
     vec2 centered = vigUv - vec2(0.5);
     float distSq = dot(centered, centered);
-    float optVig = mix(1.0, clamp(1.0 - distSq * 0.24, 0.90, 1.0), clamp(vignetteStrength, 0.0, 1.0));
-    if (pixelArtMode == 1) {
-        optVig = floor(optVig * 24.0 + 0.5) / 24.0;
+    if (pixelArtMode == 0) {
+        float optVig = mix(1.0, clamp(1.0 - distSq * 0.24, 0.90, 1.0), clamp(vignetteStrength, 0.0, 1.0));
+        col *= optVig;
     }
-    col *= optVig;
 
     float redEdge = smoothstep(0.08, 0.54, distSq) * clamp(lowHealthFactor * 0.52 + hurtFactor * 0.72, 0.0, 0.90);
     col = mix(col, vec3(0.82, 0.08, 0.08), redEdge);

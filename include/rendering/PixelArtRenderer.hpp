@@ -93,6 +93,8 @@ private:
 
     bool create_target(FaceTarget& target, int w, int h);
     void destroy_target(FaceTarget& target);
+    bool create_palette_lut();
+    int compute_pixel_size(int screen_h, float fov_deg) const;
     void capture_face(FaceTarget& target, int face, Vector3 origin,
                       const DrawProbeFn& draw_probe, Color sky_color);
 
@@ -157,7 +159,7 @@ private:
     bool eye_enabled = true;
     bool eye_valid = false;
     bool eye_stale = true;
-    float blend_duration = 0.5f;
+    float blend_duration = 0.20f;
     bool blend_use_speed = true;
     FaceTarget eye_faces[kNumFaces] = {};
     uint8_t eye_ready_mask = 0;
@@ -172,6 +174,7 @@ private:
     int dyn_h = 0;
     int dyn_active_w = 0;
     int dyn_active_h = 0;
+    int dyn_px_size = 3;
     bool dyn_valid = false;
     bool dyn_has_world_depth = false;
 
@@ -179,9 +182,13 @@ private:
     FaceTarget vm = {};
     int vm_w = 0;
     int vm_h = 0;
+    int vm_px_size = 3;
     int last_vm_screen_w = 0;
     int last_vm_screen_h = 0;
     bool vm_valid = false;
+
+    // LUT 3D empaquetada 64x64x64 (512x512) de paleta pixel art curada en OKLab.
+    Texture2D palette_lut = { 0 };
 
     // Shader de splatting (1 cara por draw call: 2 samplers, cero ramificacion).
     Shader shader = { 0 };
@@ -197,6 +204,7 @@ private:
     int loc_sun_dir = -1;
     int loc_color = -1;
     int loc_depth = -1;
+    int loc_splat_palette = -1;
 
     // Pase de fondo de respaldo: rayo por pixel -> cara de la sonda.
     Shader bg_shader = { 0 };
@@ -204,6 +212,7 @@ private:
     int loc_bg_cam = -1;
     int loc_bg_res = -1;
     int loc_bg_color[kNumFaces] = { -1, -1, -1, -1, -1, -1 };
+    int loc_bg_palette = -1;
 
     // Shaders internos en memoria: copia de depth (cubemap -> dyn), composicion dyn y vm.
     Shader depth_seed_shader = { 0 };
@@ -227,12 +236,16 @@ private:
     int loc_dyn_screen = -1;
     int loc_dyn_pass = -1;
     int loc_dyn_has_world_depth = -1;
+    int loc_dyn_palette = -1;
+    int loc_dyn_px_size = -1;
 
     Shader vm_shader = { 0 };
     int loc_vm_color = -1;
     int loc_vm_depth = -1;
     int loc_vm_res = -1;
     int loc_vm_screen = -1;
+    int loc_vm_palette = -1;
+    int loc_vm_px_size = -1;
 
     unsigned int vao = 0;
 

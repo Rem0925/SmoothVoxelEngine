@@ -1,4 +1,5 @@
 #include "rendering/PixelArtRenderer.hpp"
+#include "rendering/PixelArtBasePalette.hpp"
 #include "core/Config.hpp"
 
 #include <raylib.h>
@@ -14,9 +15,11 @@
 #endif
 #include <GL/gl.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 namespace {
 // Orden de caras GL: +X, -X, +Y, -Y, +Z, -Z
@@ -149,6 +152,7 @@ uniform sampler2D worldDepthTex2;
 uniform sampler2D worldDepthTex3;
 uniform sampler2D worldDepthTex4;
 uniform sampler2D worldDepthTex5;
+uniform sampler2D paletteLut;
 uniform mat4 invViewProj;
 uniform vec3 camFwd;
 uniform float probeNear;
@@ -156,7 +160,8 @@ uniform float probeFar;
 uniform int probeRes;
 uniform vec2 dynRes;
 uniform vec2 screenRes;
-uniform int passKind;       // 0 = opaco (escribe depth + bordes + OKLab), 1 = translucido / aditivo
+uniform int pixelSize;
+uniform int passKind;       // 0 = opaco (escribe depth + bordes + paleta OKLab), 1 = translucido / aditivo
 uniform int hasWorldDepth;  // 1 = comparar contra cubemap del mundo, 0 = comparar contra 0.99999
 out vec4 finalColor;
 
@@ -221,16 +226,14 @@ float sample_world_win_depth(ivec2 dynP) {
     return clamp(z_ndc * 0.5 + 0.5, 0.0, 0.99999);
 }
 
-float bayer4(ivec2 p) {
-    int x = p.x & 3;
-    int y = p.y & 3;
-    const float b[16] = float[16](
-         0.5 / 16.0,  8.5 / 16.0,  2.5 / 16.0, 10.5 / 16.0,
-        12.5 / 16.0,  4.5 / 16.0, 14.5 / 16.0,  6.5 / 16.0,
-         3.5 / 16.0, 11.5 / 16.0,  1.5 / 16.0,  9.5 / 16.0,
-        15.5 / 16.0,  7.5 / 16.0, 13.5 / 16.0,  5.5 / 16.0
-    );
-    return b[y * 4 + x];
+vec3 sample_palette(vec3 rgb) {
+    vec3 c = clamp(rgb, 0.0, 1.0) * 63.0;
+    int r = clamp(int(c.r + 0.5), 0, 63);
+    int g = clamp(int(c.g + 0.5), 0, 63);
+    int b = clamp(int(c.b + 0.5), 0, 63);
+    int tileX = b & 7;
+    int tileY = b >> 3;
+    return texelFetch(paletteLut, ivec2(tileX * 64 + r, tileY * 64 + g), 0).rgb;
 }
 
 vec3 srgb_to_linear(vec3 c) {
@@ -278,8 +281,9 @@ void main() {
     vec2 fc = gl_FragCoord.xy;
     int maxX = max(int(dynRes.x) - 1, 0);
     int maxY = max(int(dynRes.y) - 1, 0);
-    int x = clamp(int(fc.x * dynRes.x / max(screenRes.x, 1.0)), 0, maxX);
-    int y = clamp(int(fc.y * dynRes.y / max(screenRes.y, 1.0)), 0, maxY);
+    int ps = max(pixelSize, 1);
+    int x = clamp(int(fc.x) / ps, 0, maxX);
+    int y = clamp(int(fc.y) / ps, 0, maxY);
     ivec2 p = ivec2(x, y);
 
     vec4 col = texelFetch(dynColorTex, p, 0);
@@ -323,18 +327,17 @@ void main() {
         }
 
         vec3 lab = linear_to_oklab(srgb_to_linear(col.rgb));
-        lab.x = clamp(lab.x + edgeShift, 0.02, 0.99);
+        // Contorno tenyido proporcional (en lugar de negro puro) + hue-shift sutil
+        if (edgeShift < 0.0) {
+            float k = clamp(-edgeShift / 0.14, 0.0, 1.0);
+            lab.x = max(0.14, lab.x * mix(1.0, 0.64, k));
+            lab.y *= mix(1.0, 1.06, k);
+            lab.z = lab.z * mix(1.0, 1.06, k) - 0.012 * k;
+        }
 
-        float dither = bayer4(p) - 0.5;
-        const float L_BANDS = 22.0;
-        const float C_BANDS = 28.0;
-        lab.x = clamp(floor((lab.x + dither * (0.75 / L_BANDS)) * L_BANDS + 0.5) / L_BANDS, 0.02, 0.99);
-        lab.y = floor(lab.y * C_BANDS + 0.5) / C_BANDS;
-        lab.z = floor(lab.z * C_BANDS + 0.5) / C_BANDS;
-        lab.z += (lab.x - 0.5) * 0.025;
-
+        vec3 shadedRgb = linear_to_srgb(oklab_to_linear(lab));
         gl_FragDepth = d;
-        finalColor = vec4(linear_to_srgb(oklab_to_linear(lab)), 1.0);
+        finalColor = vec4(sample_palette(shadedRgb), 1.0);
     } else {
         if (isOpaque) discard;
         float maxRgb = max(col.r, max(col.g, col.b));
@@ -348,8 +351,10 @@ const char* kVmCompositeFs = R"GLSL(
 #version 330
 uniform sampler2D vmColorTex;
 uniform sampler2D vmDepthTex;
+uniform sampler2D paletteLut;
 uniform vec2 vmRes;
 uniform vec2 screenRes;
+uniform int pixelSize;
 out vec4 finalColor;
 
 float linear_vm(float d) {
@@ -358,16 +363,14 @@ float linear_vm(float d) {
     return (2.0 * 0.01 * 1000.0) / max(1000.01 - ndc * 999.99, 1e-4);
 }
 
-float bayer4(ivec2 p) {
-    int x = p.x & 3;
-    int y = p.y & 3;
-    const float b[16] = float[16](
-         0.5 / 16.0,  8.5 / 16.0,  2.5 / 16.0, 10.5 / 16.0,
-        12.5 / 16.0,  4.5 / 16.0, 14.5 / 16.0,  6.5 / 16.0,
-         3.5 / 16.0, 11.5 / 16.0,  1.5 / 16.0,  9.5 / 16.0,
-        15.5 / 16.0,  7.5 / 16.0, 13.5 / 16.0,  5.5 / 16.0
-    );
-    return b[y * 4 + x];
+vec3 sample_palette(vec3 rgb) {
+    vec3 c = clamp(rgb, 0.0, 1.0) * 63.0;
+    int r = clamp(int(c.r + 0.5), 0, 63);
+    int g = clamp(int(c.g + 0.5), 0, 63);
+    int b = clamp(int(c.b + 0.5), 0, 63);
+    int tileX = b & 7;
+    int tileY = b >> 3;
+    return texelFetch(paletteLut, ivec2(tileX * 64 + r, tileY * 64 + g), 0).rgb;
 }
 
 vec3 srgb_to_linear(vec3 c) {
@@ -415,8 +418,9 @@ void main() {
     vec2 fc = gl_FragCoord.xy;
     int maxX = max(int(vmRes.x) - 1, 0);
     int maxY = max(int(vmRes.y) - 1, 0);
-    int x = clamp(int(fc.x * vmRes.x / max(screenRes.x, 1.0)), 0, maxX);
-    int y = clamp(int(fc.y * vmRes.y / max(screenRes.y, 1.0)), 0, maxY);
+    int ps = max(pixelSize, 1);
+    int x = clamp(int(fc.x) / ps, 0, maxX);
+    int y = clamp(int(fc.y) / ps, 0, maxY);
     ivec2 p = ivec2(x, y);
 
     vec4 col = texelFetch(vmColorTex, p, 0);
@@ -450,20 +454,44 @@ void main() {
 
     vec3 base = col.rgb / max(col.a, 1e-4);
     vec3 lab = linear_to_oklab(srgb_to_linear(base));
-    lab.x = clamp(lab.x + edgeShift, 0.02, 0.99);
+    if (edgeShift < 0.0) {
+        float k = clamp(-edgeShift / 0.14, 0.0, 1.0);
+        lab.x = max(0.14, lab.x * mix(1.0, 0.64, k));
+        lab.y *= mix(1.0, 1.06, k);
+        lab.z = lab.z * mix(1.0, 1.06, k) - 0.012 * k;
+    }
 
-    float dither = bayer4(p) - 0.5;
-    const float L_BANDS = 22.0;
-    const float C_BANDS = 28.0;
-    lab.x = clamp(floor((lab.x + dither * (0.75 / L_BANDS)) * L_BANDS + 0.5) / L_BANDS, 0.02, 0.99);
-    lab.y = floor(lab.y * C_BANDS + 0.5) / C_BANDS;
-    lab.z = floor(lab.z * C_BANDS + 0.5) / C_BANDS;
-    lab.z += (lab.x - 0.5) * 0.025;
-
-    vec3 outRgb = linear_to_srgb(oklab_to_linear(lab));
+    vec3 shadedRgb = linear_to_srgb(oklab_to_linear(lab));
+    vec3 outRgb = sample_palette(shadedRgb);
     finalColor = vec4(outRgb * col.a, col.a);
 }
 )GLSL";
+
+struct LabColor {
+    float L, a, b;
+};
+
+float srgb_ch_to_linear(float c) {
+    c = std::clamp(c, 0.0f, 1.0f);
+    return (c <= 0.04045f) ? (c / 12.92f) : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+LabColor rgb_to_oklab_cpu(float r, float g, float b) {
+    const float lr = srgb_ch_to_linear(r);
+    const float lg = srgb_ch_to_linear(g);
+    const float lb = srgb_ch_to_linear(b);
+    const float l = 0.4122214708f * lr + 0.5363325363f * lg + 0.0514459929f * lb;
+    const float m = 0.2119034982f * lr + 0.6806995451f * lg + 0.1073969566f * lb;
+    const float s = 0.0883024619f * lr + 0.2817188376f * lg + 0.6299787005f * lb;
+    const float cl = std::cbrt(std::max(l, 1e-7f));
+    const float cm = std::cbrt(std::max(m, 1e-7f));
+    const float cs = std::cbrt(std::max(s, 1e-7f));
+    return {
+        0.2104542553f * cl + 0.7936177850f * cm - 0.0040720468f * cs,
+        1.9779984951f * cl - 2.4285922050f * cm + 0.4505937099f * cs,
+        0.0259040371f * cl + 0.7827717662f * cm - 0.8086757660f * cs
+    };
+}
 } // namespace
 
 bool PixelArtRenderer::init(int probe_res) {
@@ -519,6 +547,7 @@ bool PixelArtRenderer::init(int probe_res) {
     loc_sun_dir = GetShaderLocation(shader, "sunDirWorld");
     loc_color = GetShaderLocation(shader, "colorTex");
     loc_depth = GetShaderLocation(shader, "depthTex");
+    loc_splat_palette = GetShaderLocation(shader, "paletteLut");
 
     loc_bg_inv_vp = GetShaderLocation(bg_shader, "invViewProj");
     loc_bg_cam = GetShaderLocation(bg_shader, "cameraPos");
@@ -528,6 +557,7 @@ bool PixelArtRenderer::init(int probe_res) {
         std::snprintf(name, sizeof(name), "colorTex%d", i);
         loc_bg_color[i] = GetShaderLocation(bg_shader, name);
     }
+    loc_bg_palette = GetShaderLocation(bg_shader, "paletteLut");
 
     if (depth_seed_shader.id != 0) {
         loc_seed_inv_vp = GetShaderLocation(depth_seed_shader, "invViewProj");
@@ -558,12 +588,22 @@ bool PixelArtRenderer::init(int probe_res) {
         loc_dyn_screen = GetShaderLocation(dyn_shader, "screenRes");
         loc_dyn_pass = GetShaderLocation(dyn_shader, "passKind");
         loc_dyn_has_world_depth = GetShaderLocation(dyn_shader, "hasWorldDepth");
+        loc_dyn_palette = GetShaderLocation(dyn_shader, "paletteLut");
+        loc_dyn_px_size = GetShaderLocation(dyn_shader, "pixelSize");
     }
     if (vm_shader.id != 0) {
         loc_vm_color = GetShaderLocation(vm_shader, "vmColorTex");
         loc_vm_depth = GetShaderLocation(vm_shader, "vmDepthTex");
         loc_vm_res = GetShaderLocation(vm_shader, "vmRes");
         loc_vm_screen = GetShaderLocation(vm_shader, "screenRes");
+        loc_vm_palette = GetShaderLocation(vm_shader, "paletteLut");
+        loc_vm_px_size = GetShaderLocation(vm_shader, "pixelSize");
+    }
+
+    if (!create_palette_lut()) {
+        TraceLog(LOG_WARNING, "PIXELART: no se pudo crear la LUT de paleta OKLab");
+        shutdown();
+        return false;
     }
 
     const char* eye_env = std::getenv("SVE_PIXELART_EYE");
@@ -635,6 +675,121 @@ bool PixelArtRenderer::create_target(FaceTarget& target, int w, int h) {
     return true;
 }
 
+bool PixelArtRenderer::create_palette_lut() {
+    constexpr int kDim = 64;
+    constexpr int kTiles = 8;
+    constexpr int kTexSize = kDim * kTiles; // 512x512
+
+    struct PalEntry {
+        float L, a, b;
+        unsigned char r, g, bl;
+    };
+
+    std::vector<PalEntry> pal;
+    pal.reserve(kPixelArtBasePaletteHex.size());
+    for (uint32_t hex : kPixelArtBasePaletteHex) {
+        const unsigned char r = static_cast<unsigned char>((hex >> 16) & 0xFFu);
+        const unsigned char g = static_cast<unsigned char>((hex >> 8) & 0xFFu);
+        const unsigned char b = static_cast<unsigned char>(hex & 0xFFu);
+        const LabColor lab = rgb_to_oklab_cpu(r / 255.0f, g / 255.0f, b / 255.0f);
+        pal.push_back({ lab.L, lab.a, lab.b, r, g, b });
+    }
+    // Ordenar por luminancia OKLab para poda bidireccional O(log N) en la construccion de la LUT
+    std::sort(pal.begin(), pal.end(), [](const PalEntry& x, const PalEntry& y) {
+        return x.L < y.L;
+    });
+    const int pal_n = static_cast<int>(pal.size());
+
+    std::array<float, kDim> lin_lut = {};
+    for (int i = 0; i < kDim; ++i) {
+        lin_lut[i] = srgb_ch_to_linear(static_cast<float>(i) / 63.0f);
+    }
+
+    std::vector<unsigned char> pixels(static_cast<size_t>(kTexSize) * kTexSize * 4, 255);
+    constexpr float kWeightL = 1.25f;
+    constexpr float kWeightL2 = kWeightL * kWeightL;
+
+    for (int bi = 0; bi < kDim; ++bi) {
+        const float lb = lin_lut[bi];
+        const int tile_x = (bi & 7) * kDim;
+        const int tile_y = (bi >> 3) * kDim;
+        for (int gi = 0; gi < kDim; ++gi) {
+            const float lg = lin_lut[gi];
+            const int py = tile_y + gi;
+            for (int ri = 0; ri < kDim; ++ri) {
+                const float lr = lin_lut[ri];
+                const float l = 0.4122214708f * lr + 0.5363325363f * lg + 0.0514459929f * lb;
+                const float m = 0.2119034982f * lr + 0.6806995451f * lg + 0.1073969566f * lb;
+                const float s = 0.0883024619f * lr + 0.2817188376f * lg + 0.6299787005f * lb;
+                const float cl = std::cbrt(std::max(l, 1e-7f));
+                const float cm = std::cbrt(std::max(m, 1e-7f));
+                const float cs = std::cbrt(std::max(s, 1e-7f));
+                const float L = 0.2104542553f * cl + 0.7936177850f * cm - 0.0040720468f * cs;
+                const float A = 1.9779984951f * cl - 2.4285922050f * cm + 0.4505937099f * cs;
+                const float B = 0.0259040371f * cl + 0.7827717662f * cm - 0.8086757660f * cs;
+
+                // Busqueda binaria por L + expansion hacia ambos lados con poda temprana
+                int lo = 0, hi = pal_n - 1;
+                while (lo < hi) {
+                    const int mid = (lo + hi) >> 1;
+                    if (pal[mid].L < L) lo = mid + 1;
+                    else hi = mid;
+                }
+                int best_idx = lo;
+                float best_d2 = 1e30f;
+                auto check = [&](int idx) {
+                    const float dL = L - pal[idx].L;
+                    const float dA = A - pal[idx].a;
+                    const float dB = B - pal[idx].b;
+                    const float d2 = dL * dL * kWeightL2 + dA * dA + dB * dB;
+                    if (d2 < best_d2) {
+                        best_d2 = d2;
+                        best_idx = idx;
+                    }
+                };
+                check(lo);
+                for (int k = lo - 1; k >= 0; --k) {
+                    const float dL = L - pal[k].L;
+                    if (dL * dL * kWeightL2 >= best_d2) break;
+                    check(k);
+                }
+                for (int k = lo + 1; k < pal_n; ++k) {
+                    const float dL = pal[k].L - L;
+                    if (dL * dL * kWeightL2 >= best_d2) break;
+                    check(k);
+                }
+
+                const int px = tile_x + ri;
+                const size_t off = (static_cast<size_t>(py) * kTexSize + px) * 4;
+                pixels[off + 0] = pal[best_idx].r;
+                pixels[off + 1] = pal[best_idx].g;
+                pixels[off + 2] = pal[best_idx].bl;
+                pixels[off + 3] = 255;
+            }
+        }
+    }
+
+    unsigned int tex_id = rlLoadTexture(pixels.data(), kTexSize, kTexSize, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 1);
+    if (tex_id == 0) return false;
+
+    palette_lut.id = tex_id;
+    palette_lut.width = kTexSize;
+    palette_lut.height = kTexSize;
+    palette_lut.mipmaps = 1;
+    palette_lut.format = PIXELFORMAT_UNCOMPRESSED_R8G8B8A8;
+    SetTextureFilter(palette_lut, TEXTURE_FILTER_POINT);
+    SetTextureWrap(palette_lut, TEXTURE_WRAP_CLAMP);
+    return true;
+}
+
+int PixelArtRenderer::compute_pixel_size(int screen_h, float fov_deg) const {
+    const float raw_eff_h = std::max(1.0f, static_cast<float>(res) * std::tan(fov_deg * 0.5f * DEG2RAD));
+    // Tamano entero de pixel alineado directamente a la densidad del cubemap (res=320):
+    // 720p -> 2x2 exacto (640x360), 1080p -> 3x3 exacto (640x360), sin mixels con el entorno.
+    const float ideal_px = static_cast<float>(std::max(1, screen_h)) / raw_eff_h;
+    return std::clamp(static_cast<int>(std::lround(ideal_px)), 1, 16);
+}
+
 void PixelArtRenderer::destroy_target(FaceTarget& target) {
     if (target.fbo != 0) rlUnloadFramebuffer(target.fbo);
     if (target.color.id != 0) rlUnloadTexture(target.color.id);
@@ -666,6 +821,10 @@ void PixelArtRenderer::shutdown() {
     if (vm_shader.id != 0) {
         UnloadShader(vm_shader);
         vm_shader = { 0 };
+    }
+    if (palette_lut.id != 0) {
+        rlUnloadTexture(palette_lut.id);
+        palette_lut = { 0 };
     }
     for (int s = 0; s < 2; ++s) {
         for (int i = 0; i < kNumFaces; ++i) destroy_target(sets[s][i]);
@@ -1163,12 +1322,9 @@ void PixelArtRenderer::render_dynamic(const Camera3D& camera, int screen_w, int 
     dyn_has_world_depth = false;
     if (!ready() || !draw_dynamic || dyn_shader.id == 0 || screen_w <= 0 || screen_h <= 0) return;
 
-    int target_h = static_cast<int>(std::lround(
-        static_cast<float>(res) * std::tan(Config::FOV * 0.5f * DEG2RAD)));
-    target_h = std::clamp(target_h, 64, 512);
-    int target_w = static_cast<int>(std::lround(
-        static_cast<float>(target_h) * static_cast<float>(screen_w) / static_cast<float>(screen_h)));
-    target_w = std::clamp(target_w, 64, 1024);
+    const int base_px = compute_pixel_size(screen_h, Config::FOV);
+    int target_h = std::clamp((screen_h + base_px - 1) / base_px, 64, 512);
+    int target_w = std::clamp((screen_w + base_px - 1) / base_px, 64, 1024);
 
     if (target_w != dyn_w || target_h != dyn_h || dyn.fbo == 0) {
         destroy_target(dyn);
@@ -1180,12 +1336,10 @@ void PixelArtRenderer::render_dynamic(const Camera3D& camera, int screen_w, int 
         dyn_h = target_h;
     }
 
-    int target_active_h = static_cast<int>(std::lround(
-        static_cast<float>(res) * std::tan(camera.fovy * 0.5f * DEG2RAD)));
-    target_active_h = std::clamp(target_active_h, 32, dyn_h);
-    int target_active_w = static_cast<int>(std::lround(
-        static_cast<float>(target_active_h) * static_cast<float>(screen_w) / static_cast<float>(screen_h)));
-    target_active_w = std::clamp(target_active_w, 32, dyn_w);
+    const int active_px = std::max(base_px, compute_pixel_size(screen_h, camera.fovy));
+    int target_active_h = std::clamp((screen_h + active_px - 1) / active_px, 32, dyn_h);
+    int target_active_w = std::clamp((screen_w + active_px - 1) / active_px, 32, dyn_w);
+    dyn_px_size = active_px;
 
     const bool use_eye_depth = (eye_enabled && eye_valid && eye_ready_mask != 0 &&
                                 depth_seed_shader.id != 0);
@@ -1238,13 +1392,11 @@ void PixelArtRenderer::render_viewmodel(int screen_w, int screen_h, const DrawFn
     vm_valid = false;
     if (!ready() || !draw_vm || screen_w <= 0 || screen_h <= 0) return;
 
-    // Resolucion fija segun el FOV base del usuario (no cambia al hacer zoom Z o correr).
-    int target_h = static_cast<int>(std::lround(
-        static_cast<float>(res) * std::tan(Config::FOV * 0.5f * DEG2RAD)));
-    target_h = std::clamp(target_h, 64, 512);
-    int target_w = static_cast<int>(std::lround(
-        static_cast<float>(target_h) * static_cast<float>(screen_w) / static_cast<float>(screen_h)));
-    target_w = std::clamp(target_w, 64, 1024);
+    // Resolucion fija con tamano entero de pixel en pantalla (cero mixels, estable ante zoom Z).
+    const int px = compute_pixel_size(screen_h, Config::FOV);
+    int target_h = std::clamp((screen_h + px - 1) / px, 64, 512);
+    int target_w = std::clamp((screen_w + px - 1) / px, 64, 1024);
+    vm_px_size = px;
 
     if (target_w != vm_w || target_h != vm_h || screen_w != last_vm_screen_w ||
         screen_h != last_vm_screen_h || vm.fbo == 0) {
@@ -1306,9 +1458,11 @@ void PixelArtRenderer::draw_viewmodel_overlay(int screen_w, int screen_h) {
             float s[2] = { static_cast<float>(screen_w), static_cast<float>(screen_h) };
             rlSetUniform(loc_vm_screen, s, SHADER_UNIFORM_VEC2, 1);
         }
+        if (loc_vm_px_size >= 0) rlSetUniform(loc_vm_px_size, &vm_px_size, SHADER_UNIFORM_INT, 1);
 
         const int col_unit = 0;
         const int dep_unit = 1;
+        const int pal_unit = 2;
         rlActiveTextureSlot(col_unit);
         rlEnableTexture(vm.color.id);
         if (loc_vm_color >= 0) rlSetUniform(loc_vm_color, &col_unit, SHADER_UNIFORM_INT, 1);
@@ -1317,11 +1471,17 @@ void PixelArtRenderer::draw_viewmodel_overlay(int screen_w, int screen_h) {
         rlEnableTexture(vm.depth.id);
         if (loc_vm_depth >= 0) rlSetUniform(loc_vm_depth, &dep_unit, SHADER_UNIFORM_INT, 1);
 
+        rlActiveTextureSlot(pal_unit);
+        rlEnableTexture(palette_lut.id);
+        if (loc_vm_palette >= 0) rlSetUniform(loc_vm_palette, &pal_unit, SHADER_UNIFORM_INT, 1);
+
         rlEnableVertexArray(vao);
         rlDrawVertexArray(0, 3);
         rlDisableVertexArray();
         rlDisableShader();
 
+        rlActiveTextureSlot(2);
+        rlDisableTexture();
         rlActiveTextureSlot(1);
         rlDisableTexture();
         rlActiveTextureSlot(0);
@@ -1368,13 +1528,17 @@ void PixelArtRenderer::draw_probe_background(const Camera3D& camera, const Matri
         rlEnableTexture(use_eye_face ? eye_faces[i].color.id : sets[cur_set][i].color.id);
         if (loc_bg_color[i] >= 0) rlSetUniform(loc_bg_color[i], &color_unit, SHADER_UNIFORM_INT, 1);
     }
+    const int bg_pal_unit = kNumFaces;
+    rlActiveTextureSlot(bg_pal_unit);
+    rlEnableTexture(palette_lut.id);
+    if (loc_bg_palette >= 0) rlSetUniform(loc_bg_palette, &bg_pal_unit, SHADER_UNIFORM_INT, 1);
 
     rlEnableVertexArray(vao);
     rlDrawVertexArray(0, 3);
     rlDisableVertexArray();
     rlDisableShader();
 
-    for (int i = kNumFaces - 1; i >= 0; --i) {
+    for (int i = kNumFaces; i >= 0; --i) {
         rlActiveTextureSlot(i);
         rlDisableTexture();
     }
@@ -1450,6 +1614,7 @@ void PixelArtRenderer::draw_dynamic_overlay(const Camera3D& camera, int screen_w
         float s[2] = { static_cast<float>(screen_w), static_cast<float>(screen_h) };
         rlSetUniform(loc_dyn_screen, s, SHADER_UNIFORM_VEC2, 1);
     }
+    if (loc_dyn_px_size >= 0) rlSetUniform(loc_dyn_px_size, &dyn_px_size, SHADER_UNIFORM_INT, 1);
     if (loc_dyn_has_world_depth >= 0) rlSetUniform(loc_dyn_has_world_depth, &has_wd, SHADER_UNIFORM_INT, 1);
 
     rlActiveTextureSlot(col_unit);
@@ -1467,11 +1632,15 @@ void PixelArtRenderer::draw_dynamic_overlay(const Camera3D& camera, int screen_w
         rlEnableTexture(ok_face ? eye_faces[i].depth.id : dyn.depth.id);
         if (loc_dyn_world_depth[i] >= 0) rlSetUniform(loc_dyn_world_depth[i], &unit, SHADER_UNIFORM_INT, 1);
     }
+    const int dyn_pal_unit = 8;
+    rlActiveTextureSlot(dyn_pal_unit);
+    rlEnableTexture(palette_lut.id);
+    if (loc_dyn_palette >= 0) rlSetUniform(loc_dyn_palette, &dyn_pal_unit, SHADER_UNIFORM_INT, 1);
 
     rlDisableBackfaceCulling();
     rlEnableVertexArray(vao);
 
-    // Pase A: geometria dinamica opaca (escribe depth en scene_rt + bordes + OKLab)
+    // Pase A: geometria dinamica opaca (escribe depth en scene_rt + bordes + paleta OKLab)
     int pass0 = 0;
     if (loc_dyn_pass >= 0) rlSetUniform(loc_dyn_pass, &pass0, SHADER_UNIFORM_INT, 1);
     rlDisableColorBlend();
@@ -1491,7 +1660,7 @@ void PixelArtRenderer::draw_dynamic_overlay(const Camera3D& camera, int screen_w
     rlDisableVertexArray();
     rlDisableShader();
 
-    for (int i = 7; i >= 0; --i) {
+    for (int i = 8; i >= 0; --i) {
         rlActiveTextureSlot(i);
         rlDisableTexture();
     }
@@ -1572,6 +1741,11 @@ void PixelArtRenderer::render(const Camera3D& camera, int screen_w, int screen_h
     if (loc_bayer_scale >= 0) rlSetUniform(loc_bayer_scale, &bayer_scale, SHADER_UNIFORM_INT, 1);
     if (loc_sun_dir >= 0) rlSetUniform(loc_sun_dir, &sun_dir_world, SHADER_UNIFORM_VEC3, 1);
 
+    const int splat_pal_unit = 2;
+    rlActiveTextureSlot(splat_pal_unit);
+    rlEnableTexture(palette_lut.id);
+    if (loc_splat_palette >= 0) rlSetUniform(loc_splat_palette, &splat_pal_unit, SHADER_UNIFORM_INT, 1);
+
     const bool blending = (phase == PhaseBlending) && (fade_t < 1.0f);
     if (blending) {
         draw_splat_set(prev_set, 0, camera, aspect);
@@ -1585,6 +1759,8 @@ void PixelArtRenderer::render(const Camera3D& camera, int screen_w, int screen_h
 
     rlDisableShader();
 
+    rlActiveTextureSlot(2);
+    rlDisableTexture();
     rlActiveTextureSlot(1);
     rlDisableTexture();
     rlActiveTextureSlot(0);

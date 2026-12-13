@@ -73,7 +73,7 @@ float voronoiRibbon(vec2 p, float t) {
 
 void main()
 {
-    float tAnim = (pixelArtMode == 1) ? (floor(time * 8.0) / 8.0) : time;
+    float tAnim = (pixelArtMode == 1) ? (floor(time * 4.0) / 4.0) : time;
     float rf = clamp(rainFactor, 0.0, 1.0);
     if (viewDist >= fogEnd) {
         vec3 viewDir = normalize(fragPosition - cameraPos);
@@ -174,10 +174,15 @@ void main()
         vnoise((rot * surfP) * 0.16 + vec2(-tAnim * 0.07, tAnim * 0.09) + vec2(7.3, 3.9))
     ) - vec2(0.5);
 
-    float detailFade = 1.0 - smoothstep(26.0, 90.0, viewDist);
+    float detailFade = (pixelArtMode == 1)
+        ? (1.0 - smoothstep(12.0, 36.0, viewDist))
+        : (1.0 - smoothstep(26.0, 90.0, viewDist));
     float swell = vnoise(surfP * 0.15 + vec2(tAnim * 0.09, -tAnim * 0.07));
-    float ribbonVal = voronoiRibbon((surfP + warp * 1.35) * 0.32, tAnim * 0.38);
-    float ribbon = smoothstep(0.095, 0.018, ribbonVal);
+    float ribbonFreq = (pixelArtMode == 1) ? 0.18 : 0.32;
+    float ribbonVal = voronoiRibbon((surfP + warp * 1.15) * ribbonFreq, tAnim * 0.32);
+    float ribbon = (pixelArtMode == 1)
+        ? smoothstep(0.115, 0.025, ribbonVal)
+        : smoothstep(0.095, 0.018, ribbonVal);
 
     // Normal suavizada de baja frecuencia para reflejo de cielo limpio sin ruido en la distancia
     float eps = 0.65;
@@ -220,16 +225,18 @@ void main()
         waterRGB = vec3(0.32, 0.79, 0.94);
     }
 
-    waterRGB = mix(waterRGB, texSample.rgb * 1.05, 0.08);
+    if (pixelArtMode == 0) {
+        waterRGB = mix(waterRGB, texSample.rgb * 1.05, 0.08);
+    }
     if (rf > 0.001) {
         float wLuma = dot(waterRGB, vec3(0.299, 0.587, 0.114));
         waterRGB = mix(waterRGB, vec3(wLuma) * vec3(0.82, 0.92, 1.05), rf * 0.45);
     }
 
-    // Cintas estilizadas de agua conectadas (se desvanecen con la distancia)
+    // Cintas estilizadas de agua conectadas (mas anchas y limpias en pixel art, sin ruido lejano)
     if (!isSideWall) {
         float ribbonFactor = (pixelArtMode == 1)
-            ? (step(0.45, ribbon) * 0.24)
+            ? (step(0.55, ribbon) * 0.28)
             : (smoothstep(0.35, 0.55, ribbon) * 0.22);
         waterRGB = mix(waterRGB, vec3(0.68, 0.95, 1.0), ribbonFactor * detailFade * smoothstep(0.12, 0.42, shoreDist));
     }
@@ -238,38 +245,47 @@ void main()
     float fresnel = pow(1.0 - clamp(dot(perturbedN, toCam), 0.0, 1.0), 3.6);
     vec3 halfVec = normalize(sun + toCam);
     float sunVis = clamp(sun.y * 2.0, 0.0, 1.0) * voxelSun * litAmount * (1.0 - rf * 0.92);
-    float softSpec = pow(max(dot(perturbedN, halfVec), 0.0), 64.0) * 0.22 * sunVis;
-    softSpec = (pixelArtMode == 1)
-        ? (step(0.075, softSpec) * 0.36 * sunVis)
-        : (smoothstep(0.05, 0.10, softSpec) * 0.34 * sunVis);
+    float softSpec;
+    if (pixelArtMode == 1) {
+        // Destello solar estilizado de baja frecuencia (evita puntos blancos "sal y pimienta" al moverse)
+        float calmSpec = pow(max(dot(N, halfVec), 0.0), 22.0) * sunVis * detailFade;
+        softSpec = step(0.38, calmSpec) * 0.24 * sunVis;
+    } else {
+        float rawSpec = pow(max(dot(perturbedN, halfVec), 0.0), 64.0) * 0.22 * sunVis;
+        softSpec = smoothstep(0.05, 0.10, rawSpec) * 0.34 * sunVis;
+    }
 
     // Espuma continua pegada a la curva real de la orilla (SDF) + segundo aro fino roto
-    float nShore = vnoise(wp * 0.60 + vec2(tAnim * 0.16, -tAnim * 0.13));
-    float shoreWobble = (nShore - 0.5) * 0.065 + sin(tAnim * 1.55 + nShore * 6.2831) * 0.020;
+    float nShore = vnoise(wp * 0.50 + vec2(tAnim * 0.14, -tAnim * 0.11));
+    float wobbleAmp = (pixelArtMode == 1) ? 0.038 : 0.065;
+    float shoreWobble = (nShore - 0.5) * wobbleAmp + sin(tAnim * 1.4 + nShore * 6.2831) * (wobbleAmp * 0.30);
     float dShore = shoreDist + shoreWobble * (1.0 - smoothstep(0.32, 0.60, shoreDist));
 
-    float foamWidth = mix(0.035, 0.165, waterOpenness);
+    float foamWidth = mix(0.045, 0.185, waterOpenness);
     float foamStrength = smoothstep(0.08, 0.55, waterOpenness);
     float primaryFoam = (1.0 - smoothstep(foamWidth * 0.65, foamWidth, dShore)) * foamStrength;
 
-    float nArc = vnoise((rot * wp) * 0.52 - vec2(tAnim * 0.11, tAnim * 0.14));
+    float nArc = vnoise((rot * wp) * 0.45 - vec2(tAnim * 0.10, tAnim * 0.12));
     float secondaryFoam = (1.0 - smoothstep(0.030, 0.065, abs(dShore - (foamWidth + 0.12))))
-                        * smoothstep(0.48, 0.64, nArc) * 0.52 * detailFade * foamStrength;
+                        * smoothstep(0.48, 0.64, nArc) * ((pixelArtMode == 1) ? 0.36 : 0.52) * detailFade * foamStrength;
 
     float waterfallFoam = isSideWall ? clamp(ribbon * 0.30 + 0.10, 0.0, 0.42) * litAmount : 0.0;
     float foamMask = clamp(max(primaryFoam * 0.95, secondaryFoam) + waterfallFoam, 0.0, 0.96) * litAmount;
     foamMask = (pixelArtMode == 1)
-        ? (step(0.35, foamMask) * 0.94 * litAmount)
+        ? (step(0.38, foamMask) * 0.92 * litAmount)
         : (smoothstep(0.24, 0.48, foamMask) * 0.94 * litAmount);
 
-    vec3 skyReflect = mix(waterRGB, max(fogColor, vec3(0.24, 0.52, 0.78)), fresnel * 0.28);
+    float fresnelWeight = (pixelArtMode == 1) ? 0.14 : 0.28;
+    vec3 skyReflect = mix(waterRGB, max(fogColor, vec3(0.24, 0.52, 0.78)), fresnel * fresnelWeight);
     vec3 litWater = skyReflect * ndotl * envLight;
     litWater += vec3(0.95, 0.98, 1.0) * softSpec;
     litWater = mix(litWater, vec3(0.96, 0.99, 1.0) * envLight, foamMask);
 
-    float depthAlpha = mix(0.52, 0.84, smoothstep(0.0, 1.15, waterDepth));
-    if (isSideWall) depthAlpha = 0.82;
-    float alpha = mix(depthAlpha, 0.95, foamMask);
+    float depthAlpha = (pixelArtMode == 1)
+        ? mix(0.84, 0.96, smoothstep(0.0, 1.15, waterDepth))
+        : mix(0.52, 0.84, smoothstep(0.0, 1.15, waterDepth));
+    if (isSideWall) depthAlpha = (pixelArtMode == 1) ? 0.92 : 0.82;
+    float alpha = mix(depthAlpha, 0.98, foamMask);
     finalColor = vec4(litWater, alpha);
 
     // Niebla de distancia y atardecer coherente con el skybox
