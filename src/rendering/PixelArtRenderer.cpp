@@ -327,17 +327,19 @@ void main() {
         }
 
         vec3 lab = linear_to_oklab(srgb_to_linear(col.rgb));
-        // Contorno tenyido proporcional (en lugar de negro puro) + hue-shift sutil
+        // Contorno proporcional sutil con sombra fria
         if (edgeShift < 0.0) {
             float k = clamp(-edgeShift / 0.14, 0.0, 1.0);
-            lab.x = max(0.14, lab.x * mix(1.0, 0.64, k));
-            lab.y *= mix(1.0, 1.06, k);
-            lab.z = lab.z * mix(1.0, 1.06, k) - 0.012 * k;
+            lab.x = max(0.12, lab.x * mix(1.0, 0.64, k));
+            lab.z -= 0.008 * k;
         }
 
         vec3 shadedRgb = linear_to_srgb(oklab_to_linear(lab));
+        vec3 palRgb = sample_palette(shadedRgb);
+        float qLuma = dot(shadedRgb, vec3(0.2126, 0.7152, 0.0722));
+        float snapW = 0.40 * smoothstep(0.10, 0.42, qLuma);
         gl_FragDepth = d;
-        finalColor = vec4(sample_palette(shadedRgb), 1.0);
+        finalColor = vec4(mix(shadedRgb, palRgb, snapW), 1.0);
     } else {
         if (isOpaque) discard;
         float maxRgb = max(col.r, max(col.g, col.b));
@@ -456,13 +458,15 @@ void main() {
     vec3 lab = linear_to_oklab(srgb_to_linear(base));
     if (edgeShift < 0.0) {
         float k = clamp(-edgeShift / 0.14, 0.0, 1.0);
-        lab.x = max(0.14, lab.x * mix(1.0, 0.64, k));
-        lab.y *= mix(1.0, 1.06, k);
-        lab.z = lab.z * mix(1.0, 1.06, k) - 0.012 * k;
+        lab.x = max(0.12, lab.x * mix(1.0, 0.64, k));
+        lab.z -= 0.008 * k;
     }
 
     vec3 shadedRgb = linear_to_srgb(oklab_to_linear(lab));
-    vec3 outRgb = sample_palette(shadedRgb);
+    vec3 palRgb = sample_palette(shadedRgb);
+    float qLuma = dot(shadedRgb, vec3(0.2126, 0.7152, 0.0722));
+    float snapW = 0.40 * smoothstep(0.10, 0.42, qLuma);
+    vec3 outRgb = mix(shadedRgb, palRgb, snapW);
     finalColor = vec4(outRgb * col.a, col.a);
 }
 )GLSL";

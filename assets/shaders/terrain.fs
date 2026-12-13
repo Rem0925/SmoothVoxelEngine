@@ -146,25 +146,42 @@ void main()
     }
     float totalBlockLight = max(blockLight, dynLight * 1.18);
 
-    // 3. Luz Total Combinada
-    float ambientCave = (isPlantPass == 1) ? (0.155 + 0.025 * hemi) : (0.13 + 0.05 * hemi + 0.03 * backFill);
+    // 3. Luz Total Combinada (en pixelArtMode usa 6 escalones limpios con piso nocturno legible)
+    float baseAmb = (pixelArtMode == 1) ? 0.18 : ((isPlantPass == 1) ? 0.155 : 0.13);
+    float ambientCave = (isPlantPass == 1) ? (baseAmb + 0.025 * hemi) : (baseAmb + 0.05 * hemi + 0.03 * backFill);
     float voxelLight = clamp(max(max(sunLight, totalBlockLight), ambientCave), 0.0, 1.0);
-    float vl = voxelLight * 5.0;
-    voxelLight = clamp((floor(vl) + smoothstep(0.30, 0.70, fract(vl))) / 5.0, 0.14, 1.0);
+    if (pixelArtMode == 1) {
+        voxelLight = clamp(floor(voxelLight * 6.0 + 0.5) / 6.0, 0.18, 1.0);
+    } else {
+        float vl = voxelLight * 5.0;
+        voxelLight = clamp((floor(vl) + smoothstep(0.30, 0.70, fract(vl))) / 5.0, 0.14, 1.0);
+    }
 
     // 4. Oclusión Ambiental (mas suave en plantas para no oscurecer su base)
     float ao = (fragLightAO.x > 0.01) ? fragLightAO.x : 1.0;
+    if (pixelArtMode == 1) {
+        ao = floor(ao * 2.0 + 0.5) / 2.0;
+    }
     float aoMin = (isPlantPass == 1) ? 0.80 : 0.65;
 
     // 5. Iluminación final modulada
     float lighting = facetShade * mix(aoMin, 1.0, ao) * voxelLight;
 
     vec3 torchWarmth = mix(vec3(1.0, 0.95, 0.85), dynLightColor, clamp(dynLight * 1.35, 0.0, 1.0));
-    vec3 shadowSkyBounce = mix(vec3(0.88, 0.94, 1.04), vec3(1.0), clamp(sunLight * 1.8 + totalBlockLight, 0.0, 1.0));
-    vec3 rainTint = mix(vec3(1.0), vec3(0.84, 0.90, 0.98), rf * 0.65);
-    vec3 finalTint = mix(blockColor * shadowSkyBounce * rainTint, blockColor * torchWarmth, clamp(totalBlockLight, 0.0, 0.55));
-    float litBand = clamp(max(sunLight * (0.45 + 0.55 * diff), totalBlockLight), 0.0, 1.0);
-    finalTint *= mix(vec3(0.85, 0.91, 1.08), vec3(1.06, 1.03, 0.95), smoothstep(0.22, 0.68, litBand));
+    vec3 finalTint;
+    if (pixelArtMode == 1) {
+        vec3 shadowSkyBounce = mix(vec3(0.91, 0.95, 1.05), vec3(1.0), clamp(sunLight * 1.8 + totalBlockLight, 0.0, 1.0));
+        vec3 rainTintPA = mix(vec3(1.0), vec3(0.88, 0.93, 1.00), rf * 0.55);
+        finalTint = mix(blockColor * shadowSkyBounce * rainTintPA, blockColor * torchWarmth, clamp(totalBlockLight, 0.0, 0.50));
+        float litBand = clamp(max(sunLight * (0.45 + 0.55 * diff), totalBlockLight), 0.0, 1.0);
+        finalTint *= mix(vec3(0.91, 0.95, 1.05), vec3(1.04, 1.02, 0.96), smoothstep(0.22, 0.68, litBand));
+    } else {
+        vec3 shadowSkyBounce = mix(vec3(0.88, 0.94, 1.04), vec3(1.0), clamp(sunLight * 1.8 + totalBlockLight, 0.0, 1.0));
+        vec3 rainTint = mix(vec3(1.0), vec3(0.84, 0.90, 0.98), rf * 0.65);
+        finalTint = mix(blockColor * shadowSkyBounce * rainTint, blockColor * torchWarmth, clamp(totalBlockLight, 0.0, 0.55));
+        float litBand = clamp(max(sunLight * (0.45 + 0.55 * diff), totalBlockLight), 0.0, 1.0);
+        finalTint *= mix(vec3(0.85, 0.91, 1.08), vec3(1.06, 1.03, 0.95), smoothstep(0.22, 0.68, litBand));
+    }
 
     if (outFlameHalo > 0.5 || outFlameCore > 0.5) {
         vec3 flameTint = ((outFlameHalo > 0.5) ? vec3(1.10, 0.70, 0.28) : vec3(1.16, 1.06, 0.88)) * outFlamePulse;
@@ -178,7 +195,8 @@ void main()
     } else {
         vec3 texRgb = blendedTex.rgb;
         float texLuma = dot(texRgb, vec3(0.2126, 0.7152, 0.0722));
-        texRgb = mix(vec3(texLuma), texRgb, mix(1.12, 0.92, rf));
+        float satTarget = (pixelArtMode == 1) ? mix(1.08, 0.92, rf) : mix(1.12, 0.92, rf);
+        texRgb = mix(vec3(texLuma), texRgb, satTarget);
         vec4 colorNoAlpha = vec4(finalTint * lighting, 1.0);
         finalColor = vec4(texRgb, blendedTex.a) * colorNoAlpha * colDiffuse;
     }

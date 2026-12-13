@@ -87,19 +87,21 @@ void main() {
 
     vec3 lab = linear_to_oklab(srgb_to_linear(vColor.rgb));
 
-    // Siluetas tenyidas proporcionales (evita contornos negros planos en arboles/follaje)
-    // y realce calido sutil en aristas convexas iluminadas, preservando fielmente los tonos base.
+    // Siluetas tenyidas proporcionales: sombra fria sutil en bordes sin destruir contraste
     if (vEdgeShift < 0.0) {
         float k = clamp(-vEdgeShift / 0.115, 0.0, 1.0);
-        lab.x = max(0.13, lab.x * mix(1.0, 0.66, k));
-        lab.y *= mix(1.0, 1.06, k);
-        lab.z = lab.z * mix(1.0, 1.06, k) - 0.012 * k;
+        lab.x = max(0.11, lab.x * mix(1.0, 0.66, k));
+        lab.z -= 0.008 * k;
     } else if (vEdgeShift > 0.0) {
         float k = clamp(vEdgeShift / 0.045, 0.0, 1.0);
-        lab.x = min(0.98, lab.x + 0.038 * k);
-        lab.z += 0.008 * k;
+        lab.x = min(0.98, lab.x + 0.036 * k);
     }
 
     vec3 shadedRgb = linear_to_srgb(oklab_to_linear(lab));
-    finalColor = vec4(sample_palette(shadedRgb), 1.0);
+    vec3 palRgb = sample_palette(shadedRgb);
+    float qLuma = dot(shadedRgb, vec3(0.2126, 0.7152, 0.0722));
+    // Punto medio: armoniza tonos iluminados hacia la paleta de 128 colores (40%)
+    // y reduce el snap en oscuridad/noche para mantener detalles nocturnos nitidos.
+    float snapW = 0.40 * smoothstep(0.10, 0.42, qLuma);
+    finalColor = vec4(mix(shadedRgb, palRgb, snapW), 1.0);
 }

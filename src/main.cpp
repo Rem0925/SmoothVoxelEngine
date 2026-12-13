@@ -579,6 +579,8 @@ int main(int argc, char** argv) {
     int ppVignetteLoc = GetShaderLocation(postProcessShader, "vignetteStrength");
     int ppPixelArtLoc = GetShaderLocation(postProcessShader, "pixelArtMode");
     int ppPixelScaleLoc = GetShaderLocation(postProcessShader, "pixelScale");
+    int ppPaletteLutLoc = GetShaderLocation(postProcessShader, "paletteLut");
+    int ppHasPaletteLutLoc = GetShaderLocation(postProcessShader, "hasPaletteLut");
     RenderTexture2D scene_rt = { 0 };
     auto unload_scene_rt = [&]() {
         if (scene_rt.id != 0) {
@@ -860,7 +862,9 @@ int main(int argc, char** argv) {
                 if (ppRainLoc >= 0) SetShaderValue(postProcessShader, ppRainLoc, &zero_rain, SHADER_UNIFORM_FLOAT);
                 if (ppVignetteLoc >= 0) SetShaderValue(postProcessShader, ppVignetteLoc, &vig_off, SHADER_UNIFORM_FLOAT);
                 int pixel_art_mode_flag = 0;
+                int zero_lut = 0;
                 if (ppPixelArtLoc >= 0) SetShaderValue(postProcessShader, ppPixelArtLoc, &pixel_art_mode_flag, SHADER_UNIFORM_INT);
+                if (ppHasPaletteLutLoc >= 0) SetShaderValue(postProcessShader, ppHasPaletteLutLoc, &zero_lut, SHADER_UNIFORM_INT);
 
                 BeginShaderMode(postProcessShader);
                 if (ppDepthTexLoc >= 0) SetShaderValueTexture(postProcessShader, ppDepthTexLoc, scene_rt.depth);
@@ -1707,12 +1711,15 @@ int main(int argc, char** argv) {
             if (ppSunVisLoc >= 0) SetShaderValue(postProcessShader, ppSunVisLoc, &sun_vis, SHADER_UNIFORM_FLOAT);
             if (ppRainLoc >= 0) SetShaderValue(postProcessShader, ppRainLoc, &zero_rain, SHADER_UNIFORM_FLOAT);
             if (ppVignetteLoc >= 0) SetShaderValue(postProcessShader, ppVignetteLoc, &vig_on, SHADER_UNIFORM_FLOAT);
+            int has_lut = (active_pa && cap_pa.palette_texture().id != 0) ? 1 : 0;
             if (ppPixelArtLoc >= 0) SetShaderValue(postProcessShader, ppPixelArtLoc, &pa_u, SHADER_UNIFORM_INT);
             if (ppPixelScaleLoc >= 0) SetShaderValue(postProcessShader, ppPixelScaleLoc, &px_scale, SHADER_UNIFORM_FLOAT);
+            if (ppHasPaletteLutLoc >= 0) SetShaderValue(postProcessShader, ppHasPaletteLutLoc, &has_lut, SHADER_UNIFORM_INT);
             SetTextureFilter(scene_rt.texture, active_pa ? TEXTURE_FILTER_POINT : TEXTURE_FILTER_BILINEAR);
 
             BeginShaderMode(postProcessShader);
             if (ppDepthTexLoc >= 0) SetShaderValueTexture(postProcessShader, ppDepthTexLoc, scene_rt.depth);
+            if (has_lut && ppPaletteLutLoc >= 0) SetShaderValueTexture(postProcessShader, ppPaletteLutLoc, cap_pa.palette_texture());
             DrawTexturePro(
                 scene_rt.texture,
                 Rectangle{ 0.0f, 0.0f, static_cast<float>(scene_rt.texture.width), -static_cast<float>(scene_rt.texture.height) },
@@ -1777,7 +1784,7 @@ int main(int argc, char** argv) {
             render_and_save(name, mcam, noon_time, true, static_cast<float>(f) * 0.45f, 1.0f, true);
         }
 
-        // Secuencia 3a: Atardecer (4 frames)
+        // Secuencia 3a: Atardecer (4 frames) y Noche (A/B estandar vs pixel art)
         cap_pa.reset();
         render_and_save("", cam0, sunset_time, true, 0.0f, 0.0f, false);
         for (int f = 0; f < 4; ++f) {
@@ -1787,6 +1794,11 @@ int main(int argc, char** argv) {
             std::snprintf(name, sizeof(name), "sunset_%02d.png", f);
             render_and_save(name, scam, sunset_time, true, 0.0f, 0.0f, true);
         }
+        const float night_time = 4.65f;
+        cap_pa.reset();
+        render_and_save("", cam0, night_time, true, 0.0f, 0.0f, false);
+        render_and_save("night_standard.png", cam0, night_time, false, 0.0f, 0.0f, true);
+        render_and_save("night_pixelart.png", cam0, night_time, true, 0.0f, 0.0f, true);
 
         // Secuencia 3b: Zoom (fovy 26) (4 frames)
         cap_pa.reset();
@@ -4614,12 +4626,15 @@ int main(int argc, char** argv) {
                 float vig_on = 1.0f;
                 SetShaderValue(postProcessShader, ppVignetteLoc, &vig_on, SHADER_UNIFORM_FLOAT);
             }
+            int has_lut = (active_pixel_art && pixel_art.palette_texture().id != 0) ? 1 : 0;
             if (ppPixelArtLoc >= 0) SetShaderValue(postProcessShader, ppPixelArtLoc, &pixel_art_mode_flag, SHADER_UNIFORM_INT);
             if (ppPixelScaleLoc >= 0) SetShaderValue(postProcessShader, ppPixelScaleLoc, &px_scale, SHADER_UNIFORM_FLOAT);
+            if (ppHasPaletteLutLoc >= 0) SetShaderValue(postProcessShader, ppHasPaletteLutLoc, &has_lut, SHADER_UNIFORM_INT);
             SetTextureFilter(scene_rt.texture, pixel_art_mode_flag ? TEXTURE_FILTER_POINT : TEXTURE_FILTER_BILINEAR);
 
             BeginShaderMode(postProcessShader);
             if (ppDepthTexLoc >= 0) SetShaderValueTexture(postProcessShader, ppDepthTexLoc, scene_rt.depth);
+            if (has_lut && ppPaletteLutLoc >= 0) SetShaderValueTexture(postProcessShader, ppPaletteLutLoc, pixel_art.palette_texture());
             DrawTexturePro(
                 scene_rt.texture,
                 Rectangle{ 0.0f, 0.0f, static_cast<float>(scene_rt.texture.width), -static_cast<float>(scene_rt.texture.height) },

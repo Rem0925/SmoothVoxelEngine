@@ -1,4 +1,5 @@
 #include "rendering/CozyParticles.hpp"
+#include "rendering/PixelArtBasePalette.hpp"
 #include "world/World.hpp"
 #include "world/Chunk.hpp"
 #include "world/VoxelLighting.hpp"
@@ -80,6 +81,34 @@ static bool has_solid_roof_column(World& world, int bx, int start_y, int bz) {
         }
     }
     return false;
+}
+
+static Color snap_particle_128(unsigned char r, unsigned char g, unsigned char b, unsigned char a) {
+    int best_d2 = 0x7FFFFFFF;
+    uint32_t best_hex = 0xFFFFFFu;
+    for (uint32_t hex : kPixelArtBasePaletteHex) {
+        int pr = static_cast<int>((hex >> 16) & 0xFFu);
+        int pg = static_cast<int>((hex >> 8) & 0xFFu);
+        int pb = static_cast<int>(hex & 0xFFu);
+        int dr = static_cast<int>(r) - pr;
+        int dg = static_cast<int>(g) - pg;
+        int db = static_cast<int>(b) - pb;
+        // Luminancia perceptual aproximada (2*R, 4*G, 1*B)
+        int d2 = 2 * dr * dr + 4 * dg * dg + db * db;
+        if (d2 < best_d2) {
+            best_d2 = d2;
+            best_hex = hex;
+        }
+    }
+    unsigned char pr = static_cast<unsigned char>((best_hex >> 16) & 0xFFu);
+    unsigned char pg = static_cast<unsigned char>((best_hex >> 8) & 0xFFu);
+    unsigned char pb = static_cast<unsigned char>(best_hex & 0xFFu);
+    // Punto medio: acerca un 60% a la paleta de 128 colores sin matar el brillo nocturno ni el tinte suave
+    auto mix_ch = [](unsigned char orig, unsigned char pal) -> unsigned char {
+        int v = (static_cast<int>(orig) * 40 + static_cast<int>(pal) * 60 + 50) / 100;
+        return static_cast<unsigned char>(std::clamp(v, 0, 255));
+    };
+    return Color{ mix_ch(r, pr), mix_ch(g, pg), mix_ch(b, pb), a };
 }
 } // namespace
 
@@ -570,6 +599,7 @@ void CozySystem::draw(Camera3D camera, World& world, float light_intensity,
         unsigned char r_alpha = (unsigned char)std::clamp((int)(alpha_base * rain_intensity), 0, 255);
         unsigned char r_rgb = (unsigned char)std::clamp((int)(168.0f + 70.0f * light_intensity), 95, 240);
         unsigned char r_g = (unsigned char)std::min(255, r_rgb + 15);
+        Color rc = Config::PIXEL_ART_ENABLED ? snap_particle_128(r_rgb, r_g, 255, r_alpha) : Color{ r_rgb, r_g, 255, r_alpha };
 
         rlBegin(RL_QUADS);
         for (const auto& d : rain_drops) {
@@ -580,12 +610,12 @@ void CozySystem::draw(Camera3D camera, World& world, float light_intensity,
             Vector3 v1 = Vector3Subtract(bot, hw);
             Vector3 v2 = Vector3Add(bot, hw);
             Vector3 v3 = Vector3Add(top, hw);
-            rlColor4ub(r_rgb, r_g, 255, 0);
+            rlColor4ub(rc.r, rc.g, rc.b, 0);
             rlVertex3f(v0.x, v0.y, v0.z);
-            rlColor4ub(r_rgb, r_g, 255, r_alpha);
+            rlColor4ub(rc.r, rc.g, rc.b, rc.a);
             rlVertex3f(v1.x, v1.y, v1.z);
             rlVertex3f(v2.x, v2.y, v2.z);
-            rlColor4ub(r_rgb, r_g, 255, 0);
+            rlColor4ub(rc.r, rc.g, rc.b, 0);
             rlVertex3f(v3.x, v3.y, v3.z);
         }
         rlEnd();
@@ -636,6 +666,9 @@ void CozySystem::draw(Camera3D camera, World& world, float light_intensity,
                 float blink = std::pow(0.5f + 0.5f * std::sin(p.phase * 1.8f), 1.6f);
                 alpha_mul *= (0.18f + 0.82f * blink);
             }
+            if (Config::PIXEL_ART_ENABLED && !additive_pass) {
+                alpha_mul = std::clamp(std::floor(alpha_mul * 5.0f + 0.5f) / 5.0f, 0.20f, 1.0f);
+            }
             unsigned char a = (unsigned char)std::clamp((int)(p.color.a * alpha_mul), 0, 255);
             if (a == 0) continue;
 
@@ -670,6 +703,12 @@ void CozySystem::draw(Camera3D camera, World& world, float light_intensity,
             unsigned char cr = (unsigned char)std::clamp((int)(p.color.r * r_mul), 0, 255);
             unsigned char cg = (unsigned char)std::clamp((int)(p.color.g * g_mul), 0, 255);
             unsigned char cb = (unsigned char)std::clamp((int)(p.color.b * b_mul), 0, 255);
+            if (Config::PIXEL_ART_ENABLED) {
+                Color snapped = snap_particle_128(cr, cg, cb, a);
+                cr = snapped.r;
+                cg = snapped.g;
+                cb = snapped.b;
+            }
 
             float hs = p.size * 0.5f;
             Vector3 v0, v1, v2, v3;

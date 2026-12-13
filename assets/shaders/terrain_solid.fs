@@ -224,28 +224,48 @@ void main()
     float caveShade = 0.92 + 0.05 * hemi;
     float facetShade = mix(caveShade, sunFacetShade, directLight);
 
-    // 3. Luz Total Combinada (con rebote hemisférico suave en cuevas)
-    float ambientCave = 0.155 + 0.025 * hemi;
+    // 3. Luz Total Combinada (en pixelArtMode usa 6 escalones limpios con piso nocturno legible)
+    float ambientCave = (pixelArtMode == 1) ? (0.18 + 0.025 * hemi) : (0.155 + 0.025 * hemi);
     float voxelLight = clamp(max(max(sunLight, totalBlockLight), ambientCave), 0.0, 1.0);
-    float vl = voxelLight * 5.0;
-    voxelLight = clamp((floor(vl) + smoothstep(0.30, 0.70, fract(vl))) / 5.0, 0.16, 1.0);
+    if (pixelArtMode == 1) {
+        voxelLight = clamp(floor(voxelLight * 6.0 + 0.5) / 6.0, 0.18, 1.0);
+    } else {
+        float vl = voxelLight * 5.0;
+        voxelLight = clamp((floor(vl) + smoothstep(0.30, 0.70, fract(vl))) / 5.0, 0.16, 1.0);
+    }
 
     // 4. Oclusión Ambiental
     float ao = (fragLightAO.x > 0.01) ? fragLightAO.x : 1.0;
+    if (pixelArtMode == 1) {
+        ao = floor(ao * 2.0 + 0.5) / 2.0;
+    }
 
     // 5. Iluminación final modulada
     float lighting = facetShade * mix(0.65, 1.0, ao) * voxelLight;
 
-    // Tinte cálido para antorchas, rebote de cielo y tinte nublado en lluvia
+    // Punto medio estetico en pixelArtMode: conserva sombra fria / sol calido sutil y saturacion viva
+    // sobre texturas de 128 colores sin romper la legibilidad nocturna.
     vec3 torchWarmth = mix(vec3(1.0, 0.95, 0.85), dynLightColor, clamp(dynLight * 1.35, 0.0, 1.0));
-    vec3 shadowSkyBounce = mix(vec3(0.88, 0.94, 1.04), vec3(1.0), clamp(sunLight * 1.8 + totalBlockLight, 0.0, 1.0));
-    vec3 rainTint = mix(vec3(1.0), vec3(0.84, 0.90, 0.98), rf * 0.65);
-    vec3 finalTint = mix(blockColor * shadowSkyBounce * rainTint, blockColor * torchWarmth, clamp(totalBlockLight, 0.0, 0.55));
+    vec3 finalTint;
+    if (pixelArtMode == 1) {
+        vec3 shadowSkyBounce = mix(vec3(0.91, 0.95, 1.05), vec3(1.0), clamp(sunLight * 1.8 + totalBlockLight, 0.0, 1.0));
+        vec3 rainTintPA = mix(vec3(1.0), vec3(0.88, 0.93, 1.00), rf * 0.55);
+        finalTint = mix(blockColor * shadowSkyBounce * rainTintPA, blockColor * torchWarmth, clamp(totalBlockLight, 0.0, 0.50));
 
-    float litBand = clamp(max(sunLight * (0.45 + 0.55 * diff), totalBlockLight), 0.0, 1.0);
-    finalTint *= mix(vec3(0.85, 0.91, 1.08), vec3(1.06, 1.03, 0.95), smoothstep(0.22, 0.68, litBand));
-    float texLuma = dot(blendedTex.rgb, vec3(0.2126, 0.7152, 0.0722));
-    blendedTex.rgb = mix(vec3(texLuma), blendedTex.rgb, mix(1.12, 0.92, rf));
+        float litBand = clamp(max(sunLight * (0.45 + 0.55 * diff), totalBlockLight), 0.0, 1.0);
+        finalTint *= mix(vec3(0.91, 0.95, 1.05), vec3(1.04, 1.02, 0.96), smoothstep(0.22, 0.68, litBand));
+        float texLuma = dot(blendedTex.rgb, vec3(0.2126, 0.7152, 0.0722));
+        blendedTex.rgb = mix(vec3(texLuma), blendedTex.rgb, mix(1.08, 0.92, rf));
+    } else {
+        vec3 shadowSkyBounce = mix(vec3(0.88, 0.94, 1.04), vec3(1.0), clamp(sunLight * 1.8 + totalBlockLight, 0.0, 1.0));
+        vec3 rainTint = mix(vec3(1.0), vec3(0.84, 0.90, 0.98), rf * 0.65);
+        finalTint = mix(blockColor * shadowSkyBounce * rainTint, blockColor * torchWarmth, clamp(totalBlockLight, 0.0, 0.55));
+
+        float litBand = clamp(max(sunLight * (0.45 + 0.55 * diff), totalBlockLight), 0.0, 1.0);
+        finalTint *= mix(vec3(0.85, 0.91, 1.08), vec3(1.06, 1.03, 0.95), smoothstep(0.22, 0.68, litBand));
+        float texLuma = dot(blendedTex.rgb, vec3(0.2126, 0.7152, 0.0722));
+        blendedTex.rgb = mix(vec3(texLuma), blendedTex.rgb, mix(1.12, 0.92, rf));
+    }
 
     // Apply vertex color, lighting, and diffuse
     vec4 colorNoAlpha = vec4(finalTint * lighting, 1.0);

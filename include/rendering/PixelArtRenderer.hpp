@@ -22,6 +22,7 @@ public:
     bool init(int probe_res);
     void shutdown();
     bool ready() const { return initialized && shader.id != 0 && bg_shader.id != 0; }
+    Texture2D palette_texture() const { return palette_lut; }
 
     // Fuerza que la sonda actual se recapture en el sitio (ediciones, packs, F7).
     void invalidate();

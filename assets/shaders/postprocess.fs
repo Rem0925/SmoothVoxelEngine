@@ -18,10 +18,22 @@ uniform vec2 sunUv;
 uniform float sunVisibility;
 uniform float rainFactor;
 uniform float vignetteStrength;
-uniform int pixelArtMode;       // 1 = texel splatting: cuantizar efectos y preservar paleta OKLab
+uniform int pixelArtMode;       // 1 = texel splatting: cuantizar efectos y preservar paleta 128 OKLab
 uniform float pixelScale;       // tamano del texel 3D en pixeles de pantalla
+uniform sampler2D paletteLut;
+uniform int hasPaletteLut;
 
 out vec4 finalColor;
+
+vec3 sample_palette(vec3 rgb) {
+    vec3 c = clamp(rgb, 0.0, 1.0) * 63.0;
+    int r = clamp(int(c.r + 0.5), 0, 63);
+    int g = clamp(int(c.g + 0.5), 0, 63);
+    int b = clamp(int(c.b + 0.5), 0, 63);
+    int tileX = b & 7;
+    int tileY = b >> 3;
+    return texelFetch(paletteLut, ivec2(tileX * 64 + r, tileY * 64 + g), 0).rgb;
+}
 
 float linearDepth(float d) {
     float zNdc = d * 2.0 - 1.0;
@@ -153,26 +165,30 @@ void main() {
         }
     }
 
-    // 4. Bloom selectivo de 8 taps solo para emisivos en geometria (excluye el cielo para evitar blanco lavado)
-    vec2 o1 = invRes * 2.2 * ps;
-    vec2 o2 = invRes * 5.0 * ps;
-    vec2 bOff[8] = vec2[8](
-        vec2( o1.x,  o1.y), vec2(-o1.x,  o1.y), vec2( o1.x, -o1.y), vec2(-o1.x, -o1.y),
-        vec2( o2.x,  0.0 ), vec2(-o2.x,  0.0 ), vec2( 0.0,   o2.y), vec2( 0.0,  -o2.y)
-    );
-    vec2 bloomUv = (pixelArtMode == 1) ? quantUv : uv;
-    vec3 glow = vec3(0.0);
-    for (int k = 0; k < 8; ++k) {
-        vec2 buv = clamp(bloomUv + bOff[k], vec2(0.001), vec2(0.999));
-        float bd = texture(depthTex, buv).r;
-        if (bd < SKY_DEPTH) {
-            vec3 s = texture(texture0, buv).rgb;
-            glow += s * smoothstep(0.84, 1.08, dot(s, lumaW));
+    // 4. Bloom selectivo de 8 taps (suave a mitad de fuerza en pixelArtMode para antorchas/emisivos sin ensuciar)
+    {
+        vec2 o1 = invRes * 2.2 * ps;
+        vec2 o2 = invRes * 5.0 * ps;
+        vec2 bOff[8] = vec2[8](
+            vec2( o1.x,  o1.y), vec2(-o1.x,  o1.y), vec2( o1.x, -o1.y), vec2(-o1.x, -o1.y),
+            vec2( o2.x,  0.0 ), vec2(-o2.x,  0.0 ), vec2( 0.0,   o2.y), vec2( 0.0,  -o2.y)
+        );
+        vec3 glow = vec3(0.0);
+        float lumLo = (pixelArtMode == 1) ? 0.88 : 0.84;
+        float lumHi = (pixelArtMode == 1) ? 1.12 : 1.08;
+        for (int k = 0; k < 8; ++k) {
+            vec2 buv = clamp(uv + bOff[k], vec2(0.001), vec2(0.999));
+            float bd = texture(depthTex, buv).r;
+            if (bd < SKY_DEPTH) {
+                vec3 s = texture(texture0, buv).rgb;
+                glow += s * smoothstep(lumLo, lumHi, dot(s, lumaW));
+            }
         }
+        float bloomStrength = (pixelArtMode == 1) ? (0.07 / 8.0) : (0.16 / 8.0);
+        col += glow * bloomStrength;
     }
-    col += glow * (0.16 / 8.0);
 
-    // 5. God Rays / Sun Shafts volumetricos de 16 pasos (Bayer cuantizado en pixel art)
+    // 5. God Rays / Sun Shafts volumetricos de 16 pasos (cuantizados en pixel art)
     if (sunVisibility > 0.008 && fluidState == 0) {
         vec2 rayBaseUv = (pixelArtMode == 1) ? quantUv : uv;
         vec2 toSun = sunUv - rayBaseUv;
@@ -205,16 +221,29 @@ void main() {
         col = 1.0 - (1.0 - clamp(col, 0.0, 1.0)) * (1.0 - rayCol);
     }
 
-    // 6. Preservacion de paleta OKLab en pixelArtMode vs Reinhard-Jodie en modo estandar
+    // 6. Grading atmosferico equilibrado:
+    // En pixelArtMode NO forzamos un snap global a 128 colores aqui para no aplastar la noche ni apagar el pasto;
+    // conservamos tinte dia/noche suave + visibilidad nocturna azulada clara.
     float luma = dot(col, lumaW);
     if (pixelArtMode == 1) {
-        if (!isSky) {
-            vec3 dayNightTint = mix(vec3(0.95, 0.98, 1.05), vec3(1.01, 1.00, 0.98), clamp(dayFactor, 0.0, 1.0));
-            col *= dayNightTint;
+        if (isSky) {
+            col = mix(vec3(luma), col, 1.08);
+            col = clamp(col, 0.0, 1.0);
+        } else {
+            float df = clamp(dayFactor, 0.0, 1.0);
             float rf = clamp(rainFactor, 0.0, 1.0);
-            col *= mix(vec3(1.0), vec3(0.92, 0.96, 1.04), rf * 0.55);
+            vec3 dayNightTint = mix(vec3(0.88, 0.94, 1.10), vec3(1.01, 1.00, 0.98), df);
+            col *= dayNightTint;
+            col *= mix(vec3(1.0), vec3(0.92, 0.96, 1.04), rf * 0.50);
+
+            // Realce suave en zonas muy oscuras durante la noche para distinguir siluetas, pasto y arboles
+            float nightFactor = (1.0 - df);
+            vec3 moonFloor = vec3(0.028, 0.036, 0.062) * nightFactor;
+            col = max(col, moonFloor * smoothstep(0.005, 0.04, luma + 0.02));
+            float newLuma = dot(col, lumaW);
+            col = mix(vec3(newLuma), col, mix(1.06, 0.90, rf));
+            col = clamp(col * 1.03, 0.0, 1.0);
         }
-        col = clamp(col, 0.0, 1.0);
     } else if (isSky) {
         col = mix(vec3(luma), col, 1.12);
         col = clamp(col, 0.0, 1.0);
@@ -243,7 +272,7 @@ void main() {
         col = mix(col, col * vec3(1.25, 0.58, 0.25) + vec3(0.30, 0.06, 0.01), 0.52);
     }
 
-    // 8. Vineta optica muy sutil (desactivada en pixel art para evitar bandas circulares y preservar la paleta OKLab) + vineta reactiva por dano o vida baja
+    // 8. Vineta optica desactivada en pixel art + vineta reactiva por dano o vida baja
     vec2 vigUv = (pixelArtMode == 1) ? quantUv : uv;
     vec2 centered = vigUv - vec2(0.5);
     float distSq = dot(centered, centered);
@@ -256,7 +285,7 @@ void main() {
     col = mix(col, vec3(0.82, 0.08, 0.08), redEdge);
     col += vec3(0.24, 0.02, 0.02) * clamp(hurtFactor * 0.45, 0.0, 0.45);
 
-    // 9. Dithering IGN final (desactivado en pixel art para no romper bloques OKLab)
+    // 9. Dithering IGN final solo en modo estandar (en pixel art se mantiene limpio sin ruido sobre pixeles)
     if (pixelArtMode == 0) {
         col += (ign - 0.5) / 255.0;
     }
