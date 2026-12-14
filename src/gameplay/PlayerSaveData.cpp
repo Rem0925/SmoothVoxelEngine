@@ -9,7 +9,8 @@
 using json = nlohmann::json;
 
 void load_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, float& day_time, int& health,
-                      bool* has_bed_spawn, float* bed_x, float* bed_y, float* bed_z) {
+                      bool* has_bed_spawn, float* bed_x, float* bed_y, float* bed_z,
+                      bool* creative_mode, bool* is_flying) {
     std::ifstream file(save_dir + "/player.json");
     if (file.is_open()) {
         try {
@@ -28,6 +29,8 @@ void load_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, flo
             if (bed_x) *bed_x = pj.value("bed_spawn_x", 0.5f);
             if (bed_y) *bed_y = pj.value("bed_spawn_y", 80.0f);
             if (bed_z) *bed_z = pj.value("bed_spawn_z", 0.5f);
+            if (creative_mode && pj.contains("creative_mode")) *creative_mode = pj.value("creative_mode", false);
+            if (is_flying && pj.contains("is_flying")) *is_flying = pj.value("is_flying", false);
 
             for (size_t i = 0; i < ui.slots.size(); i++) {
                 std::string k_id = "slot_" + std::to_string(i) + "_id";
@@ -88,7 +91,8 @@ void load_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, flo
 }
 
 void save_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, float day_time, int health,
-                      bool has_bed_spawn, float bed_x, float bed_y, float bed_z) {
+                      bool has_bed_spawn, float bed_x, float bed_y, float bed_z,
+                      bool creative_mode, bool is_flying) {
     std::ofstream out(save_dir + "/player.json");
     if (out.is_open()) {
         json pj;
@@ -104,6 +108,8 @@ void save_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, flo
         pj["bed_spawn_x"] = bed_x;
         pj["bed_spawn_y"] = bed_y;
         pj["bed_spawn_z"] = bed_z;
+        pj["creative_mode"] = creative_mode;
+        pj["is_flying"] = is_flying;
 
         for (size_t i = 0; i < ui.slots.size(); i++) {
             pj["slot_" + std::to_string(i) + "_id"] = (int)ui.slots[i].id;

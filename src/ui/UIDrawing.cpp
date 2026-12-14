@@ -1,8 +1,12 @@
 #include "ui/UI.hpp"
 #include "ui/KenneyUI.hpp"
 #include "core/AudioManager.hpp"
+#include "data/MobRegistry.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <functional>
+#include <map>
 #include "rlgl.h"
 
 using namespace Config;
@@ -41,7 +45,7 @@ static void draw_kenney_btn(int bx, int by, int bw, int bh, const char* label, i
     KenneyUI::draw_button({ (float)bx, (float)by, (float)bw, (float)bh }, hovered, green_acc, !enabled);
     int tw = MeasureText(label, font_sz);
     int tx = bx + (bw - tw) / 2;
-    int ty = by + (bh - font_sz) / 2 - 1;
+    int ty = by + (bh - font_sz) / 2 - 3;
     DrawText(label, tx + 1, ty + 1, font_sz, Color{ 10, 14, 20, 190 });
     DrawText(label, tx, ty, font_sz, enabled ? WHITE : Color{ 165, 174, 188, 255 });
     if (enabled && hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
@@ -95,6 +99,47 @@ void UI::draw_tool_icon(Config::ToolType type, Config::ToolTier tier, int x, int
             return;
         }
     }
+}
+
+void UI::get_mob_egg_colors(const std::string& mob_id, Color& out_shell, Color& out_spots) {
+    if (mob_id == "zombie") {
+        out_shell = Color{ 68, 152, 74, 255 };
+        out_spots = Color{ 98, 72, 48, 255 };
+    } else if (mob_id == "skeleton") {
+        out_shell = Color{ 218, 214, 198, 255 };
+        out_spots = Color{ 78, 78, 74, 255 };
+    } else if (mob_id == "slime") {
+        out_shell = Color{ 82, 196, 78, 255 };
+        out_spots = Color{ 152, 236, 134, 255 };
+    } else if (mob_id == "sheep") {
+        out_shell = Color{ 232, 228, 218, 255 };
+        out_spots = Color{ 222, 168, 168, 255 };
+    } else if (mob_id == "cow") {
+        out_shell = Color{ 92, 62, 42, 255 };
+        out_spots = Color{ 226, 224, 218, 255 };
+    } else if (mob_id == "boar") {
+        out_shell = Color{ 156, 94, 72, 255 };
+        out_spots = Color{ 84, 52, 42, 255 };
+    } else if (mob_id == "deer") {
+        out_shell = Color{ 166, 114, 62, 255 };
+        out_spots = Color{ 236, 218, 178, 255 };
+    } else {
+        out_shell = Color{ 156, 172, 196, 255 };
+        out_spots = Color{ 88, 108, 136, 255 };
+    }
+}
+
+void UI::draw_mob_egg_icon(int mob_def_idx, int x, int y, int size) {
+    const auto& defs = MobRegistry::all();
+    if (mob_def_idx < 0 || mob_def_idx >= (int)defs.size()) return;
+    const auto& md = defs[mob_def_idx];
+    if (md.egg_tex_x < 0 || md.egg_tex_y < 0) return;
+
+    float tw = (float)spritesheet_items.width / (float)Config::ITEMS_ATLAS_COLS;
+    float th = (float)spritesheet_items.height / (float)Config::ITEMS_ATLAS_ROWS;
+    Rectangle src = { (float)md.egg_tex_x * tw, (float)md.egg_tex_y * th, tw, th };
+    Rectangle dst = { (float)x, (float)y, (float)size, (float)size };
+    DrawTexturePro(spritesheet_items, src, dst, {0, 0}, 0.0f, WHITE);
 }
 
 void UI::draw_item_icon(uint8_t item_id, int x, int y, int size) {
@@ -342,13 +387,17 @@ void UI::draw_hotbar() {
                         break;
                     }
                 }
+            } else if (slots[i].id == 253) {
+                draw_mob_egg_icon(resolve_mob_spawn_id(slots[i]), ix, iy, icon_sz);
             } else {
                 draw_block_icon(slots[i].id, ix, iy, icon_sz);
             }
-            int cnt_x = (int)std::lround((float)base_x + 28.0f + 1.0f * t);
-            int cnt_y = (int)std::lround((float)start_y + 33.0f - 6.0f * t);
-            DrawText(TextFormat("%d", slots[i].count), cnt_x + 1, cnt_y + 1, 14, BLACK);
-            DrawText(TextFormat("%d", slots[i].count), cnt_x, cnt_y, 14, WHITE);
+            if (!creative_mode) {
+                int cnt_x = (int)std::lround((float)base_x + 28.0f + 1.0f * t);
+                int cnt_y = (int)std::lround((float)start_y + 33.0f - 6.0f * t);
+                DrawText(TextFormat("%d", slots[i].count), cnt_x + 1, cnt_y + 1, 14, BLACK);
+                DrawText(TextFormat("%d", slots[i].count), cnt_x, cnt_y, 14, WHITE);
+            }
         }
 
         int key_num = (i < 9) ? (i + 1) : 0;
@@ -442,11 +491,231 @@ void UI::draw_tool_hud() {
                 for (auto& [iid, itype] : Config::ITEMS) {
                     if (itype.name == slot.name) { draw_item_icon(iid, hud_x, hud_y + 2, 34); break; }
                 }
+            } else if (slot.id == 253) {
+                draw_mob_egg_icon(resolve_mob_spawn_id(slot), hud_x, hud_y + 2, 34);
             } else {
                 draw_block_icon(slot.id, hud_x, hud_y + 2, 34);
             }
             DrawText(slot.name.c_str(), hud_x + 42, hud_y + 6, 13, WHITE);
-            DrawText(TextFormat("Cantidad: %d", slot.count), hud_x + 42, hud_y + 24, 11, Color{255, 230, 100, 255});
+            if (slot.id == 253) {
+                DrawText("Clic Izq: Invocar Mob", hud_x + 42, hud_y + 24, 11, Color{ 165, 240, 175, 255 });
+            } else if (creative_mode) {
+                DrawText("Creativo (Infinito)", hud_x + 42, hud_y + 24, 11, Color{ 140, 230, 180, 255 });
+            } else {
+                DrawText(TextFormat("Cantidad: %d", slot.count), hud_x + 42, hud_y + 24, 11, Color{255, 230, 100, 255});
+            }
+        }
+    }
+}
+
+void UI::draw_trash_slot(int trash_x, int trash_y, int slot_size, int mouse_x, int mouse_y, bool is_l_click) {
+    bool hover_trash = (mouse_x >= trash_x && mouse_x <= trash_x + slot_size && mouse_y >= trash_y && mouse_y <= trash_y + slot_size);
+    draw_kenney_slot(trash_x, trash_y, slot_size, hover_trash, false);
+    DrawRectangle(trash_x + 3, trash_y + 3, slot_size - 6, slot_size - 6, Color{ 198, 62, 58, 58 });
+
+    bool trash_empty = (!trash_slot.is_tool && trash_slot.item.count == 0);
+    if (trash_empty) {
+        int cx = trash_x + slot_size / 2;
+        int cy = trash_y + slot_size / 2 + 1;
+        Color lid = Color{ 224, 226, 232, 255 };
+        Color body = Color{ 198, 202, 212, 255 };
+        Color groove = Color{ 118, 122, 132, 255 };
+        DrawRectangle(cx - 9, cy - 12, 18, 3, lid);
+        DrawRectangle(cx - 3, cy - 15, 6, 3, lid);
+        DrawRectangle(cx - 7, cy - 8, 14, 12, body);
+        DrawRectangle(cx - 4, cy - 6, 2, 8, groove);
+        DrawRectangle(cx, cy - 6, 2, 8, groove);
+        DrawRectangle(cx + 4, cy - 6, 2, 8, groove);
+    }
+
+    if (trash_slot.is_tool) {
+        draw_tool_icon(trash_slot.tool.type, trash_slot.tool.tier, trash_x + 4, trash_y + 4, slot_size - 8);
+    } else if (trash_slot.item.count > 0) {
+        if (trash_slot.item.id == 254) {
+            for (auto& [iid, itype] : Config::ITEMS) {
+                if (itype.name == trash_slot.item.name) { draw_item_icon(iid, trash_x + 4, trash_y + 4, slot_size - 8); break; }
+            }
+        } else if (trash_slot.item.id == 253) {
+            draw_mob_egg_icon(resolve_mob_spawn_id(trash_slot.item), trash_x + 4, trash_y + 4, slot_size - 8);
+        } else if (trash_slot.item.id != Config::AIR) {
+            draw_block_icon(trash_slot.item.id, trash_x + 4, trash_y + 4, slot_size - 8);
+        }
+        DrawText(TextFormat("%d", trash_slot.item.count), trash_x + slot_size - 18, trash_y + slot_size - 13, 11, WHITE);
+    }
+
+    if (hover_trash) {
+        tooltip_text = creative_mode
+            ? "Papelera\nSuelta un item aqui para descartarlo.\nDoble clic (vacia): Vaciar todo el inventario."
+            : "Papelera\nSuelta un item aqui y se guardara.\nSe borra cuando pongas otro encima.";
+        if (is_l_click) {
+            if (is_dragging) {
+                last_trash_click_time = -10.0;
+                if (dragging_tool) {
+                    trash_slot.is_tool = true;
+                    trash_slot.tool = drag_tool;
+                    trash_slot.item = { AIR, "", 0 };
+                    is_dragging = false;
+                    dragging_tool = false;
+                } else {
+                    trash_slot.is_tool = false;
+                    trash_slot.item = drag_item;
+                    is_dragging = false;
+                }
+            } else if (trash_slot.is_tool) {
+                last_trash_click_time = -10.0;
+                drag_tool = trash_slot.tool;
+                trash_slot.is_tool = false;
+                trash_slot.tool = ToolSlot();
+                is_dragging = true;
+                dragging_tool = true;
+                drag_source_type = 7;
+                drag_source_idx = 0;
+            } else if (trash_slot.item.count > 0) {
+                last_trash_click_time = -10.0;
+                drag_item = trash_slot.item;
+                trash_slot.item = { AIR, "", 0 };
+                is_dragging = true;
+                dragging_tool = false;
+                drag_source_type = 7;
+                drag_source_idx = 0;
+            } else if (creative_mode) {
+                double now_t = GetTime();
+                if ((now_t - last_trash_click_time) <= 0.38) {
+                    clear_all_items();
+                    last_trash_click_time = -10.0;
+                    AudioManager::get().play(SoundType::UI_CLICK, 0.45f, 0.05f);
+                } else {
+                    last_trash_click_time = now_t;
+                }
+            }
+        }
+    }
+}
+
+void UI::draw_hotbar_row_section(int px, int hb_y, int mouse_x, int mouse_y, bool is_l_click, bool is_r_click, bool is_shift) {
+    int slot_size = 40;
+    int slot_pad = 4;
+    int slot_total = slot_size + slot_pad;
+
+    for (int i = 1; i < 10; i++) {
+        int sx = px + (i - 1) * slot_total;
+        int sy = hb_y;
+
+        bool hover = (mouse_x >= sx && mouse_x <= sx + slot_size && mouse_y >= sy && mouse_y <= sy + slot_size);
+        bool is_sel = (selected_slot == i);
+        draw_kenney_slot(is_sel ? sx - 1 : sx, is_sel ? sy - 2 : sy, is_sel ? slot_size + 2 : slot_size, hover, is_sel, Color{ 250, 204, 58, 255 });
+
+        if (slots[i].count > 0) {
+            const auto& s = slots[i];
+            int ix = is_sel ? (sx + 6) : (sx + 4);
+            int iy = is_sel ? (sy + 3) : (sy + 4);
+            int isz = is_sel ? (slot_size - 12) : (slot_size - 8);
+            if (s.id == 254) {
+                for (auto& [iid, itype] : Config::ITEMS) {
+                    if (itype.name == s.name) { draw_item_icon(iid, ix, iy, isz); break; }
+                }
+            } else if (s.id == 253) {
+                draw_mob_egg_icon(resolve_mob_spawn_id(s), ix, iy, isz);
+            } else if (s.id != Config::AIR) {
+                draw_block_icon(s.id, ix, iy, isz);
+            }
+            DrawText(TextFormat("%d", s.count), sx + slot_size - 18, sy + slot_size - (is_sel ? 16 : 13), 11, WHITE);
+        }
+
+        if (hover) {
+            if (slots[i].count > 0) {
+                tooltip_text = build_slot_tooltip(slots[i]);
+            }
+
+            if (is_l_click) {
+                if (is_shift && slots[i].count > 0) {
+                    if (mode == UI_MODE_CHEST) {
+                        auto key = std::make_tuple((int)active_container_pos.x, (int)active_container_pos.y, (int)active_container_pos.z);
+                        auto& c = world_chests[key];
+                        for (auto& cs : c.slots) {
+                            if (!cs.is_tool && cs.item.id == slots[i].id && cs.item.name == slots[i].name && cs.item.count < 64) {
+                                int space = 64 - cs.item.count;
+                                int add = std::min(space, slots[i].count);
+                                cs.item.count += add;
+                                slots[i].count -= add;
+                                if (slots[i].count <= 0) break;
+                            }
+                        }
+                        if (slots[i].count > 0) {
+                            for (auto& cs : c.slots) {
+                                if (!cs.is_tool && cs.item.count == 0) {
+                                    cs.is_tool = false;
+                                    cs.item = slots[i];
+                                    slots[i] = { AIR, "", 0 };
+                                    break;
+                                }
+                            }
+                        } else {
+                            slots[i] = { AIR, "", 0 };
+                        }
+                    } else if (!(creative_mode && creative_catalog_open)) {
+                        for (size_t k = 0; k < storage.size(); k++) {
+                            if (storage[k].id == slots[i].id && storage[k].name == slots[i].name && storage[k].count < 64) {
+                                int space = 64 - storage[k].count;
+                                int add = std::min(space, slots[i].count);
+                                storage[k].count += add;
+                                slots[i].count -= add;
+                                if (slots[i].count <= 0) break;
+                            }
+                        }
+                        if (slots[i].count > 0) {
+                            for (size_t k = 0; k < storage.size(); k++) {
+                                if (storage[k].count == 0) {
+                                    storage[k] = slots[i];
+                                    slots[i] = { AIR, "", 0 };
+                                    break;
+                                }
+                            }
+                        } else {
+                            slots[i] = { AIR, "", 0 };
+                        }
+                    } else {
+                        // En catalogo creativo Bedrock: Shift+Clic limpia rapidamente ese slot de hotbar
+                        slots[i] = { AIR, "", 0 };
+                    }
+                } else if (is_dragging) {
+                    if (!dragging_tool) {
+                        if (slots[i].count == 0) {
+                            slots[i] = drag_item;
+                            is_dragging = false;
+                        } else if (slots[i].id == drag_item.id && slots[i].name == drag_item.name) {
+                            int space = 64 - slots[i].count;
+                            int add = std::min(space, drag_item.count);
+                            slots[i].count += add;
+                            drag_item.count -= add;
+                            if (drag_item.count <= 0) is_dragging = false;
+                        } else {
+                            InventorySlot temp = slots[i];
+                            slots[i] = drag_item;
+                            drag_item = temp;
+                        }
+                    }
+                } else {
+                    if (slots[i].count > 0) {
+                        drag_item = slots[i];
+                        slots[i] = { AIR, "", 0 };
+                        is_dragging = true;
+                        dragging_tool = false;
+                        drag_source_type = 0;
+                        drag_source_idx = i;
+                    }
+                }
+            } else if (is_r_click && is_dragging && !dragging_tool && drag_item.count > 0) {
+                if (slots[i].count == 0) {
+                    slots[i] = { drag_item.id, drag_item.name, 1 };
+                    drag_item.count--;
+                    if (drag_item.count <= 0) is_dragging = false;
+                } else if (slots[i].id == drag_item.id && slots[i].name == drag_item.name && slots[i].count < 64) {
+                    slots[i].count++;
+                    drag_item.count--;
+                    if (drag_item.count <= 0) is_dragging = false;
+                }
+            }
         }
     }
 }
@@ -549,74 +818,7 @@ void UI::draw_player_inventory_section(int px, int py, int mouse_x, int mouse_y,
         }
 
         // Papelera (columna libre a la derecha de la fila de herramientas)
-        int trash_x = px + 8 * slot_total;
-        int trash_y = hy;
-        bool hover_trash = (mouse_x >= trash_x && mouse_x <= trash_x + slot_size && mouse_y >= trash_y && mouse_y <= trash_y + slot_size);
-        draw_kenney_slot(trash_x, trash_y, slot_size, hover_trash, false);
-        DrawRectangle(trash_x + 3, trash_y + 3, slot_size - 6, slot_size - 6, Color{ 198, 62, 58, 58 });
-
-        // Icono de papelera (solo cuando esta vacia)
-        if (!trash_slot.is_tool && trash_slot.item.count == 0) {
-            int cx = trash_x + slot_size / 2;
-            int cy = trash_y + slot_size / 2 + 1;
-            Color lid = Color{ 224, 226, 232, 255 };
-            Color body = Color{ 198, 202, 212, 255 };
-            Color groove = Color{ 118, 122, 132, 255 };
-            DrawRectangle(cx - 9, cy - 12, 18, 3, lid);
-            DrawRectangle(cx - 3, cy - 15, 6, 3, lid);
-            DrawRectangle(cx - 7, cy - 8, 14, 12, body);
-            DrawRectangle(cx - 4, cy - 6, 2, 8, groove);
-            DrawRectangle(cx, cy - 6, 2, 8, groove);
-            DrawRectangle(cx + 4, cy - 6, 2, 8, groove);
-        }
-
-        // Contenido guardado
-        if (trash_slot.is_tool) {
-            draw_tool_icon(trash_slot.tool.type, trash_slot.tool.tier, trash_x + 4, trash_y + 4, slot_size - 8);
-        } else if (trash_slot.item.count > 0) {
-            if (trash_slot.item.id == 254) {
-                for (auto& [iid, itype] : Config::ITEMS) {
-                    if (itype.name == trash_slot.item.name) { draw_item_icon(iid, trash_x + 4, trash_y + 4, slot_size - 8); break; }
-                }
-            } else if (trash_slot.item.id != Config::AIR) {
-                draw_block_icon(trash_slot.item.id, trash_x + 4, trash_y + 4, slot_size - 8);
-            }
-            DrawText(TextFormat("%d", trash_slot.item.count), trash_x + slot_size - 18, trash_y + slot_size - 13, 11, WHITE);
-        }
-
-        if (hover_trash) {
-            tooltip_text = "Papelera\nSuelta un item aqui y se guardara.\nSe borra cuando pongas otro encima.";
-            if (is_l_click) {
-                if (is_dragging) {
-                    if (dragging_tool) {
-                        trash_slot.is_tool = true;
-                        trash_slot.tool = drag_tool;
-                        trash_slot.item = { AIR, "", 0 };
-                        is_dragging = false;
-                        dragging_tool = false;
-                    } else {
-                        trash_slot.is_tool = false;
-                        trash_slot.item = drag_item;
-                        is_dragging = false;
-                    }
-                } else if (trash_slot.is_tool) {
-                    drag_tool = trash_slot.tool;
-                    trash_slot.is_tool = false;
-                    trash_slot.tool = ToolSlot();
-                    is_dragging = true;
-                    dragging_tool = true;
-                    drag_source_type = 7;
-                    drag_source_idx = 0;
-                } else if (trash_slot.item.count > 0) {
-                    drag_item = trash_slot.item;
-                    trash_slot.item = { AIR, "", 0 };
-                    is_dragging = true;
-                    dragging_tool = false;
-                    drag_source_type = 7;
-                    drag_source_idx = 0;
-                }
-            }
-        }
+        draw_trash_slot(px + 8 * slot_total, hy, slot_size, mouse_x, mouse_y, is_l_click);
         cur_y += slot_total + 8;
     }
 
@@ -637,6 +839,8 @@ void UI::draw_player_inventory_section(int px, int py, int mouse_x, int mouse_y,
                 for (auto& [iid, itype] : Config::ITEMS) {
                     if (itype.name == s.name) { draw_item_icon(iid, sx + 4, sy + 4, slot_size - 8); break; }
                 }
+            } else if (s.id == 253) {
+                draw_mob_egg_icon(resolve_mob_spawn_id(s), sx + 4, sy + 4, slot_size - 8);
             } else if (s.id != Config::AIR) {
                 draw_block_icon(s.id, sx + 4, sy + 4, slot_size - 8);
             }
@@ -747,123 +951,7 @@ void UI::draw_player_inventory_section(int px, int py, int mouse_x, int mouse_y,
     // 3. Barra Rápida (Hotbar: slots 1..9)
     int hb_y = st_y + 3 * slot_total + 8;
     DrawRectangle(px, hb_y - 5, 9 * slot_total - slot_pad, 2, Color{ 98, 122, 152, 160 });
-    for (int i = 1; i < 10; i++) {
-        int sx = px + (i - 1) * slot_total;
-        int sy = hb_y;
-        
-        bool hover = (mouse_x >= sx && mouse_x <= sx + slot_size && mouse_y >= sy && mouse_y <= sy + slot_size);
-        bool is_sel = (selected_slot == i);
-        draw_kenney_slot(is_sel ? sx - 1 : sx, is_sel ? sy - 2 : sy, is_sel ? slot_size + 2 : slot_size, hover, is_sel, Color{ 250, 204, 58, 255 });
-        
-        if (slots[i].count > 0) {
-            const auto& s = slots[i];
-            int ix = is_sel ? (sx + 6) : (sx + 4);
-            int iy = is_sel ? (sy + 3) : (sy + 4);
-            int isz = is_sel ? (slot_size - 12) : (slot_size - 8);
-            if (s.id == 254) {
-                for (auto& [iid, itype] : Config::ITEMS) {
-                    if (itype.name == s.name) { draw_item_icon(iid, ix, iy, isz); break; }
-                }
-            } else if (s.id != Config::AIR) {
-                draw_block_icon(s.id, ix, iy, isz);
-            }
-            DrawText(TextFormat("%d", s.count), sx + slot_size - 18, sy + slot_size - (is_sel ? 16 : 13), 11, WHITE);
-        }
-        
-        if (hover) {
-            if (slots[i].count > 0) {
-                tooltip_text = build_slot_tooltip(slots[i]);
-            }
-
-            if (is_l_click) {
-                if (is_shift && slots[i].count > 0) {
-                    if (mode == UI_MODE_CHEST) {
-                        auto key = std::make_tuple((int)active_container_pos.x, (int)active_container_pos.y, (int)active_container_pos.z);
-                        auto& c = world_chests[key];
-                        for (auto& cs : c.slots) {
-                            if (!cs.is_tool && cs.item.id == slots[i].id && cs.item.name == slots[i].name && cs.item.count < 64) {
-                                int space = 64 - cs.item.count;
-                                int add = std::min(space, slots[i].count);
-                                cs.item.count += add;
-                                slots[i].count -= add;
-                                if (slots[i].count <= 0) break;
-                            }
-                        }
-                        if (slots[i].count > 0) {
-                            for (auto& cs : c.slots) {
-                                if (!cs.is_tool && cs.item.count == 0) {
-                                    cs.is_tool = false;
-                                    cs.item = slots[i];
-                                    slots[i] = { AIR, "", 0 };
-                                    break;
-                                }
-                            }
-                        } else {
-                            slots[i] = { AIR, "", 0 };
-                        }
-                    } else {
-                        // Move to storage
-                        for (size_t k = 0; k < storage.size(); k++) {
-                            if (storage[k].id == slots[i].id && storage[k].name == slots[i].name && storage[k].count < 64) {
-                                int space = 64 - storage[k].count;
-                                int add = std::min(space, slots[i].count);
-                                storage[k].count += add;
-                                slots[i].count -= add;
-                                if (slots[i].count <= 0) break;
-                            }
-                        }
-                        if (slots[i].count > 0) {
-                            for (size_t k = 0; k < storage.size(); k++) {
-                                if (storage[k].count == 0) {
-                                    storage[k] = slots[i];
-                                    slots[i] = { AIR, "", 0 };
-                                    break;
-                                }
-                            }
-                        } else {
-                            slots[i] = { AIR, "", 0 };
-                        }
-                    }
-                } else if (is_dragging) {
-                    if (!dragging_tool) {
-                        if (slots[i].count == 0) {
-                            slots[i] = drag_item;
-                            is_dragging = false;
-                        } else if (slots[i].id == drag_item.id && slots[i].name == drag_item.name) {
-                            int space = 64 - slots[i].count;
-                            int add = std::min(space, drag_item.count);
-                            slots[i].count += add;
-                            drag_item.count -= add;
-                            if (drag_item.count <= 0) is_dragging = false;
-                        } else {
-                            InventorySlot temp = slots[i];
-                            slots[i] = drag_item;
-                            drag_item = temp;
-                        }
-                    }
-                } else {
-                    if (slots[i].count > 0) {
-                        drag_item = slots[i];
-                        slots[i] = { AIR, "", 0 };
-                        is_dragging = true;
-                        dragging_tool = false;
-                        drag_source_type = 0;
-                        drag_source_idx = i;
-                    }
-                }
-            } else if (is_r_click && is_dragging && !dragging_tool && drag_item.count > 0) {
-                if (slots[i].count == 0) {
-                    slots[i] = { drag_item.id, drag_item.name, 1 };
-                    drag_item.count--;
-                    if (drag_item.count <= 0) is_dragging = false;
-                } else if (slots[i].id == drag_item.id && slots[i].name == drag_item.name && slots[i].count < 64) {
-                    slots[i].count++;
-                    drag_item.count--;
-                    if (drag_item.count <= 0) is_dragging = false;
-                }
-            }
-        }
-    }
+    draw_hotbar_row_section(px, hb_y, mouse_x, mouse_y, is_l_click, is_r_click, is_shift);
 }
 
 void UI::draw_chest_panel() {
@@ -918,6 +1006,8 @@ void UI::draw_chest_panel() {
                     for (auto& [iid, itype] : Config::ITEMS) {
                         if (itype.name == cs.item.name) { draw_item_icon(iid, sx + 4, sy + 4, slot_size - 8); break; }
                     }
+                } else if (cs.item.id == 253) {
+                    draw_mob_egg_icon(resolve_mob_spawn_id(cs.item), sx + 4, sy + 4, slot_size - 8);
                 } else {
                     draw_block_icon(cs.item.id, sx + 4, sy + 4, slot_size - 8);
                 }
@@ -951,6 +1041,9 @@ void UI::draw_chest_panel() {
                                         break;
                                     }
                                 }
+                            } else if (chest.slots[i].item.id == 253) {
+                                int mid = resolve_mob_spawn_id(chest.slots[i].item);
+                                if (mid >= 0) add_mob_spawn(mid, chest.slots[i].item.count);
                             } else {
                                 add_resource(chest.slots[i].item.id, chest.slots[i].item.count);
                             }
@@ -1224,27 +1317,324 @@ void UI::draw_furnace_panel() {
     draw_player_inventory_section(px + 20, py + 165, (int)m.x, (int)m.y, is_l_click, is_r_click, is_shift, false /* NO tools in furnace */);
 }
 
+void UI::draw_creative_catalog_panel(int cat_x, int cat_y, int cat_w, int cat_h, int mouse_x, int mouse_y,
+                                     bool is_l_click, bool is_r_click, bool is_shift) {
+    static const char* TAB_NAMES[] = { "Bloques", "Items", "Herram.", "Mobs" };
+    int tab_y = cat_y - 38;
+    int tab_w = 104;
+    int tab_gap = 6;
+    for (int t = 0; t < 4; ++t) {
+        int tx = cat_x + t * (tab_w + tab_gap);
+        bool active = (creative_tab == t);
+        bool hover = (mouse_x >= tx && mouse_x <= tx + tab_w && mouse_y >= tab_y && mouse_y <= tab_y + 30);
+        Color t_col = active ? Color{ 56, 168, 118, 255 } : (hover ? Color{ 72, 88, 114, 255 } : Color{ 50, 62, 82, 255 });
+        Color t_lip = active ? Color{ 34, 112, 76, 255 } : Color{ 30, 38, 52, 255 };
+        Color t_brd = active ? Color{ 165, 245, 200, 255 } : Color{ 96, 118, 148, 255 };
+        draw_kenney_btn(tx, tab_y, tab_w, 30, TAB_NAMES[t], 12, t_col, t_lip, t_brd, hover, true);
+        if (hover && is_l_click) {
+            creative_tab = t;
+            creative_scroll_offset = 0;
+        }
+    }
+
+    KenneyUI::draw_panel({ (float)cat_x, (float)cat_y, (float)cat_w, (float)cat_h }, false, Color{ 152, 164, 182, 250 });
+
+    // Si arrastran un objeto y hacen clic en zona vacia del catalogo creativo, se elimina (estilo Minecraft)
+    bool in_cat = (mouse_x >= cat_x && mouse_x <= cat_x + cat_w && mouse_y >= cat_y && mouse_y <= cat_y + cat_h);
+
+    auto handle_stackable_pick = [&](uint8_t item_slot_id, const std::string& label, const std::function<void(int)>& direct_add_fn) {
+        if (is_l_click) {
+            if (is_shift) {
+                direct_add_fn(64);
+                AudioManager::get().play(SoundType::UI_CLICK, 0.40f, 0.05f);
+            } else if (is_dragging) {
+                if (!dragging_tool && drag_item.id == item_slot_id && drag_item.name == label) {
+                    drag_item.count = std::min(64, drag_item.count + 1);
+                } else {
+                    is_dragging = false;
+                    dragging_tool = false;
+                    drag_item = { AIR, "", 0 };
+                }
+            } else {
+                drag_item = { item_slot_id, label, 1 };
+                is_dragging = true;
+                dragging_tool = false;
+                drag_source_type = -1;
+                drag_source_idx = -1;
+            }
+        } else if (is_r_click && !is_dragging) {
+            direct_add_fn(1);
+            AudioManager::get().play(SoundType::UI_CLICK, 0.35f, 0.05f);
+        }
+    };
+
+    if (creative_tab == 3) {
+        // Pestaña Mobs: Tarjetas claras con Huevo Generador + nombre + tipo/vida
+        const auto& defs = MobRegistry::all();
+        int card_w = 198;
+        int card_h = 46;
+        int gap_x = 8;
+        int gap_y = 6;
+        int cols = 2;
+        int total_rows = ((int)defs.size() + cols - 1) / cols;
+        int vis_rows = std::max(1, (cat_h - 14) / (card_h + gap_y));
+        int max_scroll = std::max(0, total_rows - vis_rows);
+
+        float wheel = GetMouseWheelMove();
+        if (wheel != 0.0f && in_cat) {
+            int step = (wheel > 0.0f) ? -1 : 1;
+            creative_scroll_offset += step;
+        }
+        creative_scroll_offset = std::clamp(creative_scroll_offset, 0, max_scroll);
+
+        bool clicked_card = false;
+        int start_idx = creative_scroll_offset * cols;
+        for (int vi = 0; vi < vis_rows * cols && (start_idx + vi) < (int)defs.size(); ++vi) {
+            int mid = start_idx + vi;
+            const auto& mdef = defs[mid];
+            int r = vi / cols;
+            int c = vi % cols;
+            int rx = cat_x + 12 + c * (card_w + gap_x);
+            int ry = cat_y + 10 + r * (card_h + gap_y);
+            bool hover = (mouse_x >= rx && mouse_x <= rx + card_w && mouse_y >= ry && mouse_y <= ry + card_h);
+
+            Color card_tint = hover ? Color{ 235, 245, 255, 250 } : Color{ 198, 210, 226, 242 };
+            KenneyUI::draw_panel({ (float)rx, (float)ry, (float)card_w, (float)card_h }, false, card_tint);
+            draw_kenney_slot(rx + 5, ry + 4, 38, hover, false);
+            draw_mob_egg_icon(mid, rx + 8, ry + 7, 32);
+
+            std::string mname = mdef.name.empty() ? mdef.id : mdef.name;
+            DrawText(mname.c_str(), rx + 50, ry + 7, 13, WHITE);
+            const char* tag = TextFormat("%s  %d HP", mdef.hostile ? "Hostil" : "Pasivo", mdef.health);
+            DrawText(tag, rx + 50, ry + 24, 10, mdef.hostile ? Color{ 255, 165, 155, 255 } : Color{ 155, 238, 175, 255 });
+
+            if (hover) {
+                std::string ename = "Generar " + mname;
+                tooltip_text = ename + TextFormat("\n%s | Vida: %d HP", mdef.hostile ? "Hostil" : "Pasivo", mdef.health) +
+                               "\n[Clic: Tomar | Clic Der: +1 | Shift+Clic: +64]";
+                if (is_l_click || is_r_click) clicked_card = true;
+                handle_stackable_pick(253, ename, [&](int cnt) { add_mob_spawn(mid, cnt); });
+            }
+        }
+
+        if (max_scroll > 0) {
+            int track_x = cat_x + cat_w - 11;
+            int track_y = cat_y + 8;
+            int track_h = cat_h - 16;
+            DrawRectangleRounded({ (float)track_x, (float)track_y, 5.0f, (float)track_h }, 0.5f, 4, Color{ 38, 46, 60, 180 });
+            int thumb_h = std::max(24, (int)(track_h * ((float)vis_rows / (float)total_rows)));
+            int thumb_y = track_y + (int)(((float)creative_scroll_offset / (float)max_scroll) * (float)(track_h - thumb_h));
+            DrawRectangleRounded({ (float)track_x, (float)thumb_y, 5.0f, (float)thumb_h }, 0.5f, 4, Color{ 122, 224, 162, 235 });
+        }
+        if (in_cat && is_l_click && !clicked_card && is_dragging) {
+            is_dragging = false;
+            dragging_tool = false;
+            drag_item = { AIR, "", 0 };
+        }
+        return;
+    }
+
+    // Pestañas Bloques (0), Items (1), Herramientas (2) en grilla de 9 columnas estilo Minecraft
+    struct CatalogEntry {
+        uint8_t kind = 0; // 0=block, 1=item, 2=tool
+        uint8_t id = 0;
+        Config::ToolType ttype = Config::TOOL_PICKAXE;
+        Config::ToolTier ttier = Config::TIER_WOOD;
+        int max_dur = 100;
+        std::string name;
+    };
+    std::vector<CatalogEntry> entries;
+
+    if (creative_tab == 0) {
+        std::vector<uint8_t> ids;
+        ids.reserve(Config::BLOCKS.size());
+        for (const auto& [bid, bt] : Config::BLOCKS) {
+            if (bid != Config::AIR) ids.push_back(bid);
+        }
+        std::sort(ids.begin(), ids.end());
+        for (uint8_t bid : ids) {
+            entries.push_back({ 0, bid, Config::TOOL_PICKAXE, Config::TIER_WOOD, 0, Config::BLOCKS.at(bid).name });
+        }
+    } else if (creative_tab == 1) {
+        std::vector<uint8_t> ids;
+        ids.reserve(Config::ITEMS.size());
+        for (const auto& [iid, it] : Config::ITEMS) {
+            ids.push_back(iid);
+        }
+        std::sort(ids.begin(), ids.end());
+        for (uint8_t iid : ids) {
+            entries.push_back({ 1, iid, Config::TOOL_PICKAXE, Config::TIER_WOOD, 0, Config::ITEMS.at(iid).name });
+        }
+    } else {
+        std::vector<Config::ToolInfo> sorted_tools = Config::TOOLS;
+        std::sort(sorted_tools.begin(), sorted_tools.end(), [](const Config::ToolInfo& a, const Config::ToolInfo& b) {
+            if (a.type != b.type) return (int)a.type < (int)b.type;
+            return (int)a.tier < (int)b.tier;
+        });
+        for (const auto& ti : sorted_tools) {
+            entries.push_back({ 2, 0, ti.type, ti.tier, ti.durability, ti.name });
+        }
+    }
+
+    int cols = 9;
+    int slot_sz = 40;
+    int slot_pad = 5;
+    int step = slot_sz + slot_pad;
+    int total_rows = ((int)entries.size() + cols - 1) / cols;
+    int vis_rows = std::max(1, (cat_h - 16) / step);
+    int max_scroll = std::max(0, total_rows - vis_rows);
+
+    float wheel = GetMouseWheelMove();
+    if (wheel != 0.0f && in_cat) {
+        int dir = (wheel > 0.0f) ? -1 : 1;
+        creative_scroll_offset += dir;
+    }
+    creative_scroll_offset = std::clamp(creative_scroll_offset, 0, max_scroll);
+
+    int start_idx = creative_scroll_offset * cols;
+    bool clicked_slot = false;
+    for (int vi = 0; vi < vis_rows * cols && (start_idx + vi) < (int)entries.size(); ++vi) {
+        const auto& e = entries[start_idx + vi];
+        int r = vi / cols;
+        int c = vi % cols;
+        int sx = cat_x + 10 + c * step;
+        int sy = cat_y + 10 + r * step;
+
+        bool hover = (mouse_x >= sx && mouse_x <= sx + slot_sz && mouse_y >= sy && mouse_y <= sy + slot_sz);
+        draw_kenney_slot(sx, sy, slot_sz, hover, false);
+
+        if (e.kind == 0) {
+            draw_block_icon(e.id, sx + 4, sy + 4, slot_sz - 8);
+        } else if (e.kind == 1) {
+            draw_item_icon(e.id, sx + 4, sy + 4, slot_sz - 8);
+        } else {
+            draw_tool_icon(e.ttype, e.ttier, sx + 4, sy + 4, slot_sz - 8);
+        }
+
+        if (hover) {
+            if (e.kind == 2) {
+                tooltip_text = build_tool_tooltip(e.ttype, e.ttier, e.max_dur, e.max_dur) +
+                               "\n[Clic: Equipar / Tomar herramienta]";
+            } else {
+                InventorySlot tmp = { (e.kind == 1) ? (uint8_t)254 : e.id, e.name, 1 };
+                tooltip_text = build_slot_tooltip(tmp) + "\n[Clic: Tomar | Clic Der: +1 | Shift+Clic: +64]";
+            }
+
+            if (is_l_click || is_r_click) clicked_slot = true;
+            if (e.kind == 0) {
+                handle_stackable_pick(e.id, e.name, [&](int cnt) { add_resource(e.id, cnt); });
+            } else if (e.kind == 1) {
+                handle_stackable_pick(254, e.name, [&](int cnt) { add_item(e.id, cnt); });
+            } else {
+                if (is_l_click) {
+                    if (is_dragging) {
+                        is_dragging = false;
+                        dragging_tool = false;
+                        drag_item = { AIR, "", 0 };
+                    } else if (tool_inventory.size() < 6) {
+                        add_tool(e.ttype, e.ttier, e.max_dur);
+                        selected_slot = 0;
+                        selected_tool_idx = (int)tool_inventory.size() - 1;
+                        AudioManager::get().play(SoundType::UI_CLICK, 0.42f, 0.05f);
+                    } else {
+                        drag_tool = { e.ttype, e.ttier, e.max_dur, e.max_dur, false };
+                        is_dragging = true;
+                        dragging_tool = true;
+                        drag_source_type = -1;
+                        drag_source_idx = -1;
+                    }
+                } else if (is_r_click && !is_dragging) {
+                    if (tool_inventory.size() < 6) {
+                        add_tool(e.ttype, e.ttier, e.max_dur);
+                        selected_slot = 0;
+                        selected_tool_idx = (int)tool_inventory.size() - 1;
+                        AudioManager::get().play(SoundType::UI_CLICK, 0.42f, 0.05f);
+                    }
+                }
+            }
+        }
+    }
+
+    if (max_scroll > 0) {
+        int track_x = cat_x + cat_w - 11;
+        int track_y = cat_y + 8;
+        int track_h = cat_h - 16;
+        DrawRectangleRounded({ (float)track_x, (float)track_y, 5.0f, (float)track_h }, 0.5f, 4, Color{ 38, 46, 60, 180 });
+        int thumb_h = std::max(24, (int)(track_h * ((float)vis_rows / (float)total_rows)));
+        int thumb_y = track_y + (int)(((float)creative_scroll_offset / (float)max_scroll) * (float)(track_h - thumb_h));
+        DrawRectangleRounded({ (float)track_x, (float)thumb_y, 5.0f, (float)thumb_h }, 0.5f, 4, Color{ 122, 224, 162, 235 });
+    }
+
+    if (in_cat && is_l_click && !clicked_slot && is_dragging) {
+        is_dragging = false;
+        dragging_tool = false;
+        drag_item = { AIR, "", 0 };
+    }
+}
+
 void UI::draw_inventory_panel() {
     int sw = GetScreenWidth();
     int sh = GetScreenHeight();
-    int panel_w = 436;
-    int panel_h = 350;
+    int panel_w = (!creative_mode) ? 436 : (creative_catalog_open ? 476 : 436);
+    int panel_h = (!creative_mode) ? 350 : (creative_catalog_open ? 406 : 304);
     int px = (sw - panel_w) / 2;
     int py = (sh - panel_h) / 2;
-    
-    draw_kenney_panel(px, py, panel_w, panel_h, "Inventario", Color{ 56, 138, 208, 255 });
-    
+
     Vector2 m = GetMousePosition();
     bool is_l_click = IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
     bool is_r_click = IsMouseButtonPressed(MOUSE_RIGHT_BUTTON);
     bool is_shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
-    
+
+    // Pestaña lateral izquierda estilo Minecraft Bedrock para abrir/cerrar el catalogo creativo
+    if (creative_mode) {
+        int tab_bx = px - 42;
+        int tab_by = py + 44;
+        int tab_bw = 44;
+        int tab_bh = 48;
+        bool hover_cat_btn = (m.x >= tab_bx && m.x <= tab_bx + tab_bw && m.y >= tab_by && m.y <= tab_by + tab_bh);
+        Color side_tint = creative_catalog_open
+            ? (hover_cat_btn ? Color{ 82, 198, 142, 255 } : Color{ 62, 168, 118, 255 })
+            : (hover_cat_btn ? Color{ 98, 128, 168, 255 } : Color{ 64, 80, 108, 255 });
+        KenneyUI::draw_panel({ (float)tab_bx, (float)tab_by, (float)tab_bw, (float)tab_bh }, false, side_tint);
+        draw_block_icon(creative_catalog_open ? Config::CHEST : Config::STONE_BRICK, tab_bx + 8, tab_by + 10, 28);
+        if (hover_cat_btn) {
+            tooltip_text = creative_catalog_open
+                ? "Volver al Inventario Completo"
+                : "Abrir Catalogo Creativo\n(Bloques, Items, Herram. y Mobs)";
+            if (is_l_click && !is_dragging) {
+                creative_catalog_open = !creative_catalog_open;
+                creative_scroll_offset = 0;
+                AudioManager::get().play(SoundType::UI_CLICK, 0.45f, 0.05f);
+            }
+        }
+    }
+
+    if (creative_mode) {
+        draw_kenney_panel(px, py, panel_w, panel_h, creative_catalog_open ? "Catalogo Creativo" : "Inventario", Color{ 56, 168, 118, 255 });
+    } else {
+        draw_kenney_panel(px, py, panel_w, panel_h, "Inventario", Color{ 56, 138, 208, 255 });
+    }
+
     if (draw_kenney_close_btn(px + panel_w - 38, py + 9, 26, m, is_l_click)) {
         close_ui();
         return;
     }
-    
-    // Crafteo Básico (Centrado y limpio)
+
+    if (creative_mode) {
+        if (creative_catalog_open) {
+            // Vista Catalogo Bedrock: pestañas + grilla de bloques/items/herramientas/mobs y SOLO hotbar + papelera abajo
+            draw_creative_catalog_panel(px + 20, py + 84, 436, 248, (int)m.x, (int)m.y, is_l_click, is_r_click, is_shift);
+            DrawRectangle(px + 20, py + 340, 436, 2, Color{ 92, 114, 144, 175 });
+            draw_hotbar_row_section(px + 20, py + 348, (int)m.x, (int)m.y, is_l_click, is_r_click, is_shift);
+            draw_trash_slot(px + 20 + 9 * 44, py + 348, 40, (int)m.x, (int)m.y, is_l_click);
+        } else {
+            // Vista Inventario compacto (con papelera que vacia todo al darle doble clic estando vacia)
+            draw_player_inventory_section(px + 20, py + 48, (int)m.x, (int)m.y, is_l_click, is_r_click, is_shift, true /* show_tools */);
+        }
+        return;
+    }
+
+    // Crafteo Básico (Modo Supervivencia)
     int slot_size = 40;
     int slot_pad = 4;
     int slot_total = slot_size + slot_pad;
@@ -1540,6 +1930,8 @@ void UI::draw() {
                 for (auto& [iid, itype] : Config::ITEMS) {
                     if (itype.name == drag_item.name) { draw_item_icon(iid, (int)m.x - 16, (int)m.y - 16, 32); break; }
                 }
+            } else if (drag_item.id == 253) {
+                draw_mob_egg_icon(resolve_mob_spawn_id(drag_item), (int)m.x - 16, (int)m.y - 16, 32);
             } else if (drag_item.id != Config::AIR) {
                 draw_block_icon(drag_item.id, (int)m.x - 16, (int)m.y - 16, 32);
             }

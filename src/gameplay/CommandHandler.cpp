@@ -7,7 +7,7 @@
 #include <sstream>
 
 namespace CommandHandler {
-    void process(Chat& chat, float& day_time, Camera3D& camera, bool& spectator_mode, float& player_vel_y, UI& ui, bool& show_chunks, MobSystem* mobs, CozySystem* cozy) {
+    void process(Chat& chat, float& day_time, Camera3D& camera, bool& spectator_mode, bool& creative_mode, bool& is_flying, float& player_vel_y, UI& ui, bool& show_chunks, MobSystem* mobs, CozySystem* cozy) {
         std::string cmd = chat.get_pending_command();
         if (cmd.empty()) return;
 
@@ -100,6 +100,32 @@ namespace CommandHandler {
             spectator_mode = !spectator_mode;
             player_vel_y = 0.0f; // Resetear gravedad al cambiar de modo
             chat.add_message(spectator_mode ? "Modo espectador activado" : "Modo espectador desactivado");
+        }
+        else if (cmd == "/creative" || cmd == "/gm 1" || cmd == "/gamemode 1" || cmd == "/gamemode c" || cmd == "/gamemode creative" || cmd == "/gamemode creativo") {
+            creative_mode = true;
+            spectator_mode = false;
+            ui.creative_mode = true;
+            chat.add_message("Modo Creativo activado (Doble Espacio: volar | E: catalogo | Clic Central: clonar)");
+        }
+        else if (cmd == "/survival" || cmd == "/gm 0" || cmd == "/gamemode 0" || cmd == "/gamemode s" || cmd == "/gamemode survival" || cmd == "/gamemode supervivencia") {
+            creative_mode = false;
+            is_flying = false;
+            ui.creative_mode = false;
+            ui.creative_catalog_open = false;
+            player_vel_y = 0.0f;
+            chat.add_message("Modo Supervivencia activado");
+        }
+        else if (cmd.find("/gamemode") == 0 || cmd.find("/gm") == 0) {
+            chat.add_message("Uso: /gamemode <creative|survival|1|0>");
+        }
+        else if (cmd == "/fly") {
+            if (!creative_mode) {
+                creative_mode = true;
+                ui.creative_mode = true;
+            }
+            is_flying = !is_flying;
+            player_vel_y = 0.0f;
+            chat.add_message(is_flying ? "Vuelo creativo activado" : "Vuelo creativo desactivado");
         }
         else if (cmd == "/chunks") {
             show_chunks = !show_chunks;
@@ -218,7 +244,7 @@ namespace CommandHandler {
             }
         }
         else if (cmd == "/help") {
-            chat.add_message("Comandos: /time set <day|night>, /weather <clear|rain|toggle>, /tp <x> <y> <z>, /give <id>, /give item <id> [cant], /give tool <tipo> <tier>, /summon <mob> [tam], /reloadmobs, /killmobs, /spectator, /chunks, /rd <2-24>");
+            chat.add_message("Comandos: /gamemode <creative|survival>, /fly, /time set <day|night>, /weather <clear|rain|toggle>, /tp <x> <y> <z>, /give <id>, /summon <mob> [tam], /killmobs, /spectator, /chunks, /rd <2-24>");
         }
         else {
             chat.add_message("Comando desconocido: " + cmd);

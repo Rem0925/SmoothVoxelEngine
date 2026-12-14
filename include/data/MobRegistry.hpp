@@ -143,6 +143,8 @@ struct MobDefinition {
     std::string texture_path;
     Texture2D texture = { 0 };
     bool has_texture = false;
+    int egg_tex_x = -1;
+    int egg_tex_y = -1;
 
     std::string mesh_model_path;
     std::shared_ptr<ArticulatedModel> mesh_model;
@@ -167,6 +169,7 @@ namespace MobRegistry {
 
     int find(const std::string& id_or_alias);
     const std::vector<MobDefinition>& all();
+    std::vector<MobDefinition>& all_mutable();
     const MobDefinition& get(int index);
     bool run_self_test();
 }

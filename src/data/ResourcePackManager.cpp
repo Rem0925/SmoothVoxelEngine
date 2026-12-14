@@ -464,6 +464,12 @@ void ResourcePackManager::apply_item_texture_mapping() {
         Config::BOW_PULL_TEX_X[i] = c.first;
         Config::BOW_PULL_TEX_Y[i] = c.second;
     }
+
+    for (auto& mdef : MobRegistry::all_mutable()) {
+        auto c = resolve_tex_item(*this, "item/spawn_egg_" + mdef.id, { "item/spawn_egg_default" });
+        mdef.egg_tex_x = c.first;
+        mdef.egg_tex_y = c.second;
+    }
 }
 
 bool ResourcePackManager::apply_pack(const std::string& pack_path) {

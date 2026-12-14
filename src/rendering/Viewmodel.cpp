@@ -2,6 +2,7 @@
 #include "rendering/ArticulatedMesh.hpp"
 #include "ui/UI.hpp"
 #include "core/Config.hpp"
+#include "data/MobRegistry.hpp"
 #include "gameplay/ItemModel3D.hpp"
 #include "rlgl.h"
 #if defined(_WIN32)
@@ -322,6 +323,7 @@ void DrawFirstPersonViewmodel(
 
     uint8_t held_block = AIR;
     uint8_t held_item = 255;
+    int held_mob_egg = -1;
     Config::ToolType held_tool_type = Config::TOOL_COUNT;
     Config::ToolTier held_tool_tier = Config::TIER_COUNT;
     bool holding_tool = false;
@@ -346,6 +348,8 @@ void DrawFirstPersonViewmodel(
                         break;
                     }
                 }
+            } else if (s.id == 253) {
+                held_mob_egg = ui.resolve_mob_spawn_id(s);
             } else if (s.id != AIR && Config::BLOCKS.count(s.id)) {
                 held_block = s.id;
                 holding_block = true;
@@ -527,6 +531,14 @@ void DrawFirstPersonViewmodel(
                 Vector3 item_scale = { 0.19f, 0.19f, 0.19f };
                 ItemModel3D::get().draw_item(held_item, item_pos, item_rot, item_scale, tint);
             }
+        }
+        else if (held_mob_egg >= 0) {
+            unsigned char c_egg = (unsigned char)(255 * light);
+            Color tint = { c_egg, c_egg, c_egg, 255 };
+            Vector3 egg_pos = { 0.068f, 0.086f, 0.168f };
+            Vector3 egg_rot = { -16.0f, -68.0f, 8.0f };
+            Vector3 egg_scale = { 0.19f, 0.19f, 0.19f };
+            ItemModel3D::get().draw_mob_egg(held_mob_egg, egg_pos, egg_rot, egg_scale, tint);
         }
         else if (holding_block && held_block != AIR && Config::BLOCKS.count(held_block)) {
             const auto& bt = Config::BLOCKS.at(held_block);
@@ -1201,6 +1213,7 @@ void DrawThirdPersonPlayer(
 
     uint8_t held_block = AIR;
     uint8_t held_item = 255;
+    int held_mob_egg = -1;
     Config::ToolType held_tool_type = Config::TOOL_COUNT;
     Config::ToolTier held_tool_tier = Config::TIER_COUNT;
     bool holding_tool = false, holding_item = false, holding_block = false;
@@ -1218,13 +1231,15 @@ void DrawThirdPersonPlayer(
                 for (auto& [iid, itype] : Config::ITEMS) {
                     if (itype.name == s.name) { held_item = iid; holding_item = true; break; }
                 }
+            } else if (s.id == 253) {
+                held_mob_egg = ui.resolve_mob_spawn_id(s);
             } else if (s.id != AIR && Config::BLOCKS.count(s.id)) {
                 held_block = s.id;
                 holding_block = true;
             }
         }
     }
-    bool holding_any = holding_tool || holding_item || holding_block;
+    bool holding_any = holding_tool || holding_item || holding_block || (held_mob_egg >= 0);
 
     rlPushMatrix();
         rlTranslatef(p.feet_pos.x, p.feet_pos.y, p.feet_pos.z);
@@ -1424,6 +1439,9 @@ void DrawThirdPersonPlayer(
                                 ItemModel3D::get().draw_item(held_item,
                                                              { 0.0f, -0.01f, 0.11f }, { 12.0f, -72.0f, 10.0f }, { 0.25f, 0.25f, 0.25f }, itint);
                             }
+                        } else if (held_mob_egg >= 0) {
+                            ItemModel3D::get().draw_mob_egg(held_mob_egg,
+                                                            { 0.0f, -0.01f, 0.11f }, { 12.0f, -72.0f, 10.0f }, { 0.25f, 0.25f, 0.25f }, itint);
                         } else if (holding_block && Config::BLOCKS.count(held_block)) {
                             const auto& bt = Config::BLOCKS.at(held_block);
                             if (bt.transparent && Config::is_plant_block(held_block)) {

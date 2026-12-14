@@ -1745,6 +1745,18 @@ int main(int argc, char** argv) {
             }
         };
 
+        auto render_with_ui = [&](const std::string& filename, const Camera3D& rcam) {
+            render_and_save("", rcam, 2.38f, true, 0.0f, 0.0f, false);
+            BeginTextureMode(final_rt);
+            cap_ui.draw();
+            EndTextureMode();
+            Image img = LoadImageFromTexture(final_rt.texture);
+            ImageFlipVertical(&img);
+            std::string full = cli_capture_pixelart_dir + "/" + filename;
+            ExportImage(img, full.c_str());
+            UnloadImage(img);
+        };
+
         const float noon_time = 2.38f;
         const float sunset_time = 2.98f;
         Camera3D cam0 = make_cam(base_pos, base_yaw_deg, base_pitch_deg, 90.0f);
@@ -1799,6 +1811,11 @@ int main(int argc, char** argv) {
         render_and_save("", cam0, night_time, true, 0.0f, 0.0f, false);
         render_and_save("night_standard.png", cam0, night_time, false, 0.0f, 0.0f, true);
         render_and_save("night_pixelart.png", cam0, night_time, true, 0.0f, 0.0f, true);
+        Camera3D night_sky_cam = make_cam(base_pos, base_yaw_deg, 48.0f, 90.0f);
+        cap_pa.reset();
+        render_and_save("", night_sky_cam, night_time, true, 0.0f, 0.0f, false);
+        render_and_save("night_clouds_standard.png", night_sky_cam, night_time, false, 0.0f, 0.0f, true);
+        render_and_save("night_clouds_pixelart.png", night_sky_cam, night_time, true, 0.0f, 0.0f, true);
 
         // Secuencia 3b: Zoom (fovy 26) (4 frames)
         cap_pa.reset();
@@ -1916,6 +1933,39 @@ int main(int argc, char** argv) {
             }
         }
 
+        // Secuencia 6: Captura de HUD y Menu Creativo (Bloques, Items, Herramientas, Mobs)
+        {
+            cap_pa.reset();
+            cap_ui.creative_mode = true;
+            cap_ui.add_resource(Config::STONE_BRICK, 1);
+            cap_ui.add_item(Config::ITEM_DIAMOND_INGOT, 1);
+            cap_ui.add_mob_spawn(0, 1);
+            if ((int)MobRegistry::all().size() > 6) cap_ui.add_mob_spawn(6, 1); // Zombie spawn egg
+            cap_ui.selected_slot = 4; // Sostiene el huevo generador de Zombie en la mano
+            cap_vm.prev_slot = 4;
+            cap_vm.equip_anim = 1.0f;
+            cap_ui.is_open = false;
+            render_with_ui("creative_hud_egg.png", cam0);
+
+            cap_ui.is_open = true;
+            cap_ui.mode = UI_MODE_INVENTORY;
+            cap_ui.creative_catalog_open = false;
+            render_with_ui("creative_inv_closed.png", cam0);
+
+            cap_ui.creative_catalog_open = true;
+            const char* tab_files[4] = {
+                "creative_tab0_blocks.png",
+                "creative_tab1_items.png",
+                "creative_tab2_tools.png",
+                "creative_tab3_mobs.png"
+            };
+            for (int t = 0; t < 4; ++t) {
+                cap_ui.creative_tab = t;
+                cap_ui.creative_scroll_offset = 0;
+                render_with_ui(tab_files[t], cam0);
+            }
+        }
+
         std::cout << "[CapturePixelArt] Saved sequences to " << cli_capture_pixelart_dir << std::endl;
 
         UnloadRenderTexture(final_rt);
@@ -1961,6 +2011,9 @@ int main(int argc, char** argv) {
         bool is_grounded = false;
         float day_time = 1.5f; // Start at noon
         bool spectator_mode = false;
+        bool creative_mode = false;
+        bool is_flying = false;
+        double last_space_press_time = -10.0;
         bool show_chunks = false;
         bool show_debug_info = false;
         float smooth_step_offset = 0.0f;
@@ -2371,7 +2424,8 @@ int main(int argc, char** argv) {
     auto close_world = [&]() {
         if (active_world_ptr) {
             save_player_data(save_dir, camera, ui, gs.day_time, gs.health,
-                             gs.has_bed_spawn, gs.bed_spawn_x, gs.bed_spawn_y, gs.bed_spawn_z);
+                             gs.has_bed_spawn, gs.bed_spawn_x, gs.bed_spawn_y, gs.bed_spawn_z,
+                             gs.creative_mode, gs.is_flying);
             active_world_ptr->stop_simulation();
             global_thread_pool.clear_queue();
             active_world_ptr->save_all();
@@ -2445,8 +2499,15 @@ int main(int argc, char** argv) {
         camera.position = { 0.0f, 100.0f, 0.0f };
         camera.target = { 0.0f, 100.0f, 1.0f };
         camera.up = { 0.0f, 1.0f, 0.0f };
+        bool has_player_file = std::filesystem::exists(save_dir + "/player.json");
         load_player_data(save_dir, camera, ui, gs.day_time, gs.health,
-                         &gs.has_bed_spawn, &gs.bed_spawn_x, &gs.bed_spawn_y, &gs.bed_spawn_z);
+                         &gs.has_bed_spawn, &gs.bed_spawn_x, &gs.bed_spawn_y, &gs.bed_spawn_z,
+                         &gs.creative_mode, &gs.is_flying);
+        if (!has_player_file) {
+            gs.creative_mode = menu.selected_world_creative;
+            gs.is_flying = false;
+        }
+        ui.creative_mode = gs.creative_mode;
         gs.body_yaw = gs.prev_body_yaw = std::atan2(camera.target.x - camera.position.x, camera.target.z - camera.position.z) * RAD2DEG;
 
         active_world_ptr->update(camera.position);
@@ -2623,7 +2684,7 @@ int main(int argc, char** argv) {
         };
 
         auto apply_damage = [&](int amount, const std::string& reason) {
-            if (gs.spectator_mode || gs.is_dead || gs.hurt_timer > 0.0f || amount <= 0) return;
+            if (gs.spectator_mode || gs.creative_mode || gs.is_dead || gs.hurt_timer > 0.0f || amount <= 0) return;
             gs.health -= amount;
             gs.hurt_timer = 0.4f;
             gs.hurt_flash_timer = 0.25f;
@@ -2676,7 +2737,18 @@ int main(int argc, char** argv) {
 
         if (!ui.is_open && !chat.is_open && !menu.is_paused() && !gs.is_dead) {
             if (IsKeyPressed(KEY_SPACE)) {
-                gs.jump_queued = true;
+                double now_t = GetTime();
+                if (gs.creative_mode && !gs.spectator_mode && (now_t - gs.last_space_press_time) <= 0.28) {
+                    gs.is_flying = !gs.is_flying;
+                    gs.player_vel_y = 0.0f;
+                    gs.fall_distance = 0.0f;
+                    gs.is_crouching = false;
+                    gs.jump_queued = false;
+                    gs.last_space_press_time = -10.0;
+                } else {
+                    gs.last_space_press_time = now_t;
+                    if (!gs.is_flying) gs.jump_queued = true;
+                }
             }
             if (IsKeyPressed(KEY_Q)) {
                 Vector3 forward_dir = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
@@ -2687,15 +2759,21 @@ int main(int argc, char** argv) {
                     ToolSlot* tool = ui.get_active_tool();
                     if (tool && tool->durability_current > 0) {
                         item_drops.spawn_tool(throw_pos, tool->type, tool->tier, tool->durability_current, throw_vel, 0.8f);
-                        ui.remove_active_tool();
+                        if (!gs.creative_mode) ui.remove_active_tool();
                     }
                 } else if (ui.selected_slot > 0 && ui.selected_slot < (int)ui.slots.size()) {
                     if (ui.slots[ui.selected_slot].count > 0 && ui.slots[ui.selected_slot].id != Config::AIR) {
-                        bool is_item = (ui.slots[ui.selected_slot].id == 254);
-                        int actual_id = is_item ? ui.resolve_item_id(ui.slots[ui.selected_slot]) : (int)ui.slots[ui.selected_slot].id;
-                        ui.consume_held_item();
-                        if (actual_id >= 0) {
-                            item_drops.spawn(throw_pos, (uint8_t)actual_id, is_item, 1, throw_vel, 0.8f);
+                        if (ui.slots[ui.selected_slot].id == 253) {
+                            int mid = ui.resolve_mob_spawn_id(ui.slots[ui.selected_slot]);
+                            ui.consume_held_item();
+                            if (mid >= 0) item_drops.spawn_mob_egg(throw_pos, mid, 1, throw_vel, 0.8f);
+                        } else {
+                            bool is_item = (ui.slots[ui.selected_slot].id == 254);
+                            int actual_id = is_item ? ui.resolve_item_id(ui.slots[ui.selected_slot]) : (int)ui.slots[ui.selected_slot].id;
+                            ui.consume_held_item();
+                            if (actual_id >= 0) {
+                                item_drops.spawn(throw_pos, (uint8_t)actual_id, is_item, 1, throw_vel, 0.8f);
+                            }
                         }
                     }
                 }
@@ -2718,6 +2796,24 @@ int main(int argc, char** argv) {
             float block_dist = ray_hit_valid ? Vector3Distance(ray_origin, hit) : 999.0f;
             aiming_at_mob = mob_aim.hit && mob_aim.dist <= block_dist + 0.15f;
             if (aiming_at_mob) plant_aim.hit = false;
+
+            // === PICK BLOCK / MOB (Clic Central en Creativo, estilo Minecraft) ===
+            if (gs.creative_mode && IsMouseButtonPressed(MOUSE_MIDDLE_BUTTON)) {
+                if (aiming_at_mob) {
+                    const MobEntity* mp = mob_system.find_mob(mob_aim.mob_id);
+                    if (mp) ui.give_or_select_mob_egg(mp->def_idx);
+                } else if (plant_aim.hit) {
+                    ui.give_or_select_block(plant_aim.plant_id);
+                } else if (ray_hit_valid) {
+                    int px = (int)std::round(target_solid.x);
+                    int py = (int)std::round(target_solid.y);
+                    int pz = (int)std::round(target_solid.z);
+                    uint8_t pb = world.get_block(px, py, pz);
+                    if (pb != Config::AIR && !Config::is_fluid_block(pb)) {
+                        ui.give_or_select_block(pb);
+                    }
+                }
+            }
 
             // === MARTILLO: alternar modo Aplanar / Densidad con R o Click Derecho ===
             if (ui.selected_slot == 0) {
@@ -2757,7 +2853,7 @@ int main(int argc, char** argv) {
 
                 if (IsMouseButtonDown(MOUSE_RIGHT_BUTTON)) {
                     if (!gs.is_drawing_bow && !start_blocked_by_container) {
-                        if (ui.count_item(Config::ITEM_ARROW) > 0) {
+                        if (gs.creative_mode || ui.count_item(Config::ITEM_ARROW) > 0) {
                             gs.is_drawing_bow = true;
                             gs.bow_charge_time = 0.0f;
                             AudioManager::get().play(SoundType::BOW_DRAW, 0.52f, 0.08f, 1.0f);
@@ -2770,7 +2866,7 @@ int main(int argc, char** argv) {
                     }
                 } else if (gs.is_drawing_bow) {
                     float pull = std::clamp(gs.bow_charge_time / 0.85f, 0.0f, 1.0f);
-                    if (pull >= 0.14f && ui.remove_item(Config::ITEM_ARROW, 1)) {
+                    if (pull >= 0.14f && (gs.creative_mode || ui.remove_item(Config::ITEM_ARROW, 1))) {
                         Vector3 aim_right = Vector3Normalize(Vector3CrossProduct(forward, { 0.0f, 1.0f, 0.0f }));
                         Vector3 aim_up = Vector3CrossProduct(aim_right, forward);
                         Vector3 spawn_pos = Vector3Add(ray_origin, Vector3Add(Vector3Scale(forward, 0.42f),
@@ -2780,9 +2876,11 @@ int main(int argc, char** argv) {
                         bool is_crit_shot = (pull >= 0.96f);
                         mob_system.spawn_arrow(spawn_pos, Vector3Scale(forward, arrow_spd), dmg, true, is_crit_shot, -1);
 
-                        bow_tool->durability_current--;
-                        if (bow_tool->durability_current <= 0) {
-                            ui.remove_active_tool();
+                        if (!gs.creative_mode) {
+                            bow_tool->durability_current--;
+                            if (bow_tool->durability_current <= 0) {
+                                ui.remove_active_tool();
+                            }
                         }
                         g_viewmodel_state.hit_recoil = 0.032f;
                         g_viewmodel_state.swing_timer = 0.01f;
@@ -2804,6 +2902,7 @@ int main(int argc, char** argv) {
                 ui.slots[ui.selected_slot].id == 254) {
                 int held_item = ui.resolve_item_id(ui.slots[ui.selected_slot]);
                 auto swap_held_bucket = [&](uint8_t new_item) {
+                    if (gs.creative_mode) return;
                     InventorySlot& hs = ui.slots[ui.selected_slot];
                     if (hs.count == 1 && Config::ITEMS.count(new_item)) {
                         hs.name = Config::ITEMS.at(new_item).name; // Se transforma en el mismo slot
@@ -2888,7 +2987,7 @@ int main(int argc, char** argv) {
                     Vector3 hit_pos = mob_aim.hit_point;
                     Color hit_color = Color{ 205, 55, 55, 255 };
                     if (mob_system.damage_mob(mob_aim.mob_id, final_dmg, forward, kb_strength, is_crit, item_drops, hit_pos, hit_color)) {
-                        if (held_tool) {
+                        if (held_tool && !gs.creative_mode) {
                             held_tool->durability_current--;
                             if (held_tool->durability_current <= 0) ui.remove_active_tool();
                         }
@@ -2940,7 +3039,7 @@ int main(int argc, char** argv) {
                     AudioManager::get().play_break_at(plant_aim.plant_id, plant_aim.base);
                     Vector3 p_center = { plant_aim.base.x, plant_aim.base.y + plant_aim.height * 0.45f, plant_aim.base.z };
                     spawn_mining_chips(p_center, plant_aim.plant_id, 12, 0.95f, true);
-                    if (Config::BLOCKS.count(plant_aim.plant_id)) {
+                    if (!gs.creative_mode && Config::BLOCKS.count(plant_aim.plant_id)) {
                         const auto& pbt = Config::BLOCKS.at(plant_aim.plant_id);
                         if (pbt.drop_id != 255) {
                             item_drops.spawn(
@@ -2960,6 +3059,22 @@ int main(int argc, char** argv) {
 
             bool rclick_interacted = false;
             constexpr float EAT_DURATION = 1.6f;
+
+            // === HUEVO GENERADOR DE MOBS (slots 1-9, id == 253) funciona incluso apuntando al aire ===
+            if (ui.selected_slot > 0 && ui.selected_slot < (int)ui.slots.size() &&
+                ui.slots[ui.selected_slot].id == 253 && ui.slots[ui.selected_slot].count > 0 &&
+                !attacked_mob && !harvested_plant && IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
+                int mid = ui.resolve_mob_spawn_id(ui.slots[ui.selected_slot]);
+                if (mid >= 0) {
+                    Vector3 spawn_pos = ray_hit_valid
+                        ? Vector3{ hit.x, hit.y + 0.08f, hit.z }
+                        : Vector3Add(ray_origin, Vector3Scale(forward, 3.5f));
+                    mob_system.spawn_mob_idx(mid, spawn_pos, 0);
+                    AudioManager::get().play_place_at(Config::GRASS, spawn_pos);
+                    g_viewmodel_state.swing_timer = 0.01f;
+                    ui.consume_held_item();
+                }
+            }
 
             if (ray_hit_valid && !harvested_plant) {
                 // === SLOT 0: HERRAMIENTAS ===
@@ -3241,7 +3356,7 @@ int main(int argc, char** argv) {
                     holding_food = heal_val > 0;
                 }
                 bool want_eat = holding_food && gs.health < gs.max_health &&
-                                !gs.spectator_mode && !gs.is_sleeping && !gs.is_drawing_bow &&
+                                !gs.spectator_mode && !gs.creative_mode && !gs.is_sleeping && !gs.is_drawing_bow &&
                                 !rclick_interacted && IsMouseButtonDown(MOUSE_RIGHT_BUTTON);
                 if (want_eat) {
                     if (!gs.is_eating || gs.eat_slot != ui.selected_slot) {
@@ -3310,7 +3425,7 @@ int main(int argc, char** argv) {
             g_viewmodel_state.eat_progress = 0.0f;
         }
 
-        CommandHandler::process(chat, gs.day_time, camera, gs.spectator_mode, gs.player_vel_y, ui, gs.show_chunks, &mob_system, &g_cozy_system);
+        CommandHandler::process(chat, gs.day_time, camera, gs.spectator_mode, gs.creative_mode, gs.is_flying, gs.player_vel_y, ui, gs.show_chunks, &mob_system, &g_cozy_system);
         if (Vector3DistanceSqr(camera.position, gs.curr_player_pos) > 1e-4f) {
             gs.prev_player_pos = camera.position;
             gs.curr_player_pos = camera.position;
@@ -3350,7 +3465,7 @@ int main(int argc, char** argv) {
         bool moving_horiz = can_move_cam && (IsKeyDown(KEY_W) || IsKeyDown(KEY_A) || IsKeyDown(KEY_S) || IsKeyDown(KEY_D));
         bool sprinting_now = can_move_cam && !gs.spectator_mode && !gs.is_crouching && !IsKeyDown(KEY_LEFT_CONTROL)
                           && IsKeyDown(KEY_LEFT_SHIFT) && moving_horiz && !gs.head_in_water && !gs.head_in_lava
-                          && !gs.stamina_exhausted && gs.stamina > 0.0f
+                          && (gs.creative_mode || (!gs.stamina_exhausted && gs.stamina > 0.0f))
                           && !gs.is_drawing_bow && !gs.is_eating;
         gs.is_zooming = can_move_cam && IsKeyDown(KEY_Z);
         float base_fov = Config::FOV;
@@ -3371,9 +3486,9 @@ int main(int argc, char** argv) {
         gs.current_fov = Lerp(gs.current_fov, target_fov, std::min(1.0f, fov_lerp_spd * dt_frame));
 
         if (!menu.is_paused()) {
-            bool stamina_hud_active = !gs.spectator_mode && !gs.is_dead &&
+            bool stamina_hud_active = !gs.spectator_mode && !gs.creative_mode && !gs.is_dead &&
                                       (gs.stamina < gs.max_stamina - 0.1f || gs.stamina_exhausted || sprinting_now);
-            if (gs.spectator_mode || gs.is_dead) {
+            if (gs.spectator_mode || gs.creative_mode || gs.is_dead) {
                 gs.stamina_full_hold = 0.0f;
                 gs.stamina_hud_alpha = 0.0f;
             } else if (stamina_hud_active) {
@@ -3422,7 +3537,8 @@ int main(int argc, char** argv) {
                 world.save_all();
                 enqueue_containers_autosave();
                 save_player_data(save_dir, camera, ui, gs.day_time, gs.health,
-                                 gs.has_bed_spawn, gs.bed_spawn_x, gs.bed_spawn_y, gs.bed_spawn_z);
+                                 gs.has_bed_spawn, gs.bed_spawn_x, gs.bed_spawn_y, gs.bed_spawn_z,
+                                 gs.creative_mode, gs.is_flying);
             }
 
             // Movimiento y físicas del jugador (2 sub-pasos deterministas de 25 ms por tick)
@@ -3436,7 +3552,7 @@ int main(int argc, char** argv) {
                 bool can_sprint_tick = !gs.spectator_mode && !gs.is_sleeping && !gs.is_crouching && !crouch_key_tick
                                     && IsKeyDown(KEY_LEFT_SHIFT) && want_move_horiz
                                     && !gs.head_in_water && !gs.head_in_lava
-                                    && !gs.stamina_exhausted && gs.stamina > 0.0f
+                                    && (gs.creative_mode || (!gs.stamina_exhausted && gs.stamina > 0.0f))
                                     && !gs.is_drawing_bow && !gs.is_eating;
                 for (int sub = 0; sub < 2; ++sub) {
                     Vector3 old_pos = camera.position;
@@ -3450,6 +3566,18 @@ int main(int argc, char** argv) {
                         if (IsKeyDown(KEY_SPACE)) movement.z += spec_speed;
                         if (IsKeyDown(KEY_LEFT_CONTROL)) movement.z -= spec_speed;
                         UpdateCameraPro(&camera, movement, Vector3{ 0.0f, 0.0f, 0.0f }, 0.0f);
+                    } else if (gs.creative_mode && gs.is_flying) {
+                        float fly_speed = (IsKeyDown(KEY_LEFT_SHIFT) ? 19.5f : 10.8f) * SUB_DT;
+                        Vector3 movement = { 0.0f, 0.0f, 0.0f };
+                        if (IsKeyDown(KEY_W)) movement.x += fly_speed;
+                        if (IsKeyDown(KEY_S)) movement.x -= fly_speed;
+                        if (IsKeyDown(KEY_D)) movement.y += fly_speed;
+                        if (IsKeyDown(KEY_A)) movement.y -= fly_speed;
+                        UpdateCameraPro(&camera, movement, Vector3{ 0.0f, 0.0f, 0.0f }, 0.0f);
+                        float v_fly = 0.0f;
+                        if (IsKeyDown(KEY_SPACE)) v_fly += 8.2f;
+                        if (IsKeyDown(KEY_LEFT_CONTROL)) v_fly -= 8.2f;
+                        gs.player_vel_y = v_fly;
                     } else {
                         bool crouch_key = crouch_key_tick;
                         bool is_sprinting = can_sprint_tick;
@@ -3465,15 +3593,23 @@ int main(int argc, char** argv) {
                     Vector3 post_update_pos = camera.position;
                     bool sub_jump = (sub == 0) ? gs.jump_queued : false;
                     gs.jump_queued = false;
-                    PlayerPhysicsState pp_state = { gs.player_vel_y, gs.is_grounded, gs.smooth_step_offset, gs.spectator_mode, gs.fall_distance };
+                    PlayerPhysicsState pp_state;
+                    pp_state.player_vel_y = gs.player_vel_y;
+                    pp_state.is_grounded = gs.is_grounded;
+                    pp_state.smooth_step_offset = gs.smooth_step_offset;
+                    pp_state.spectator_mode = gs.spectator_mode;
+                    pp_state.creative_mode = gs.creative_mode;
+                    pp_state.is_flying = gs.is_flying;
+                    pp_state.fall_distance = gs.fall_distance;
                     pp_state.is_crouching = gs.is_crouching;
-                    bool crouch_in = !gs.spectator_mode && IsKeyDown(KEY_LEFT_CONTROL);
+                    bool crouch_in = !gs.spectator_mode && !(gs.creative_mode && gs.is_flying) && IsKeyDown(KEY_LEFT_CONTROL);
                     UpdatePlayerPhysics(world, camera, pp_state, old_pos, post_update_pos, SUB_DT, sub_jump, IsKeyDown(KEY_SPACE), crouch_in);
                     gs.player_vel_y = pp_state.player_vel_y;
                     gs.is_grounded = pp_state.is_grounded;
                     gs.smooth_step_offset = pp_state.smooth_step_offset;
                     gs.fall_distance = pp_state.fall_distance;
                     gs.is_crouching = pp_state.is_crouching;
+                    gs.is_flying = pp_state.is_flying;
 
                     if (pp_state.just_landed && !gs.spectator_mode) {
                         if (!gs.has_landed_initial) {
@@ -3577,7 +3713,13 @@ int main(int argc, char** argv) {
                         }
                     }
 
-                    if (gs.head_in_water && !gs.is_dead) {
+                    if (gs.creative_mode) {
+                        gs.air_supply = gs.max_air;
+                        gs.drown_damage_timer = 0.0f;
+                        gs.burn_timer = 0.0f;
+                        gs.burn_tick_timer = 0.0f;
+                        gs.lava_damage_timer = 0.45f;
+                    } else if (gs.head_in_water && !gs.is_dead) {
                         gs.air_supply -= TICK_TIME;
                         if (gs.air_supply <= 0.0f) {
                             gs.air_supply = 0.0f;
@@ -3596,7 +3738,9 @@ int main(int argc, char** argv) {
                         apply_damage(4, "Caido al vacio");
                     }
 
-                    if (gs.in_lava && !gs.is_dead) {
+                    if (gs.creative_mode) {
+                        // Sin dano por fuego/lava en Creativo
+                    } else if (gs.in_lava && !gs.is_dead) {
                         gs.burn_timer = 3.0f;
                         gs.lava_damage_timer += TICK_TIME;
                         if (gs.lava_damage_timer >= 0.45f) {
@@ -3607,7 +3751,10 @@ int main(int argc, char** argv) {
                         gs.lava_damage_timer = 0.45f;
                     }
 
-                    if (gs.feet_in_water || gs.body_in_water) {
+                    if (gs.creative_mode) {
+                        gs.burn_timer = 0.0f;
+                        gs.burn_tick_timer = 0.0f;
+                    } else if (gs.feet_in_water || gs.body_in_water) {
                         gs.burn_timer = 0.0f;
                         gs.burn_tick_timer = 0.0f;
                     } else if (gs.burn_timer > 0.0f && !gs.is_dead) {
@@ -3625,7 +3772,7 @@ int main(int argc, char** argv) {
                 gs.jump_queued = false;
             }
 
-            if (gs.spectator_mode) {
+            if (gs.spectator_mode || gs.creative_mode) {
                 gs.stamina = gs.max_stamina;
                 gs.stamina_regen_delay = 0.0f;
                 gs.stamina_exhausted = false;
@@ -3748,7 +3895,7 @@ int main(int argc, char** argv) {
                     AudioManager::get().play(SoundType::HIT_STONE, 0.30f, 0.08f, 1.90f);
                 }
             };
-            mob_system.update(TICK_TIME, world, camera.position, !gs.is_dead, gs.spectator_mode, gs.day_time,
+            mob_system.update(TICK_TIME, world, camera.position, !gs.is_dead, gs.spectator_mode || gs.creative_mode, gs.day_time,
                               item_drops, apply_damage, &death_poofs, &ui, on_arrow_hit_mob);
             for (const Vector3& poof : death_poofs) {
                 for (int pi = 0; pi < 10; ++pi) {
@@ -3853,9 +4000,9 @@ int main(int argc, char** argv) {
                     }
 
                     const BlockType& bt = BLOCKS.at(target_block);
-                    bool can_break = (bt.require_tier != 255);
-                    bool can_harvest = true;
-                    if (can_break && bt.require_tool != 255) {
+                    bool can_break = gs.creative_mode || (bt.require_tier != 255);
+                    bool can_harvest = !gs.creative_mode;
+                    if (!gs.creative_mode && can_break && bt.require_tool != 255) {
                         if (!tool || (int)tool->type != (int)bt.require_tool) {
                             can_harvest = false;
                         } else {
@@ -3906,7 +4053,9 @@ int main(int argc, char** argv) {
                         }
 
                         float damage_per_tick = 1.0f;
-                        if (hardness > 0.0f) {
+                        if (gs.creative_mode) {
+                            damage_per_tick = 1.0f;
+                        } else if (hardness > 0.0f) {
                             float divisor = can_harvest ? 30.0f : 100.0f;
                             damage_per_tick = (tool_speed / hardness) / divisor;
                         }
@@ -3916,11 +4065,12 @@ int main(int argc, char** argv) {
                         if (gs.mining_progress >= 1.0f) {
                             AudioManager::get().play_break_at(target_block, gs.mining_target);
                             Vector3 break_origin = gs.mining_target;
+                            ItemDropManager* hammer_drops = gs.creative_mode ? nullptr : &item_drops;
                             if (tool && tool->type == TOOL_HAMMER) {
                                 int broken = (ui.hammer_mode == 1)
-                                    ? world.smooth_terrain_density((int)gs.mining_block.x, (int)gs.mining_block.y, (int)gs.mining_block.z, hammer_area, (int)tool->tier, &item_drops)
-                                    : world.flatten_terrain((int)gs.mining_block.x, (int)gs.mining_block.y, (int)gs.mining_block.z, hammer_area, (int)tool->tier, &item_drops);
-                                if (hardness > 0.0f) {
+                                    ? world.smooth_terrain_density((int)gs.mining_block.x, (int)gs.mining_block.y, (int)gs.mining_block.z, hammer_area, (int)tool->tier, hammer_drops)
+                                    : world.flatten_terrain((int)gs.mining_block.x, (int)gs.mining_block.y, (int)gs.mining_block.z, hammer_area, (int)tool->tier, hammer_drops);
+                                if (hardness > 0.0f && !gs.creative_mode) {
                                     int uses = std::max(1, broken);
                                     tool->durability_current -= uses;
                                     if (tool->durability_current <= 0) ui.remove_active_tool();
@@ -3935,7 +4085,7 @@ int main(int argc, char** argv) {
                                     };
                                     item_drops.spawn(drop_pos, bt.drop_id, bt.drop_is_item, 1, drop_vel, 0.1f);
                                 }
-                                if (target_block == Config::LEAVES) {
+                                if (!gs.creative_mode && target_block == Config::LEAVES) {
                                     if (Config::rand_float(0.0f, 1.0f) < 0.25f) {
                                         Vector3 apple_pos = { (float)gs.mining_block.x + 0.5f, (float)gs.mining_block.y + 0.5f, (float)gs.mining_block.z + 0.5f };
                                         Vector3 apple_vel = { Config::rand_float(-0.6f, 0.6f), 2.5f, Config::rand_float(-0.6f, 0.6f) };
@@ -4011,7 +4161,7 @@ int main(int argc, char** argv) {
                                     uint8_t above_b = world.get_block(mx, my + 1, mz);
                                     if (Config::is_plant_block(above_b) && Config::BLOCKS.count(above_b)) {
                                         const auto& abt = Config::BLOCKS.at(above_b);
-                                        if (abt.drop_id != 255) {
+                                        if (!gs.creative_mode && abt.drop_id != 255) {
                                             item_drops.spawn({ (float)mx, (float)my + 0.75f, (float)mz }, abt.drop_id, abt.drop_is_item, 1,
                                                              { Config::rand_float(-0.6f, 0.6f), 2.1f, Config::rand_float(-0.6f, 0.6f) }, 0.08f);
                                         }
@@ -4042,19 +4192,19 @@ int main(int argc, char** argv) {
                                         }
                                     }
                                 }
-                                if (tool && hardness > 0.0f) {
+                                if (tool && hardness > 0.0f && !gs.creative_mode) {
                                     tool->durability_current--;
                                     if (tool->durability_current <= 0) ui.remove_active_tool();
                                 }
                             }
                             Vector3 burst_center = Vector3Lerp({ gs.mining_block.x, gs.mining_block.y, gs.mining_block.z }, break_origin, 0.35f);
                             spawn_mining_chips(burst_center, target_block, 24, 1.35f, true);
-                            if (hardness >= 1.0f) gs.hitstop_timer = std::max(gs.hitstop_timer, 0.018f);
-                            gs.cam_trauma = std::min(1.0f, gs.cam_trauma + (hardness > 0.5f ? 0.14f : 0.06f));
+                            if (hardness >= 1.0f && !gs.creative_mode) gs.hitstop_timer = std::max(gs.hitstop_timer, 0.018f);
+                            gs.cam_trauma = std::min(1.0f, gs.cam_trauma + (gs.creative_mode ? 0.04f : (hardness > 0.5f ? 0.14f : 0.06f)));
                             g_viewmodel_state.hit_recoil = std::max(g_viewmodel_state.hit_recoil, 0.035f);
                             gs.mining_progress = 0.0f;
                             gs.is_mining = false;
-                            gs.mining_cooldown = (hardness <= 0.0f) ? 1 : 5;
+                            gs.mining_cooldown = gs.creative_mode ? 4 : ((hardness <= 0.0f) ? 1 : 5);
                         }
                     } else {
                         gs.mining_progress = 0.0f;
@@ -4563,7 +4713,7 @@ int main(int argc, char** argv) {
             DrawBlockHighlight(bh_params);
         }
 
-        float low_hp_pulse = (!gs.spectator_mode && !gs.is_dead && gs.health <= 6)
+        float low_hp_pulse = (!gs.spectator_mode && !gs.creative_mode && !gs.is_dead && gs.health <= 6)
             ? (0.35f + 0.35f * (0.5f + 0.5f * std::sin(shaderTime * 5.0f)))
             : 0.0f;
         float hurt_u = (gs.hurt_flash_timer > 0.0f) ? (gs.hurt_flash_timer / 0.25f) : 0.0f;
@@ -4673,7 +4823,7 @@ int main(int argc, char** argv) {
                 float flash_alpha = hurt_u * 0.30f;
                 DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(RED, flash_alpha));
             }
-            if (!gs.spectator_mode && !gs.is_dead && (gs.health <= 6 || gs.hurt_flash_timer > 0.0f)) {
+            if (!gs.spectator_mode && !gs.creative_mode && !gs.is_dead && (gs.health <= 6 || gs.hurt_flash_timer > 0.0f)) {
                 int sw_v = GetScreenWidth();
                 int sh_v = GetScreenHeight();
                 float va = std::min(0.45f, low_hp_pulse * 0.35f + hurt_u * 0.34f);
@@ -4687,7 +4837,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (gs.burn_timer > 0.0f && !gs.is_dead && !gs.spectator_mode) {
+        if (gs.burn_timer > 0.0f && !gs.is_dead && !gs.spectator_mode && !gs.creative_mode) {
             int sw_b = GetScreenWidth();
             int sh_b = GetScreenHeight();
             float pulse = 0.55f + 0.45f * std::sin(GetTime() * 14.0f);
@@ -4828,8 +4978,8 @@ int main(int argc, char** argv) {
         ui.hide_crosshair = (gs.camera_mode == 2);
         ui.draw();
 
-        // HUD de supervivencia (Corazones puros estilo Beta y burbujas sólo si la cabeza está bajo el agua)
-        if (!gs.spectator_mode) {
+        // HUD de supervivencia (Corazones puros estilo Beta y burbujas sólo si la cabeza está bajo el agua; oculto en Creativo/Espectador)
+        if (!gs.spectator_mode && !gs.creative_mode) {
             bool show_air_bubbles = gs.head_in_water || (gs.air_supply < gs.max_air);
             ui.draw_survival_hud(gs.health, gs.max_health, gs.air_supply, gs.max_air, show_air_bubbles, gs.hurt_flash_timer,
                                  gs.stamina, gs.max_stamina, gs.stamina_exhausted, gs.stamina_hud_alpha);
@@ -4899,7 +5049,7 @@ int main(int argc, char** argv) {
         chat.draw();
 
         if (gs.show_debug_info) {
-            DebugOverlayParams do_params = { camera, world, ui, chat, gs.day_time, gs.show_chunks, gs.spectator_mode, ray_hit_valid, target_solid, target_empty, cam_x, cam_z, gpu_label.c_str(), mob_system.active_count() };
+            DebugOverlayParams do_params = { camera, world, ui, chat, gs.day_time, gs.show_chunks, gs.spectator_mode, gs.creative_mode, gs.is_flying, ray_hit_valid, target_solid, target_empty, cam_x, cam_z, gpu_label.c_str(), mob_system.active_count() };
             DrawDebugOverlay(do_params);
         }
 

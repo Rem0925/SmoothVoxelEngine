@@ -23,6 +23,7 @@ public:
     bool wants_play_world = false;
     std::string selected_world_dir;
     int selected_world_seed = Config::DEFAULT_WORLD_SEED;
+    bool selected_world_creative = false;
     bool wants_return_to_main_menu = false;
     bool wants_quit = false;
 

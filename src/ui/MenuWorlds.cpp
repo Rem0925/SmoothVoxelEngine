@@ -28,6 +28,7 @@ int last_click_idx = -1;
 // Estado de creacion de mundo
 std::string input_name = "Nuevo Mundo";
 std::string input_seed = "";
+bool input_creative = false;
 int active_field = 0; // 0 = nombre, 1 = semilla
 float backspace_hold = 0.0f;
 
@@ -78,6 +79,7 @@ void begin_create_world() {
     int n = static_cast<int>(world_list.size()) + 1;
     input_name = "Mundo " + std::to_string(n);
     input_seed.clear();
+    input_creative = false;
     active_field = 0;
     backspace_hold = 0.0f;
     while (GetCharPressed() > 0) {}
@@ -122,11 +124,12 @@ void create_and_launch_world(MenuManager& manager) {
 
     std::string dir = WORLDS_ROOT + "/" + folder;
     fs::create_directories(dir);
-    MenuWorlds::write_world_metadata(dir, final_name, final_seed, now_unix_seconds());
+    MenuWorlds::write_world_metadata(dir, final_name, final_seed, now_unix_seconds(), input_creative);
     MenuWorlds::scan_worlds();
 
     manager.selected_world_dir = dir;
     manager.selected_world_seed = final_seed;
+    manager.selected_world_creative = input_creative;
     manager.wants_play_world = true;
 }
 
@@ -163,7 +166,7 @@ int MenuWorlds::parse_seed_string(const std::string& text) {
     return static_cast<int>(h);
 }
 
-bool MenuWorlds::write_world_metadata(const std::string& world_dir, const std::string& display_name, int seed, int64_t last_played) {
+bool MenuWorlds::write_world_metadata(const std::string& world_dir, const std::string& display_name, int seed, int64_t last_played, bool default_creative) {
     try {
         fs::create_directories(world_dir);
         json j;
@@ -178,6 +181,9 @@ bool MenuWorlds::write_world_metadata(const std::string& world_dir, const std::s
         j["name"] = display_name.empty() ? fs::path(world_dir).filename().string() : display_name;
         j["seed"] = seed;
         j["last_played"] = (last_played > 0) ? last_played : now_unix_seconds();
+        if (!j.contains("default_creative") || default_creative) {
+            j["default_creative"] = default_creative;
+        }
 
         std::ofstream ofs(meta_path);
         if (!ofs.is_open()) return false;
@@ -224,6 +230,7 @@ void MenuWorlds::scan_worlds() {
                     we.display_name = j.value("name", folder);
                     we.seed = j.value("seed", Config::DEFAULT_WORLD_SEED);
                     we.last_played = j.value("last_played", int64_t(0));
+                    we.default_creative = j.value("default_creative", false);
                     we.has_metadata = true;
                 } catch (...) {}
             }
@@ -313,6 +320,7 @@ void MenuWorlds::draw_select(MenuManager& manager) {
                 if (last_click_idx == i && (now_t - last_click_time) < 0.35) {
                     manager.selected_world_dir = w.dir_path;
                     manager.selected_world_seed = w.seed;
+                    manager.selected_world_creative = w.default_creative;
                     manager.wants_play_world = true;
                     EndScissorMode();
                     return;
@@ -352,6 +360,7 @@ void MenuWorlds::draw_select(MenuManager& manager) {
         const auto& w = world_list[selected_idx];
         manager.selected_world_dir = w.dir_path;
         manager.selected_world_seed = w.seed;
+        manager.selected_world_creative = w.default_creative;
         manager.wants_play_world = true;
         return;
     }
@@ -407,7 +416,7 @@ void MenuWorlds::draw_create(MenuManager& manager) {
     MenuTheme::draw_overlay(sw, sh);
 
     int panel_w = 500;
-    int panel_h = 370;
+    int panel_h = 420;
     int px = (sw - panel_w) / 2;
     int py = (sh - panel_h) / 2;
     MenuTheme::draw_panel(px, py, panel_w, panel_h);
@@ -463,6 +472,13 @@ void MenuWorlds::draw_create(MenuManager& manager) {
     } else {
         int preview_seed = MenuWorlds::parse_seed_string(input_seed);
         DrawText(TextFormat("Semilla efectiva: %d", preview_seed), fx, py + 230, 14, Color{ 140, 225, 160, 255 });
+    }
+
+    const char* gm_lbl = input_creative ? "Modo de Juego: Creativo" : "Modo de Juego: Supervivencia";
+    Color gm_bg = input_creative ? Color{ 44, 124, 82, 255 } : Color{ 0, 0, 0, 0 };
+    Color gm_ln = input_creative ? Color{ 120, 232, 168, 255 } : Color{ 0, 0, 0, 0 };
+    if (draw_ui_btn(gm_lbl, fx, py + 266, fw, 38, 16, true, gm_bg, gm_ln)) {
+        input_creative = !input_creative;
     }
 
     int bw = 190;

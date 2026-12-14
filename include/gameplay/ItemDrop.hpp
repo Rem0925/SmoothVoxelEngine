@@ -14,6 +14,7 @@ struct ItemDrop {
     uint8_t id = 0;
     bool is_item = false;
     bool is_tool = false;
+    bool is_mob_egg = false;
     Config::ToolType tool_type = Config::TOOL_PICKAXE;
     Config::ToolTier tool_tier = Config::TIER_WOOD;
     int durability = 100;
@@ -28,6 +29,7 @@ public:
     std::vector<ItemDrop> drops;
 
     void spawn(Vector3 pos, uint8_t id, bool is_item, int count = 1, Vector3 initial_vel = {0, 0, 0}, float pickup_delay = 0.2f);
+    void spawn_mob_egg(Vector3 pos, int mob_def_idx, int count = 1, Vector3 initial_vel = {0, 0, 0}, float pickup_delay = 0.2f);
     void spawn_tool(Vector3 pos, Config::ToolType type, Config::ToolTier tier, int durability, Vector3 initial_vel = {0, 0, 0}, float pickup_delay = 0.8f);
     void update(float dt, World& world, Vector3 player_pos, UI& ui);
     void draw(Texture2D spritesheet_tiles, float light, float alpha = 1.0f);

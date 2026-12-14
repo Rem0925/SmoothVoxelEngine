@@ -218,15 +218,21 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
                 if (state.player_vel_y < -2.2f) state.player_vel_y = -2.2f;
             }
 
+            bool flying = state.creative_mode && state.is_flying;
             float prev_cam_y = camera.position.y;
-            state.player_vel_y -= (in_lava ? 10.0f : 30.0f) * dt;
-            camera.position.y += state.player_vel_y * dt;
-
-            // Acumular distancia de caida hacia abajo si no esta en fluido
-            if (!in_fluid && camera.position.y < prev_cam_y) {
-                state.fall_distance += (prev_cam_y - camera.position.y);
-            } else if (state.player_vel_y > 0.0f) {
+            if (flying) {
                 state.fall_distance = 0.0f;
+                camera.position.y += state.player_vel_y * dt;
+            } else {
+                state.player_vel_y -= (in_lava ? 10.0f : 30.0f) * dt;
+                camera.position.y += state.player_vel_y * dt;
+
+                // Acumular distancia de caida hacia abajo si no esta en fluido
+                if (!in_fluid && camera.position.y < prev_cam_y) {
+                    state.fall_distance += (prev_cam_y - camera.position.y);
+                } else if (state.player_vel_y > 0.0f) {
+                    state.fall_distance = 0.0f;
+                }
             }
 
             float head_top = (camera.position.y - Config::PLAYER_EYE_HEIGHT) + active_height;
@@ -239,30 +245,43 @@ void UpdatePlayerPhysics(World& world, Camera3D& camera, PlayerPhysicsState& sta
             feet_bottom = camera.position.y - Config::PLAYER_EYE_HEIGHT;
             float ground_y = get_surface_height(camera.position.x, camera.position.z, feet_bottom);
 
-            if (ground_y > -900.0f && state.player_vel_y <= 0.0f) {
-                float diff = ground_y - feet_bottom;
-                if (diff >= -0.40f && diff <= 0.85f) {
-                    float target_cam_y = ground_y + Config::PLAYER_EYE_HEIGHT;
-                    float dy = target_cam_y - camera.position.y;
-
-                    camera.position.y = target_cam_y;
-                    if (dy > 0.02f) {
-                        state.smooth_step_offset -= dy;
+            if (flying) {
+                // En vuelo creativo: aterriza automaticamente al tocar suelo mientras desciende o apoya
+                if (ground_y > -900.0f && state.player_vel_y <= 0.0f) {
+                    float diff = ground_y - feet_bottom;
+                    if (diff >= -0.05f && diff <= 0.50f) {
+                        camera.position.y = ground_y + Config::PLAYER_EYE_HEIGHT;
+                        state.player_vel_y = 0.0f;
+                        state.is_grounded = true;
+                        state.is_flying = false;
                     }
-                    state.player_vel_y = 0.0f;
-                    state.is_grounded = true;
-                    state.just_landed = true;
-                    state.landed_fall_distance = state.fall_distance;
-                    state.fall_distance = 0.0f;
                 }
-            }
+            } else {
+                if (ground_y > -900.0f && state.player_vel_y <= 0.0f) {
+                    float diff = ground_y - feet_bottom;
+                    if (diff >= -0.40f && diff <= 0.85f) {
+                        float target_cam_y = ground_y + Config::PLAYER_EYE_HEIGHT;
+                        float dy = target_cam_y - camera.position.y;
 
-            if (state.is_grounded && !body_in_water && !in_lava && jump_pressed) {
-                state.player_vel_y = 10.5f;
-            } else if (body_in_water && jump_held) {
-                state.player_vel_y = (!head_underwater) ? 5.6f : 4.2f;
-            } else if (in_lava && jump_held) {
-                state.player_vel_y = (!head_in_lava) ? 3.2f : 2.2f;
+                        camera.position.y = target_cam_y;
+                        if (dy > 0.02f) {
+                            state.smooth_step_offset -= dy;
+                        }
+                        state.player_vel_y = 0.0f;
+                        state.is_grounded = true;
+                        state.just_landed = true;
+                        state.landed_fall_distance = state.fall_distance;
+                        state.fall_distance = 0.0f;
+                    }
+                }
+
+                if (state.is_grounded && !body_in_water && !in_lava && jump_pressed) {
+                    state.player_vel_y = 10.5f;
+                } else if (body_in_water && jump_held) {
+                    state.player_vel_y = (!head_underwater) ? 5.6f : 4.2f;
+                } else if (in_lava && jump_held) {
+                    state.player_vel_y = (!head_in_lava) ? 3.2f : 2.2f;
+                }
             }
 
             if (camera.position.y < -20.0f) {

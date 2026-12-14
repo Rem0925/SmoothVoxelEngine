@@ -1,4 +1,5 @@
 #include "gameplay/ItemModel3D.hpp"
+#include "data/MobRegistry.hpp"
 #include "rlgl.h"
 #include <iostream>
 #include <vector>
@@ -276,8 +277,21 @@ void ItemModel3D::rebuild(const Image& img, Texture2D items_texture, const std::
         }
     }
 
+    // 4. Generate 3D models for all Mob Spawn Eggs
+    const auto& mob_defs = MobRegistry::all();
+    for (int mi = 0; mi < (int)mob_defs.size(); ++mi) {
+        const auto& md = mob_defs[mi];
+        if (md.egg_tex_x < 0 || md.egg_tex_y < 0) continue;
+        Mesh m = generate_pixel_extruded_mesh(img, md.egg_tex_x, md.egg_tex_y, cols, rows, thickness, true);
+        if (m.vertexCount > 0) {
+            Model mdl = LoadModelFromMesh(m);
+            mdl.materials[0].maps[MATERIAL_MAP_DIFFUSE].texture = texture_items;
+            mob_egg_models[mi] = mdl;
+        }
+    }
+
     is_initialized = true;
-    std::cout << "[ItemModel3D] Generated " << (tool_models.size() + item_models.size())
+    std::cout << "[ItemModel3D] Generated " << (tool_models.size() + item_models.size() + mob_egg_models.size())
               << " 3D models." << std::endl;
 }
 
@@ -603,6 +617,23 @@ void ItemModel3D::draw_item(uint8_t item_id, Vector3 pos, Vector3 rot, Vector3 s
     rlEnableBackfaceCulling();
 }
 
+void ItemModel3D::draw_mob_egg(int mob_def_idx, Vector3 pos, Vector3 rot, Vector3 scale, Color tint) {
+    auto it = mob_egg_models.find(mob_def_idx);
+    if (it == mob_egg_models.end() || it->second.meshCount == 0) return;
+    Model mdl = it->second;
+
+    rlDisableBackfaceCulling();
+    rlPushMatrix();
+        rlTranslatef(pos.x, pos.y, pos.z);
+        if (rot.x != 0.0f) rlRotatef(rot.x, 1.0f, 0.0f, 0.0f);
+        if (rot.y != 0.0f) rlRotatef(rot.y, 0.0f, 1.0f, 0.0f);
+        if (rot.z != 0.0f) rlRotatef(rot.z, 0.0f, 0.0f, 1.0f);
+        rlScalef(scale.x, scale.y, scale.z);
+        DrawModel(mdl, {0, 0, 0}, 1.0f, tint);
+    rlPopMatrix();
+    rlEnableBackfaceCulling();
+}
+
 void ItemModel3D::cleanup() {
     for (auto& [k, mdl] : tool_models) {
         UnloadModel(mdl);
@@ -613,6 +644,11 @@ void ItemModel3D::cleanup() {
         UnloadModel(mdl);
     }
     item_models.clear();
+
+    for (auto& [k, mdl] : mob_egg_models) {
+        UnloadModel(mdl);
+    }
+    mob_egg_models.clear();
 
     for (int p = 0; p < 3; ++p) {
         if (bow_pull_models[p].meshCount > 0) {

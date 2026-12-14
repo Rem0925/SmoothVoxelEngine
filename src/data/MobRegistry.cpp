@@ -456,6 +456,10 @@ const std::vector<MobDefinition>& all() {
     return g_defs;
 }
 
+std::vector<MobDefinition>& all_mutable() {
+    return g_defs;
+}
+
 const MobDefinition& get(int index) {
     if (index >= 0 && index < static_cast<int>(g_defs.size())) {
         return g_defs[index];

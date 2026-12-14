@@ -88,6 +88,8 @@ void DrawDebugOverlay(const DebugOverlayParams& p) {
 
     if (p.spectator_mode) {
         lines.push_back({ "[ MODO ESPECTADOR ]", Color{100, 210, 255, 255} });
+    } else if (p.creative_mode) {
+        lines.push_back({ p.is_flying ? "[ MODO CREATIVO - VOLANDO ]" : "[ MODO CREATIVO ]", Color{120, 245, 165, 255} });
     }
     if (p.show_chunks) {
         lines.push_back({ "[ LIMITES DE CHUNK ACTIVOS (F3+G) ]", Color{255, 215, 80, 255} });
