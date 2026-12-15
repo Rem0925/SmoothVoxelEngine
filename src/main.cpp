@@ -146,7 +146,9 @@ int main(int argc, char** argv) {
         return ChunkCodec::run_self_test() ? 0 : 1;
     }
     if (cli_verify_mobs) {
-        return MobRegistry::run_self_test() ? 0 : 1;
+        BlockRegistry::load_all("assets/data");
+        if (!MobRegistry::run_self_test()) return 1;
+        return MobSystem::run_ai_spawn_self_test() ? 0 : 1;
     }
     if (cli_verify_trees) {
         BlockRegistry::load_all("assets/data");

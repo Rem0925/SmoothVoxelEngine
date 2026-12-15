@@ -63,6 +63,9 @@ struct MobEntity {
     float ranged_cooldown = 0.55f;
     float strafe_dir = 1.0f;
     float strafe_timer = 1.6f;
+    float avoid_timer = 0.0f;
+    float avoid_yaw = 0.0f;
+    float stuck_timer = 0.0f;
     bool has_los = false;
 };
 
@@ -136,4 +139,6 @@ public:
               Vector3 dyn_light_col = { 1.0f, 0.85f, 0.55f },
               float dyn_light_radius = 0.0f) const;
     void draw_health_bars(const Camera3D& camera) const;
+
+    static bool run_ai_spawn_self_test();
 };

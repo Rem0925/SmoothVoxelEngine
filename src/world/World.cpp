@@ -1249,17 +1249,41 @@ float World::sample_density_trilinear(float x, float y, float z) const {
 }
 
 float World::get_spawn_surface_y(float x, float z) {
-    int ix = (int)std::floor(x);
-    int iz = (int)std::floor(z);
-    // Escanear de arriba hacia abajo para encontrar la superficie del suelo
+    int ix = static_cast<int>(std::floor(x + 0.5f));
+    int iz = static_cast<int>(std::floor(z + 0.5f));
+    // Escanear de arriba hacia abajo ignorando follaje/plantas para hallar suelo real (o detectar vidrio/agua)
     for (int y = Config::GRID_Y - 3; y >= 2; --y) {
         uint8_t b = get_block(ix, y, iz);
-        if (b != Config::AIR && !Config::is_fluid_block(b)) {
-            return (float)y + 1.0f;
+        if (b == Config::LEAVES || Config::is_plant_block(b)) {
+            continue;
         }
-        float d = sample_density_trilinear(x, (float)y, z);
+        if (Config::is_fluid_block(b) || get_water_level(ix, y, iz) > 0) {
+            return static_cast<float>(y) + 0.5f;
+        }
+        if (b != Config::AIR && Config::BLOCKS.count(b)) {
+            const auto& bt = Config::BLOCKS.at(b);
+            if (bt.shape != Config::SHAPE_TERRAIN) {
+                return static_cast<float>(y) + 0.5f;
+            }
+            float d_here = sample_density_trilinear(x, static_cast<float>(y), z);
+            if (d_here >= Config::ISO_SURFACE) {
+                float lo = static_cast<float>(y);
+                float hi = static_cast<float>(y) + 1.0f;
+                for (int it = 0; it < 6; ++it) {
+                    float mid = (lo + hi) * 0.5f;
+                    if (sample_density_trilinear(x, mid, z) >= Config::ISO_SURFACE) lo = mid;
+                    else hi = mid;
+                }
+                return (lo + hi) * 0.5f;
+            }
+            return static_cast<float>(y) + 0.5f;
+        }
+        float d = sample_density_trilinear(x, static_cast<float>(y), z);
         if (d >= Config::ISO_SURFACE) {
-            return (float)y + 0.5f;
+            uint8_t b_above = get_block(ix, std::min(Config::GRID_Y - 1, y + 1), iz);
+            uint8_t b_below = get_block(ix, std::max(0, y - 1), iz);
+            if (b_above == Config::LEAVES || b_below == Config::LEAVES) continue;
+            return static_cast<float>(y) + 0.5f;
         }
     }
     return 60.0f;

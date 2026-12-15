@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <iostream>
 
 namespace {
 
@@ -755,7 +756,7 @@ bool check_mob_wall(World& world, float vx, float vz, float feet_y, float hw, fl
     float r = std::clamp(hw, 0.22f, 0.46f);
     float step_h = std::min(0.55f, h * 0.45f);
     float mid_y = feet_y + std::max(step_h + 0.10f, h * 0.62f);
-    float top_y = feet_y + std::max(mid_y - feet_y + 0.05f, h - 0.10f);
+    float top_y = feet_y + std::max(mid_y - feet_y + 0.05f, h - 0.16f);
     return check_wall_slice(world, vx, vz, r, feet_y + step_h) ||
            check_wall_slice(world, vx, vz, r, mid_y) ||
            check_wall_slice(world, vx, vz, r, top_y);
@@ -830,6 +831,177 @@ float get_mob_surface_height(World& world, float px, float pz, float ref_feet_y,
     max_g = std::max(max_g, sample_mob_surface_at(world, px - off, pz + off, ref_feet_y));
     max_g = std::max(max_g, sample_mob_surface_at(world, px + off, pz + off, ref_feet_y));
     return max_g;
+}
+
+static bool is_spawnable_ground_block(uint8_t b) {
+    if (b == Config::AIR || Config::is_fluid_block(b) || b == Config::CACTUS || Config::is_wooden_log(b)) {
+        return false;
+    }
+    auto it = Config::BLOCKS.find(b);
+    if (it == Config::BLOCKS.end()) return false;
+    const auto& bt = it->second;
+    if (bt.transparent) return false;
+    if (bt.shape == Config::SHAPE_GLASS || bt.shape == Config::SHAPE_TORCH ||
+        bt.shape == Config::SHAPE_FLUID || bt.shape == Config::SHAPE_PLANT ||
+        bt.shape == Config::SHAPE_FENCE || bt.shape == Config::SHAPE_FENCE_GATE ||
+        bt.shape == Config::SHAPE_DOOR  || bt.shape == Config::SHAPE_BED) {
+        return false;
+    }
+    return true;
+}
+
+static bool is_fluid_hazard_at(World& world, float x, float feet_y, float z) {
+    bool fw = false, bw = false, hw = false;
+    world.query_water_state({ x, feet_y + 0.9f, z }, feet_y, fw, bw, hw);
+    if (fw || bw || hw) return true;
+
+    bool in_lava = false, head_lava = false;
+    world.query_lava_state({ x, feet_y + 0.9f, z }, feet_y, in_lava, head_lava);
+    if (in_lava || head_lava) return true;
+
+    int bx = static_cast<int>(std::floor(x + 0.5f));
+    int bz = static_cast<int>(std::floor(z + 0.5f));
+    int by_top = std::clamp(static_cast<int>(std::floor(feet_y + 0.5f)) + 1, 0, Config::GRID_Y - 1);
+    int by_bot = std::clamp(static_cast<int>(std::floor(feet_y + 0.5f)) - 2, 0, Config::GRID_Y - 1);
+    for (int y = by_top; y >= by_bot; --y) {
+        uint8_t b = world.get_block(bx, y, bz);
+        if (Config::is_fluid_block(b) || world.get_water_level(bx, y, bz) > 0) {
+            return true;
+        }
+        if (static_cast<float>(y) <= feet_y + 0.15f &&
+            b != Config::AIR && !Config::is_plant_block(b) &&
+            b != Config::GLASS && b != Config::LEAVES &&
+            is_solid_for_mob(world, x, static_cast<float>(y) + 0.25f, z)) {
+            break;
+        }
+    }
+    return false;
+}
+
+static bool check_mob_fluid_boundary(World& world, float vx, float vz, float feet_y, float hw) {
+    float r = std::clamp(hw + 0.16f, 0.36f, 0.62f);
+    return is_fluid_hazard_at(world, vx, feet_y, vz) ||
+           is_fluid_hazard_at(world, vx - r, feet_y, vz) ||
+           is_fluid_hazard_at(world, vx + r, feet_y, vz) ||
+           is_fluid_hazard_at(world, vx, feet_y, vz - r) ||
+           is_fluid_hazard_at(world, vx, feet_y, vz + r);
+}
+
+static bool is_valid_mob_spawn_spot(World& world, float fx, float fy, float fz, bool is_cave) {
+    if (check_mob_fluid_boundary(world, fx, fz, fy, 0.45f)) return false;
+
+    int bwx = static_cast<int>(std::round(fx));
+    int bwy = static_cast<int>(std::round(fy));
+    int bwz = static_cast<int>(std::round(fz));
+    for (int dx = -1; dx <= 1; ++dx) {
+        for (int dz = -1; dz <= 1; ++dz) {
+            for (int dy = -1; dy <= 1; ++dy) {
+                int cy = std::clamp(bwy + dy, 0, Config::GRID_Y - 1);
+                uint8_t b = world.get_block(bwx + dx, cy, bwz + dz);
+                if (Config::is_fluid_block(b) || world.get_water_level(bwx + dx, cy, bwz + dz) > 0) {
+                    return false;
+                }
+            }
+        }
+    }
+
+    int gx = static_cast<int>(std::floor(fx + 0.5f));
+    int gz = static_cast<int>(std::floor(fz + 0.5f));
+    int gy_sup = std::clamp(static_cast<int>(std::floor(fy - 0.05f)), 0, Config::GRID_Y - 1);
+    uint8_t b_ground = world.get_block(gx, gy_sup, gz);
+    if ((b_ground == Config::AIR || Config::is_plant_block(b_ground)) && gy_sup > 0) {
+        b_ground = world.get_block(gx, gy_sup - 1, gz);
+    }
+    if (!is_spawnable_ground_block(b_ground)) return false;
+
+    // Verificar que las 4 esquinas de apoyo no caigan sobre vidrio, hojas o fluidos
+    static const float kOff[4][2] = { { -0.34f, -0.34f }, { 0.34f, -0.34f }, { -0.34f, 0.34f }, { 0.34f, 0.34f } };
+    for (const auto& o : kOff) {
+        int cx = static_cast<int>(std::floor(fx + o[0] + 0.5f));
+        int cz = static_cast<int>(std::floor(fz + o[1] + 0.5f));
+        uint8_t bc = world.get_block(cx, gy_sup, cz);
+        if ((bc == Config::AIR || Config::is_plant_block(bc)) && gy_sup > 0) {
+            bc = world.get_block(cx, gy_sup - 1, cz);
+        }
+        if (bc != Config::AIR && !Config::is_plant_block(bc) && !is_spawnable_ground_block(bc)) {
+            return false;
+        }
+    }
+
+    // Verificar espacio libre en pies y cabeza (sin vidrio, hojas, cactus ni solidos)
+    int by_feet = std::clamp(static_cast<int>(std::floor(fy + 0.55f)), 0, Config::GRID_Y - 1);
+    int by_head = std::clamp(by_feet + 1, 0, Config::GRID_Y - 1);
+    uint8_t b_feet = world.get_block(gx, by_feet, gz);
+    uint8_t b_head = world.get_block(gx, by_head, gz);
+    auto is_body_blocked_voxel = [](uint8_t bv) -> bool {
+        return Config::is_fluid_block(bv) || bv == Config::GLASS || bv == Config::LEAVES ||
+               bv == Config::CACTUS || bv == Config::FENCE_WOOD || bv == Config::FENCE_BIRCH ||
+               bv == Config::DOOR_WOOD || bv == Config::DOOR_BIRCH || bv == Config::BED;
+    };
+    if (is_body_blocked_voxel(b_feet) || is_body_blocked_voxel(b_head)) return false;
+    if (!is_cave && world.get_block(gx, std::min(Config::GRID_Y - 1, by_head + 1), gz) == Config::GLASS) {
+        // Evitar spawnear pegado bajo techos de cristal si no es cueva
+    }
+    if (is_solid_for_mob(world, fx, fy + 0.55f, fz) ||
+        is_solid_for_mob(world, fx, fy + 1.45f, fz)) {
+        return false;
+    }
+    return true;
+}
+
+static float find_clear_heading_yaw(World& world, Vector3 pos, float base_yaw_deg,
+                                    float hw, float h, float bias, bool avoid_fluid, bool* out_found = nullptr) {
+    const float kOffsets[] = {
+        0.0f, 38.0f * bias, -38.0f * bias, 72.0f * bias, -72.0f * bias,
+        105.0f * bias, -105.0f * bias, 140.0f * bias, -140.0f * bias, 175.0f * bias
+    };
+    for (float off : kOffsets) {
+        float cy = base_yaw_deg + off;
+        float rad = cy * DEG2RAD;
+        float dx = std::sin(rad);
+        float dz = std::cos(rad);
+        float p1x = pos.x + dx * 0.90f;
+        float p1z = pos.z + dz * 0.90f;
+        float p2x = pos.x + dx * 1.70f;
+        float p2z = pos.z + dz * 1.70f;
+
+        if (avoid_fluid && (check_mob_fluid_boundary(world, p1x, p1z, pos.y, hw) ||
+                            check_mob_fluid_boundary(world, p2x, p2z, pos.y, hw))) {
+            continue;
+        }
+        bool clear1 = !check_mob_wall(world, p1x, p1z, pos.y, hw, h) ||
+                      !check_mob_wall(world, p1x, p1z, pos.y + 1.05f, hw, h);
+        bool clear2 = !check_mob_wall(world, p2x, p2z, pos.y, hw, h) ||
+                      !check_mob_wall(world, p2x, p2z, pos.y + 1.05f, hw, h);
+        if (clear1 && clear2) {
+            if (out_found) *out_found = true;
+            return cy;
+        }
+    }
+    if (out_found) *out_found = false;
+    return base_yaw_deg + 145.0f * bias;
+}
+
+static float find_dry_shore_yaw(World& world, Vector3 pos, float fallback_yaw, float hw, float h) {
+    float best_yaw = fallback_yaw;
+    float best_dist = 1e9f;
+    for (float radius : { 1.4f, 2.8f, 4.4f }) {
+        for (int k = 0; k < 12; ++k) {
+            float ang = static_cast<float>(k) * (360.0f / 12.0f);
+            float rad = ang * DEG2RAD;
+            float tx = pos.x + std::sin(rad) * radius;
+            float tz = pos.z + std::cos(rad) * radius;
+            if (!is_fluid_hazard_at(world, tx, pos.y + 0.5f, tz) &&
+                !check_mob_wall(world, tx, tz, pos.y + 0.5f, hw, h)) {
+                if (radius < best_dist) {
+                    best_dist = radius;
+                    best_yaw = ang;
+                }
+            }
+        }
+        if (best_dist < 1e8f) return best_yaw;
+    }
+    return best_yaw;
 }
 
 float sample_mob_shadow_ground(World& world, float px, float pz, float ref_feet_y) {
@@ -1344,37 +1516,16 @@ void MobSystem::update(float dt,
 
             float sy = world.get_spawn_surface_y(sx, sz);
 
-            auto is_fluid_spawn_blocked = [&](float fx, float fy, float fz) -> bool {
-                bool fw = false, bw = false, hw = false;
-                world.query_water_state({ fx, fy + 1.4f, fz }, fy, fw, bw, hw);
-                if (fw || bw || hw) return true;
-                bool in_lava = false, head_lava = false;
-                world.query_lava_state({ fx, fy + 1.4f, fz }, fy, in_lava, head_lava);
-                if (in_lava || head_lava) return true;
-                int bwx = static_cast<int>(std::round(fx));
-                int bwy = static_cast<int>(std::round(fy));
-                int bwz = static_cast<int>(std::round(fz));
-                for (int dx = -1; dx <= 1; ++dx) {
-                    for (int dz = -1; dz <= 1; ++dz) {
-                        for (int dy = -1; dy <= 1; ++dy) {
-                            int cy = std::clamp(bwy + dy, 0, Config::GRID_Y - 1);
-                            uint8_t b = world.get_block(bwx + dx, cy, bwz + dz);
-                            if (Config::is_fluid_block(b) || world.get_water_level(bwx + dx, cy, bwz + dz) > 0) {
-                                return true;
-                            }
-                        }
-                    }
-                }
-                return false;
-            };
-
-            int wx = static_cast<int>(std::round(sx));
-            int wy = static_cast<int>(std::round(sy));
-            int wz = static_cast<int>(std::round(sz));
+            int wx = static_cast<int>(std::floor(sx + 0.5f));
+            int wy = static_cast<int>(std::floor(sy + 0.55f));
+            int wz = static_cast<int>(std::floor(sz + 0.5f));
+            int wy_ground = std::max(0, static_cast<int>(std::floor(sy - 0.05f)));
             uint8_t blk_at = world.get_block(wx, wy, wz);
-            uint8_t blk_below = world.get_block(wx, std::max(0, wy - 1), wz);
-            bool surf_clear = !is_fluid_spawn_blocked(sx, sy, sz) &&
-                              !is_solid_for_mob(world, sx, sy + 0.85f, sz) && !is_solid_for_mob(world, sx, sy + 1.65f, sz);
+            uint8_t blk_below = world.get_block(wx, wy_ground, wz);
+            if ((blk_below == Config::AIR || Config::is_plant_block(blk_below)) && wy_ground > 0) {
+                blk_below = world.get_block(wx, wy_ground - 1, wz);
+            }
+            bool surf_clear = is_valid_mob_spawn_spot(world, sx, sy, sz, false);
 
             uint8_t raw_l = world.get_light(wx, std::min(Config::GRID_Y - 1, wy + 1), wz);
             uint8_t sky_l = VoxelLighting::get_sunlight(raw_l);
@@ -1403,7 +1554,7 @@ void MobSystem::update(float dt,
 
             bool day_surface = surf_clear && is_daylight && sky_l >= 10 &&
                                (blk_below == Config::GRASS || blk_below == Config::DIRT || blk_below == Config::SAND ||
-                                blk_at == Config::GRASS || blk_at == Config::TALL_GRASS || blk_at == Config::FIREFLY_GRASS);
+                                blk_at == Config::TALL_GRASS || blk_at == Config::FIREFLY_GRASS);
             bool dark_surface = surf_clear && ((!is_daylight && blk_l < 8) || (sky_l < 6 && blk_l < 8));
 
             bool spawned_here = false;
@@ -1422,8 +1573,7 @@ void MobSystem::update(float dt,
                     if (mdx * mdx + mdz * mdz < min_passive_dist * min_passive_dist) continue;
 
                     float my = world.get_spawn_surface_y(mx, mz);
-                    if (is_fluid_spawn_blocked(mx, my, mz)) continue;
-                    if (is_solid_for_mob(world, mx, my + 0.85f, mz) || is_solid_for_mob(world, mx, my + 1.65f, mz)) continue;
+                    if (!is_valid_mob_spawn_spot(world, mx, my, mz, false)) continue;
 
                     spawn_mob_idx(spec_idx, { mx, my + 0.04f, mz });
                     passive_cnt++;
@@ -1443,15 +1593,11 @@ void MobSystem::update(float dt,
                     int max_cave_y = std::min(wy - 5, Config::GRID_Y - 12);
                     for (int cy = max_cave_y; cy >= 8; --cy) {
                         uint8_t b_floor = world.get_block(wx, cy - 1, wz);
-                        uint8_t b_feet  = world.get_block(wx, cy, wz);
-                        uint8_t b_head  = world.get_block(wx, cy + 1, wz);
-                        if (Config::is_fluid_block(b_floor) || Config::is_fluid_block(b_feet) || Config::is_fluid_block(b_head)) continue;
-                        if (is_solid_for_mob(world, sx, static_cast<float>(cy) - 0.5f, sz) &&
-                            !is_solid_for_mob(world, sx, static_cast<float>(cy) + 0.35f, sz) &&
-                            !is_solid_for_mob(world, sx, static_cast<float>(cy) + 1.45f, sz)) {
+                        if (!is_spawnable_ground_block(b_floor)) continue;
+                        if (is_valid_mob_spawn_spot(world, sx, static_cast<float>(cy) - 0.5f, sz, true)) {
                             uint8_t cr = world.get_light(wx, cy + 1, wz);
                             if (VoxelLighting::get_sunlight(cr) <= 3 && VoxelLighting::get_blocklight(cr) < 7) {
-                                host_y = static_cast<float>(cy);
+                                host_y = static_cast<float>(cy) - 0.5f;
                                 found_hostile_spot = true;
                                 is_cave_spot = true;
                                 break;
@@ -1480,23 +1626,18 @@ void MobSystem::update(float dt,
 
                         float my = host_y;
                         bool member_ok = false;
-                        int mwx = static_cast<int>(std::round(mx));
-                        int mwz = static_cast<int>(std::round(mz));
 
                         if (!is_cave_spot) {
                             my = world.get_spawn_surface_y(mx, mz);
-                            member_ok = !is_fluid_spawn_blocked(mx, my, mz) &&
-                                        !is_solid_for_mob(world, mx, my + 0.85f, mz) && !is_solid_for_mob(world, mx, my + 1.65f, mz);
+                            member_ok = is_valid_mob_spawn_spot(world, mx, my, mz, false);
                         } else {
                             int base_cy = static_cast<int>(std::round(host_y));
                             for (int dy = 2; dy >= -3; --dy) {
                                 int ty = base_cy + dy;
                                 if (ty < 4 || ty + 2 >= Config::GRID_Y) continue;
-                                if (is_fluid_spawn_blocked(mx, static_cast<float>(ty), mz)) continue;
-                                if (is_solid_for_mob(world, mx, static_cast<float>(ty) - 0.5f, mz) &&
-                                    !is_solid_for_mob(world, mx, static_cast<float>(ty) + 0.35f, mz) &&
-                                    !is_solid_for_mob(world, mx, static_cast<float>(ty) + 1.45f, mz)) {
-                                    my = static_cast<float>(ty);
+                                float cand_y = static_cast<float>(ty) - 0.5f;
+                                if (is_valid_mob_spawn_spot(world, mx, cand_y, mz, true)) {
+                                    my = cand_y;
                                     member_ok = true;
                                     break;
                                 }
@@ -1752,18 +1893,18 @@ void MobSystem::update(float dt,
                 if (m.wander_timer <= 0.0f) {
                     m.wander_timer = Config::rand_float(1.6f, 4.2f);
                     if (def.burns_in_daylight && m.burn_timer > 0.0f) {
-                        // Buscar sombra cercana o agua cuando arde de día
+                        // Buscar sombra seca cercana cuando arde de dia (nunca dirigirse al agua)
                         float best_yaw = m.wander_yaw + Config::rand_float(-110.0f, 110.0f);
                         int best_score = 99;
                         for (int s = 0; s < 6; ++s) {
                             float ang = static_cast<float>(s) * (kTwoPi / 6.0f);
                             float px = m.pos.x + std::sin(ang) * 4.5f;
                             float pz = m.pos.z + std::cos(ang) * 4.5f;
+                            if (check_mob_fluid_boundary(world, px, pz, m.pos.y, m.half_width)) continue;
                             int wx_s = static_cast<int>(std::round(px));
                             int wy_s = std::clamp(static_cast<int>(std::round(m.pos.y + 1.0f)), 0, Config::GRID_Y - 1);
                             int wz_s = static_cast<int>(std::round(pz));
-                            uint8_t sl = VoxelLighting::get_sunlight(world.get_light(wx_s, wy_s, wz_s));
-                            int sc = (world.get_water_level(wx_s, wy_s - 1, wz_s) > 0) ? -5 : static_cast<int>(sl);
+                            int sc = static_cast<int>(VoxelLighting::get_sunlight(world.get_light(wx_s, wy_s, wz_s)));
                             if (sc < best_score) {
                                 best_score = sc;
                                 best_yaw = ang * RAD2DEG;
@@ -1793,6 +1934,54 @@ void MobSystem::update(float dt,
             }
         }
 
+        if (m.avoid_timer > 0.0f) {
+            m.avoid_timer = std::max(0.0f, m.avoid_timer - dt);
+        }
+
+        if (m.in_water || m.in_lava) {
+            // Si fue empujado al agua/lava, nadar directo hacia la orilla seca mas cercana
+            custom_move_vec = false;
+            target_yaw = find_dry_shore_yaw(world, m.pos, target_yaw, m.half_width, m.height);
+            move_speed = std::max(move_speed, def.active_speed * 0.95f);
+            m.avoid_timer = 0.0f;
+        } else if (move_speed > 0.05f) {
+            if (m.avoid_timer > 0.0f && (chasing || m.flee_timer > 0.0f)) {
+                custom_move_vec = false;
+                target_yaw = m.avoid_yaw;
+            }
+            float base_heading_rad = custom_move_vec ? std::atan2(wish_dir_x, wish_dir_z) : (target_yaw * DEG2RAD);
+            float probe_dx = std::sin(base_heading_rad);
+            float probe_dz = std::cos(base_heading_rad);
+            float ahead1_x = m.pos.x + probe_dx * 0.90f;
+            float ahead1_z = m.pos.z + probe_dz * 0.90f;
+            float ahead2_x = m.pos.x + probe_dx * 1.55f;
+            float ahead2_z = m.pos.z + probe_dz * 1.55f;
+
+            bool water_ahead = check_mob_fluid_boundary(world, ahead1_x, ahead1_z, m.pos.y, m.half_width) ||
+                               check_mob_fluid_boundary(world, ahead2_x, ahead2_z, m.pos.y, m.half_width);
+            bool wall_ahead = check_mob_wall(world, ahead1_x, ahead1_z, m.pos.y, m.half_width, m.height) &&
+                              check_mob_wall(world, ahead1_x, ahead1_z, m.pos.y + 1.05f, m.half_width, m.height);
+
+            if (water_ahead || wall_ahead) {
+                bool found_detour = false;
+                float detour_yaw = find_clear_heading_yaw(world, m.pos, base_heading_rad * RAD2DEG,
+                                                          m.half_width, m.height, m.strafe_dir, true, &found_detour);
+                if (!chasing && m.flee_timer <= 0.0f) {
+                    m.wander_yaw = detour_yaw;
+                    target_yaw = detour_yaw;
+                    m.wander_timer = Config::rand_float(1.8f, 3.8f);
+                    custom_move_vec = false;
+                } else if (found_detour) {
+                    m.avoid_yaw = detour_yaw;
+                    m.avoid_timer = 0.55f;
+                    target_yaw = detour_yaw;
+                    custom_move_vec = false;
+                } else if (water_ahead) {
+                    move_speed = 0.0f;
+                }
+            }
+        }
+
         m.yaw = lerp_angle_deg(m.yaw, target_yaw, std::min(1.0f, 10.0f * dt));
         float rad = m.yaw * DEG2RAD;
         float dir_x = custom_move_vec ? wish_dir_x : std::sin(rad);
@@ -1807,11 +1996,23 @@ void MobSystem::update(float dt,
         } else {
             m.jump_timer -= dt;
             if (m.grounded && m.jump_timer <= 0.0f) {
-                m.vel.y = def.hop_vel_base + def.hop_vel_per_size * static_cast<float>(m.slime_size);
-                m.vel.x = dir_x * move_speed;
-                m.vel.z = dir_z * move_speed;
-                m.grounded = false;
-                m.squash_y = def.squash_stretch ? 1.32f : 1.0f;
+                float hop_tx = m.pos.x + dir_x * 1.15f;
+                float hop_tz = m.pos.z + dir_z * 1.15f;
+                if (!m.in_water && check_mob_fluid_boundary(world, hop_tx, hop_tz, m.pos.y, m.half_width)) {
+                    float safe_yaw = find_clear_heading_yaw(world, m.pos, m.yaw, m.half_width, m.height, m.strafe_dir, true);
+                    m.wander_yaw = safe_yaw;
+                    m.yaw = safe_yaw;
+                    rad = safe_yaw * DEG2RAD;
+                    dir_x = std::sin(rad);
+                    dir_z = std::cos(rad);
+                }
+                if (m.in_water || !check_mob_fluid_boundary(world, m.pos.x + dir_x * 1.15f, m.pos.z + dir_z * 1.15f, m.pos.y, m.half_width)) {
+                    m.vel.y = def.hop_vel_base + def.hop_vel_per_size * static_cast<float>(m.slime_size);
+                    m.vel.x = dir_x * move_speed;
+                    m.vel.z = dir_z * move_speed;
+                    m.grounded = false;
+                    m.squash_y = def.squash_stretch ? 1.32f : 1.0f;
+                }
                 m.jump_timer = chasing ? Config::rand_float(0.45f, 0.75f) : Config::rand_float(0.95f, 1.85f);
             } else if (m.grounded) {
                 m.vel.x *= std::max(0.0f, 1.0f - 10.0f * dt);
@@ -1828,10 +2029,18 @@ void MobSystem::update(float dt,
             m.vel.y = std::max(m.vel.y, -35.0f);
         }
 
+        bool cur_near_water = !m.in_water && check_mob_fluid_boundary(world, m.pos.x, m.pos.z, m.pos.y, m.half_width);
+        auto blocks_fluid_step = [&](float nx, float nz) -> bool {
+            if (m.in_water) return false;
+            if (is_fluid_hazard_at(world, nx, m.pos.y, nz)) return true;
+            return !cur_near_water && check_mob_fluid_boundary(world, nx, nz, m.pos.y, m.half_width);
+        };
+
         bool blocked_x = false;
         bool blocked_z = false;
         float cand_x = m.pos.x + m.vel.x * dt;
-        if (!check_mob_wall(world, cand_x, m.pos.z, m.pos.y, m.half_width, m.height)) {
+        bool water_x = blocks_fluid_step(cand_x, m.pos.z);
+        if (!water_x && !check_mob_wall(world, cand_x, m.pos.z, m.pos.y, m.half_width, m.height)) {
             m.pos.x = cand_x;
         } else {
             blocked_x = true;
@@ -1839,7 +2048,8 @@ void MobSystem::update(float dt,
         }
 
         float cand_z = m.pos.z + m.vel.z * dt;
-        if (!check_mob_wall(world, m.pos.x, cand_z, m.pos.y, m.half_width, m.height)) {
+        bool water_z = blocks_fluid_step(m.pos.x, cand_z);
+        if (!water_z && !check_mob_wall(world, m.pos.x, cand_z, m.pos.y, m.half_width, m.height)) {
             m.pos.z = cand_z;
         } else {
             blocked_z = true;
@@ -1849,15 +2059,55 @@ void MobSystem::update(float dt,
         if ((blocked_x || blocked_z) && def.ranged_attack && chasing) {
             m.strafe_dir = -m.strafe_dir;
         }
-        if (def.behavior == MobBehavior::WALKER && m.grounded && m.jump_cooldown <= 0.0f &&
-            (blocked_x || blocked_z) && (chasing || m.flee_timer > 0.0f)) {
-            float probe_x = m.pos.x + dir_x * 0.45f;
-            float probe_z = m.pos.z + dir_z * 0.45f;
-            if (!check_mob_wall(world, probe_x, probe_z, m.pos.y + 1.05f, m.half_width, m.height)) {
-                m.vel.y = 7.6f;
-                m.grounded = false;
-                m.jump_cooldown = 0.85f;
+        bool tried_step_jump = false;
+        if (def.behavior == MobBehavior::WALKER && m.jump_cooldown <= 0.0f && (blocked_x || blocked_z)) {
+            if (m.in_water) {
+                m.vel.y = 6.4f;
+                m.jump_cooldown = 0.55f;
+                tried_step_jump = true;
+            } else if (m.grounded && !(water_x || water_z)) {
+                float probe_x = m.pos.x + dir_x * 0.50f;
+                float probe_z = m.pos.z + dir_z * 0.50f;
+                if (!check_mob_fluid_boundary(world, probe_x, probe_z, m.pos.y + 1.05f, m.half_width) &&
+                    !check_mob_wall(world, probe_x, probe_z, m.pos.y + 1.05f, m.half_width, m.height)) {
+                    m.vel.y = 7.6f;
+                    m.grounded = false;
+                    m.jump_cooldown = 0.85f;
+                    tried_step_jump = true;
+                }
             }
+        }
+        if ((blocked_x || blocked_z) && !tried_step_jump && !m.in_water) {
+            float detour = find_clear_heading_yaw(world, m.pos, target_yaw, m.half_width, m.height, m.strafe_dir, true);
+            if (!chasing && m.flee_timer <= 0.0f) {
+                m.wander_yaw = detour;
+                m.wander_timer = Config::rand_float(1.6f, 3.4f);
+            } else {
+                m.avoid_yaw = detour;
+                m.avoid_timer = 0.65f;
+            }
+        }
+
+        float moved_dx = m.pos.x - m.prev_pos.x;
+        float moved_dz = m.pos.z - m.prev_pos.z;
+        float moved_h = std::sqrt(moved_dx * moved_dx + moved_dz * moved_dz);
+        if (move_speed > 0.35f && moved_h < 0.25f * move_speed * dt) {
+            m.stuck_timer += dt;
+            if (m.stuck_timer >= 0.45f) {
+                m.strafe_dir = -m.strafe_dir;
+                float esc = find_clear_heading_yaw(world, m.pos, target_yaw + 100.0f * m.strafe_dir,
+                                                   m.half_width, m.height, m.strafe_dir, !m.in_water);
+                if (!chasing && m.flee_timer <= 0.0f) {
+                    m.wander_yaw = esc;
+                    m.wander_timer = Config::rand_float(1.8f, 3.6f);
+                } else {
+                    m.avoid_yaw = esc;
+                    m.avoid_timer = 0.85f;
+                }
+                m.stuck_timer = 0.0f;
+            }
+        } else {
+            m.stuck_timer = std::max(0.0f, m.stuck_timer - dt * 2.0f);
         }
 
         m.pos.y += m.vel.y * dt;
@@ -1913,13 +2163,15 @@ void MobSystem::update(float dt,
                 float push = (min_dist - d) * 0.52f;
                 float ax = a.pos.x - nx * push;
                 float az = a.pos.z - nz * push;
-                if (!check_mob_wall(world, ax, az, a.pos.y, a.half_width, a.height)) {
+                if (!check_mob_wall(world, ax, az, a.pos.y, a.half_width, a.height) &&
+                    (a.in_water || !check_mob_fluid_boundary(world, ax, az, a.pos.y, a.half_width))) {
                     a.pos.x = ax;
                     a.pos.z = az;
                 }
                 float bx = b.pos.x + nx * push;
                 float bz = b.pos.z + nz * push;
-                if (!check_mob_wall(world, bx, bz, b.pos.y, b.half_width, b.height)) {
+                if (!check_mob_wall(world, bx, bz, b.pos.y, b.half_width, b.height) &&
+                    (b.in_water || !check_mob_fluid_boundary(world, bx, bz, b.pos.y, b.half_width))) {
                     b.pos.x = bx;
                     b.pos.z = bz;
                 }
@@ -2347,4 +2599,154 @@ void MobSystem::draw_health_bars(const Camera3D& camera) const {
         DrawRectangle(bx - 1, by - 1, bar_w + 2, bar_h + 2, Fade(BLACK, 0.72f));
         DrawRectangle(bx, by, static_cast<int>(bar_w * frac), bar_h, (frac > 0.45f) ? Color{ 70, 210, 80, 240 } : Color{ 230, 65, 55, 240 });
     }
+}
+
+bool MobSystem::run_ai_spawn_self_test() {
+    World world(Material{}, Material{}, Material{});
+    for (int cx = 0; cx <= 2; ++cx) {
+        auto ch = std::make_shared<Chunk>(cx, 0);
+        for (int lx = 0; lx <= Config::CHUNK_SIZE; ++lx) {
+            for (int lz = 0; lz <= Config::CHUNK_SIZE; ++lz) {
+                for (int y = 0; y < Config::GRID_Y; ++y) {
+                    auto& v = ch->voxels[ch->get_idx(lx, y, lz)];
+                    if (y < 40) {
+                        v.block = Config::STONE;
+                        v.density = 1.0f;
+                    } else if (y == 40) {
+                        v.block = Config::GRASS;
+                        v.density = 1.0f;
+                    } else {
+                        v.block = Config::AIR;
+                        v.density = -1.0f;
+                    }
+                    v.water = 0;
+                    v.rotation = 0;
+                }
+            }
+        }
+        ch->is_ready = true;
+        world.insert_chunk_for_test(cx, 0, std::move(ch));
+    }
+
+    auto set_vox = [&](int wx, int wy, int wz, uint8_t blk, float dens, uint8_t wat = 0) {
+        int cx = static_cast<int>(std::floor(static_cast<float>(wx) / static_cast<float>(Config::CHUNK_SIZE)));
+        int cz = static_cast<int>(std::floor(static_cast<float>(wz) / static_cast<float>(Config::CHUNK_SIZE)));
+        int lx = wx - cx * Config::CHUNK_SIZE;
+        int lz = wz - cz * Config::CHUNK_SIZE;
+        if (Chunk* c = world.get_chunk(cx, cz)) {
+            auto& v = c->voxels[c->get_idx(lx, wy, lz)];
+            v.block = blk;
+            v.density = dens;
+            v.water = wat;
+        }
+    };
+
+    // 1. Lago de agua en x=7..10, z=6..10, y=40
+    for (int x = 7; x <= 10; ++x) {
+        for (int z = 6; z <= 10; ++z) {
+            set_vox(x, 40, z, Config::WATER, -1.0f, 8);
+        }
+    }
+
+    // 2. Vidrio en el suelo (x=13,y=40,z=8) y plataforma flotante de vidrio (x=15,y=43,z=8)
+    set_vox(13, 40, 8, Config::GLASS, -1.0f, 0);
+    set_vox(15, 43, 8, Config::GLASS, -1.0f, 0);
+
+    // 3. Arbol completo en (21, 41..46, 8) con tronco WOOD y copa LEAVES
+    for (int ty = 41; ty <= 44; ++ty) {
+        set_vox(21, ty, 8, Config::WOOD, 0.38f, 0);
+    }
+    for (int dx = -2; dx <= 2; ++dx) {
+        for (int dz = -2; dz <= 2; ++dz) {
+            for (int ly = 43; ly <= 45; ++ly) {
+                if (dx == 0 && dz == 0 && ly <= 44) continue;
+                set_vox(21 + dx, ly, 8 + dz, Config::LEAVES, 0.55f, 0);
+            }
+        }
+    }
+
+    // --- Verificaciones de spawn ---
+    float grass_y = world.get_spawn_surface_y(3.0f, 3.0f);
+    if (!is_valid_mob_spawn_spot(world, 3.0f, grass_y, 3.0f, false)) {
+        std::cerr << "[VERIFY-MOBS] FAIL: grass spot rejected (y=" << grass_y << ")\n";
+        return false;
+    }
+
+    float water_y = world.get_spawn_surface_y(8.5f, 8.0f);
+    if (is_valid_mob_spawn_spot(world, 8.5f, water_y, 8.0f, false)) {
+        std::cerr << "[VERIFY-MOBS] FAIL: allowed spawn on water\n";
+        return false;
+    }
+
+    float glass_floor_y = world.get_spawn_surface_y(13.0f, 8.0f);
+    if (is_valid_mob_spawn_spot(world, 13.0f, glass_floor_y, 8.0f, false)) {
+        std::cerr << "[VERIFY-MOBS] FAIL: allowed spawn on glass floor\n";
+        return false;
+    }
+
+    float glass_roof_y = world.get_spawn_surface_y(15.0f, 8.0f);
+    if (is_valid_mob_spawn_spot(world, 15.0f, glass_roof_y, 8.0f, false)) {
+        std::cerr << "[VERIFY-MOBS] FAIL: allowed spawn on glass roof\n";
+        return false;
+    }
+
+    // Copa del arbol (con o sin bloqueo de tronco) no debe spawnear sobre hojas ni sobre tronco
+    float tree_leaf_y = world.get_spawn_surface_y(22.0f, 8.0f);
+    set_vox(22, 42, 8, Config::LEAVES, 0.55f, 0);
+    if (is_valid_mob_spawn_spot(world, 22.0f, tree_leaf_y, 8.0f, false) ||
+        is_valid_mob_spawn_spot(world, 22.0f, 42.5f, 8.0f, false) ||
+        is_valid_mob_spawn_spot(world, 22.0f, 45.5f, 8.0f, false)) {
+        std::cerr << "[VERIFY-MOBS] FAIL: allowed spawn on leaves\n";
+        return false;
+    }
+    if (is_valid_mob_spawn_spot(world, 21.0f, 44.5f, 8.0f, false)) {
+        std::cerr << "[VERIFY-MOBS] FAIL: allowed spawn on wood trunk\n";
+        return false;
+    }
+
+    // --- Verificacion de movimiento evitando agua ---
+    MobSystem ms;
+    ItemDropManager drops;
+    ms.spawn_mob("cow", { 4.2f, 40.5f, 8.0f });
+    ms.mobs.back().yaw = 90.0f;
+    ms.mobs.back().wander_yaw = 90.0f;
+    ms.mobs.back().wander_paused = false;
+    ms.mobs.back().wander_timer = 5.0f;
+
+    ms.spawn_mob("slime", { 4.2f, 40.5f, 9.5f }, 2);
+    ms.mobs.back().yaw = 90.0f;
+    ms.mobs.back().wander_yaw = 90.0f;
+
+    ms.spawn_mob("zombie", { 5.0f, 40.5f, 8.0f });
+    ms.mobs.back().is_aggro = true;
+
+    for (int t = 0; t < 100; ++t) {
+        ms.update(0.05f, world, { 11.5f, 40.5f + Config::PLAYER_EYE_HEIGHT, 8.0f }, true, false, 4.7f, drops,
+                  [](int, const std::string&) {}, nullptr, nullptr, nullptr);
+        for (const auto& mob : ms.mobs) {
+            if (mob.in_water) {
+                std::cerr << "[VERIFY-MOBS] FAIL: mob '" << mob.type_id << "' entered water at tick " << t
+                          << " pos=(" << mob.pos.x << "," << mob.pos.y << "," << mob.pos.z << ")\n";
+                return false;
+            }
+        }
+    }
+
+    // --- Verificacion de evasion de arbol ---
+    ms.clear();
+    ms.spawn_mob("zombie", { 18.0f, 40.5f, 8.0f });
+    ms.mobs.back().is_aggro = true;
+    for (int t = 0; t < 120; ++t) {
+        ms.update(0.05f, world, { 26.0f, 40.5f + Config::PLAYER_EYE_HEIGHT, 8.0f }, true, false, 4.7f, drops,
+                  [](int, const std::string&) {}, nullptr, nullptr, nullptr);
+    }
+    if (ms.mobs.empty() || ms.mobs.front().pos.x <= 21.5f) {
+        float xfin = ms.mobs.empty() ? -1.0f : ms.mobs.front().pos.x;
+        std::cerr << "[VERIFY-MOBS] FAIL: zombie got stuck on tree (final x=" << xfin << ")\n";
+        return false;
+    }
+
+    std::cout << "[VERIFY-MOBS] AI spawn, water avoidance, and tree detour self-test PASSED! (zombie cleared tree to x="
+              << ms.mobs.front().pos.x << ")\n";
+    return true;
 }

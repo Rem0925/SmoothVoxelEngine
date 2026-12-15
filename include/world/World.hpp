@@ -76,6 +76,10 @@ public:
     float get_spawn_surface_y(float x, float z);
     
     Chunk* get_chunk(int cx, int cz);
+    void insert_chunk_for_test(int cx, int cz, std::shared_ptr<Chunk> ch) {
+        std::lock_guard<std::mutex> lock(chunks_mutex);
+        chunks[std::make_pair(cx, cz)] = std::move(ch);
+    }
     std::shared_ptr<Chunk> get_chunk_shared(int cx, int cz) {
         std::lock_guard<std::mutex> lock(chunks_mutex);
         auto key = std::make_pair(cx, cz);
