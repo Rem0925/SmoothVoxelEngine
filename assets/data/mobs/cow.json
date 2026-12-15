@@ -36,9 +36,9 @@
     "texture": "",
     "mesh_model": "assets/models/cow.obj",
     "palette": {
-      "coat": [244, 240, 232, 255],
-      "spot": [58, 58, 64, 255],
-      "hoof": [56, 52, 54, 255]
+      "coat": [244, 239, 224, 255],
+      "spot": [59, 61, 65, 255],
+      "hoof": [61, 51, 44, 255]
     },
     "groups": [
       {

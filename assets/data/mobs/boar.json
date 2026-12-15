@@ -33,14 +33,14 @@
     { "type": "item", "item": "leather", "min": 1, "max": 1, "chance": 0.45 }
   ],
   "model": {
-    "texture": "assets/minecraft/textures/entity/boar.png",
+    "texture": "assets/textures/entity/boar.png",
     "mesh_model": "assets/models/boar.obj",
     "palette": {
       "hide": [255, 255, 255, 255],
       "mane": [255, 255, 255, 255],
       "snout": [255, 255, 255, 255],
-      "tusk": [245, 239, 228, 255],
-      "hoof": [61, 50, 43, 255]
+      "tusk": [244, 239, 224, 255],
+      "hoof": [61, 51, 44, 255]
     },
     "groups": [
       {

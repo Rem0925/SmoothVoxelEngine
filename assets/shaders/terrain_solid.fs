@@ -23,6 +23,7 @@ uniform float rainFactor;
 uniform vec3 dynLightPos;
 uniform vec3 dynLightColor;
 uniform float dynLightRadius;
+uniform int pixelArtMode;
 
 // Color de salida
 out vec4 finalColor;
@@ -36,6 +37,49 @@ vec4 samplePixelAA(sampler2D tex, vec2 uvRaw, vec2 grid) {
     vec2 cellIdx = floor(cellUV);
     vec2 localUV = cellUV - cellIdx;
     vec2 tilePixels = max(floor(texSize / g + 0.5), vec2(1.0));
+    ivec2 maxLocal = ivec2(tilePixels) - ivec2(1);
+    ivec2 tileOrigin = ivec2(floor(cellIdx * tilePixels + 0.5));
+
+    if (pixelArtMode == 1) {
+        ivec2 nearest = clamp(ivec2(floor(localUV * tilePixels)), ivec2(0), maxLocal);
+        vec4 crisp = texelFetch(tex, tileOrigin + nearest, 0);
+
+        // Filtrado intra-tile adaptativo en distancia media/lejana: mantiene texturas
+        // nitidas de cerca pero elimina el parpadeo/aliasing de 1 px en hojas y ladrillos lejanos.
+        vec2 fw = fwidth(uvRaw * texSize);
+        float fpSize = max(fw.x, fw.y);
+        float boxMix = smoothstep(1.6, 4.5, fpSize);
+        float farMix = smoothstep(14.0, 42.0, viewDist) * 0.65;
+        float filterMix = max(boxMix, farMix);
+        if (filterMix > 0.001) {
+            vec2 centerP = localUV * tilePixels;
+            vec2 r = clamp(vec2(fpSize * 0.25), vec2(0.75), tilePixels * 0.30);
+            ivec2 b00 = clamp(ivec2(floor(centerP + vec2(-r.x, -r.y))), ivec2(0), maxLocal);
+            ivec2 b10 = clamp(ivec2(floor(centerP + vec2( r.x, -r.y))), ivec2(0), maxLocal);
+            ivec2 b01 = clamp(ivec2(floor(centerP + vec2(-r.x,  r.y))), ivec2(0), maxLocal);
+            ivec2 b11 = clamp(ivec2(floor(centerP + vec2( r.x,  r.y))), ivec2(0), maxLocal);
+            vec4 boxAvg = 0.25 * (
+                texelFetch(tex, tileOrigin + b00, 0) +
+                texelFetch(tex, tileOrigin + b10, 0) +
+                texelFetch(tex, tileOrigin + b01, 0) +
+                texelFetch(tex, tileOrigin + b11, 0)
+            );
+            vec4 filtered = mix(crisp, boxAvg, boxMix);
+            if (farMix > 0.001) {
+                ivec2 q1 = clamp(ivec2(tilePixels * 0.25), ivec2(0), maxLocal);
+                ivec2 q3 = clamp(ivec2(tilePixels * 0.75), ivec2(0), maxLocal);
+                vec4 tileAvg = 0.25 * (
+                    texelFetch(tex, tileOrigin + ivec2(q1.x, q1.y), 0) +
+                    texelFetch(tex, tileOrigin + ivec2(q3.x, q1.y), 0) +
+                    texelFetch(tex, tileOrigin + ivec2(q1.x, q3.y), 0) +
+                    texelFetch(tex, tileOrigin + ivec2(q3.x, q3.y), 0)
+                );
+                filtered = mix(filtered, tileAvg, farMix);
+            }
+            return filtered;
+        }
+        return crisp;
+    }
 
     vec2 p = localUV * tilePixels - 0.5;
     vec2 ip = floor(p);
@@ -43,18 +87,31 @@ vec4 samplePixelAA(sampler2D tex, vec2 uvRaw, vec2 grid) {
     vec2 fw = clamp(fwidth(uvRaw * texSize), vec2(1e-4), vec2(1.0));
     vec2 w = clamp((fp - 0.5) / fw + 0.5, 0.0, 1.0);
 
-    ivec2 maxLocal = ivec2(tilePixels) - ivec2(1);
     ivec2 c00 = clamp(ivec2(ip), ivec2(0), maxLocal);
     ivec2 c10 = clamp(ivec2(ip) + ivec2(1, 0), ivec2(0), maxLocal);
     ivec2 c01 = clamp(ivec2(ip) + ivec2(0, 1), ivec2(0), maxLocal);
     ivec2 c11 = clamp(ivec2(ip) + ivec2(1, 1), ivec2(0), maxLocal);
-    ivec2 tileOrigin = ivec2(floor(cellIdx * tilePixels + 0.5));
 
     vec4 t00 = texelFetch(tex, tileOrigin + c00, 0);
     vec4 t10 = texelFetch(tex, tileOrigin + c10, 0);
     vec4 t01 = texelFetch(tex, tileOrigin + c01, 0);
     vec4 t11 = texelFetch(tex, tileOrigin + c11, 0);
-    return mix(mix(t00, t10, w.x), mix(t01, t11, w.x), w.y);
+    vec4 sharp = mix(mix(t00, t10, w.x), mix(t01, t11, w.x), w.y);
+
+    // Promedio intra-tile a larga distancia para frenar el parpadeo lejano sin sangrado de atlas
+    float farMix = smoothstep(20.0, 56.0, viewDist) * 0.72;
+    if (farMix > 0.001) {
+        ivec2 q1 = clamp(ivec2(tilePixels * 0.25), ivec2(0), maxLocal);
+        ivec2 q3 = clamp(ivec2(tilePixels * 0.75), ivec2(0), maxLocal);
+        vec4 avg = 0.25 * (
+            texelFetch(tex, tileOrigin + ivec2(q1.x, q1.y), 0) +
+            texelFetch(tex, tileOrigin + ivec2(q3.x, q1.y), 0) +
+            texelFetch(tex, tileOrigin + ivec2(q1.x, q3.y), 0) +
+            texelFetch(tex, tileOrigin + ivec2(q3.x, q3.y), 0)
+        );
+        return mix(sharp, avg, farMix);
+    }
+    return sharp;
 }
 
 // 1. Hash 3D sin ramas en espacio de mundo para eliminar saltos por ejes en pendientes a 45 grados
@@ -126,7 +183,7 @@ void main()
         float noiseOffset = (noise - 0.5) * 0.6;
         float edgeVal = (baseWeight + noiseOffset) - 0.5;
         float edgeAA = clamp(fwidth(edgeVal) * 1.25, 0.004, 0.020);
-        float blendFactor = smoothstep(-edgeAA, edgeAA, edgeVal);
+        float blendFactor = (pixelArtMode == 1) ? step(0.0, edgeVal) : smoothstep(-edgeAA, edgeAA, edgeVal);
 
         blendedTex = mix(texSecondary, texPrimary, blendFactor);
         vec3 tintPri = (outFoliageFlags.x > 0.5) ? fragColor.rgb : vec3(1.0);
@@ -140,8 +197,14 @@ void main()
     float diff = max(dot(surfNormal, lightDir), 0.0);
     float backFill = max(dot(surfNormal, -lightDir), 0.0) * 0.38;
     float hemi = surfNormal.y * 0.5 + 0.5;
-    float sunFacetShade = 0.72 + 0.28 * max(diff, backFill * 0.55 + hemi * 0.35);
-    sunFacetShade = mix(sunFacetShade, 0.78 + 0.14 * hemi, rf * 0.75);
+    float toonDiff = (pixelArtMode == 1)
+        ? (step(0.17, diff) * 0.55 + step(0.61, diff) * 0.45)
+        : (smoothstep(0.12, 0.22, diff) * 0.55 + smoothstep(0.56, 0.66, diff) * 0.45);
+    float toonFill = (pixelArtMode == 1)
+        ? (step(0.45, hemi) * 0.28 + step(0.14, backFill) * 0.12)
+        : (smoothstep(0.25, 0.65, hemi) * 0.28 + backFill * 0.35);
+    float sunFacetShade = 0.64 + 0.36 * max(toonDiff, toonFill);
+    sunFacetShade = mix(sunFacetShade, 0.76 + 0.16 * smoothstep(0.25, 0.75, hemi), rf * 0.75);
 
     // 1. Luz Solar modulada por el ciclo día/noche con respuesta perceptual suave y nubosidad
     float sunAltitude = clamp(sunDir.y * 1.2 + 0.3, 0.05, 1.0) * (1.0 - rf * 0.45);
@@ -161,21 +224,48 @@ void main()
     float caveShade = 0.92 + 0.05 * hemi;
     float facetShade = mix(caveShade, sunFacetShade, directLight);
 
-    // 3. Luz Total Combinada (con rebote hemisférico suave en cuevas)
-    float ambientCave = 0.155 + 0.025 * hemi;
+    // 3. Luz Total Combinada (en pixelArtMode usa 6 escalones limpios con piso nocturno legible)
+    float ambientCave = (pixelArtMode == 1) ? (0.18 + 0.025 * hemi) : (0.155 + 0.025 * hemi);
     float voxelLight = clamp(max(max(sunLight, totalBlockLight), ambientCave), 0.0, 1.0);
+    if (pixelArtMode == 1) {
+        voxelLight = clamp(floor(voxelLight * 6.0 + 0.5) / 6.0, 0.18, 1.0);
+    } else {
+        float vl = voxelLight * 5.0;
+        voxelLight = clamp((floor(vl) + smoothstep(0.30, 0.70, fract(vl))) / 5.0, 0.16, 1.0);
+    }
 
     // 4. Oclusión Ambiental
     float ao = (fragLightAO.x > 0.01) ? fragLightAO.x : 1.0;
+    if (pixelArtMode == 1) {
+        ao = floor(ao * 2.0 + 0.5) / 2.0;
+    }
 
     // 5. Iluminación final modulada
     float lighting = facetShade * mix(0.65, 1.0, ao) * voxelLight;
 
-    // Tinte cálido para antorchas, rebote de cielo y tinte nublado en lluvia (preservando luz dinámica/antorchas)
+    // Punto medio estetico en pixelArtMode: conserva sombra fria / sol calido sutil y saturacion viva
+    // sobre texturas de 128 colores sin romper la legibilidad nocturna.
     vec3 torchWarmth = mix(vec3(1.0, 0.95, 0.85), dynLightColor, clamp(dynLight * 1.35, 0.0, 1.0));
-    vec3 shadowSkyBounce = mix(vec3(0.88, 0.94, 1.04), vec3(1.0), clamp(sunLight * 1.8 + totalBlockLight, 0.0, 1.0));
-    vec3 rainTint = mix(vec3(1.0), vec3(0.84, 0.90, 0.98), rf * 0.65);
-    vec3 finalTint = mix(blockColor * shadowSkyBounce * rainTint, blockColor * torchWarmth, clamp(totalBlockLight, 0.0, 0.55));
+    vec3 finalTint;
+    if (pixelArtMode == 1) {
+        vec3 shadowSkyBounce = mix(vec3(0.91, 0.95, 1.05), vec3(1.0), clamp(sunLight * 1.8 + totalBlockLight, 0.0, 1.0));
+        vec3 rainTintPA = mix(vec3(1.0), vec3(0.88, 0.93, 1.00), rf * 0.55);
+        finalTint = mix(blockColor * shadowSkyBounce * rainTintPA, blockColor * torchWarmth, clamp(totalBlockLight, 0.0, 0.50));
+
+        float litBand = clamp(max(sunLight * (0.45 + 0.55 * diff), totalBlockLight), 0.0, 1.0);
+        finalTint *= mix(vec3(0.91, 0.95, 1.05), vec3(1.04, 1.02, 0.96), smoothstep(0.22, 0.68, litBand));
+        float texLuma = dot(blendedTex.rgb, vec3(0.2126, 0.7152, 0.0722));
+        blendedTex.rgb = mix(vec3(texLuma), blendedTex.rgb, mix(1.08, 0.92, rf));
+    } else {
+        vec3 shadowSkyBounce = mix(vec3(0.88, 0.94, 1.04), vec3(1.0), clamp(sunLight * 1.8 + totalBlockLight, 0.0, 1.0));
+        vec3 rainTint = mix(vec3(1.0), vec3(0.84, 0.90, 0.98), rf * 0.65);
+        finalTint = mix(blockColor * shadowSkyBounce * rainTint, blockColor * torchWarmth, clamp(totalBlockLight, 0.0, 0.55));
+
+        float litBand = clamp(max(sunLight * (0.45 + 0.55 * diff), totalBlockLight), 0.0, 1.0);
+        finalTint *= mix(vec3(0.85, 0.91, 1.08), vec3(1.06, 1.03, 0.95), smoothstep(0.22, 0.68, litBand));
+        float texLuma = dot(blendedTex.rgb, vec3(0.2126, 0.7152, 0.0722));
+        blendedTex.rgb = mix(vec3(texLuma), blendedTex.rgb, mix(1.12, 0.92, rf));
+    }
 
     // Apply vertex color, lighting, and diffuse
     vec4 colorNoAlpha = vec4(finalTint * lighting, 1.0);

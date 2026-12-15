@@ -143,6 +143,8 @@ struct MobDefinition {
     std::string texture_path;
     Texture2D texture = { 0 };
     bool has_texture = false;
+    int egg_tex_x = -1;
+    int egg_tex_y = -1;
 
     std::string mesh_model_path;
     std::shared_ptr<ArticulatedModel> mesh_model;
@@ -162,11 +164,12 @@ struct MobDefinition {
 
 namespace MobRegistry {
     bool load_all(const std::string& mobs_dir = "assets/data/mobs");
-    void load_textures(const std::string& pack_path = "");
+    void load_textures();
     void unload_textures();
 
     int find(const std::string& id_or_alias);
     const std::vector<MobDefinition>& all();
+    std::vector<MobDefinition>& all_mutable();
     const MobDefinition& get(int index);
     bool run_self_test();
 }

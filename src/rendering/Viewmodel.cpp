@@ -2,6 +2,7 @@
 #include "rendering/ArticulatedMesh.hpp"
 #include "ui/UI.hpp"
 #include "core/Config.hpp"
+#include "data/MobRegistry.hpp"
 #include "gameplay/ItemModel3D.hpp"
 #include "rlgl.h"
 #if defined(_WIN32)
@@ -322,6 +323,7 @@ void DrawFirstPersonViewmodel(
 
     uint8_t held_block = AIR;
     uint8_t held_item = 255;
+    int held_mob_egg = -1;
     Config::ToolType held_tool_type = Config::TOOL_COUNT;
     Config::ToolTier held_tool_tier = Config::TIER_COUNT;
     bool holding_tool = false;
@@ -346,6 +348,8 @@ void DrawFirstPersonViewmodel(
                         break;
                     }
                 }
+            } else if (s.id == 253) {
+                held_mob_egg = ui.resolve_mob_spawn_id(s);
             } else if (s.id != AIR && Config::BLOCKS.count(s.id)) {
                 held_block = s.id;
                 holding_block = true;
@@ -527,6 +531,14 @@ void DrawFirstPersonViewmodel(
                 Vector3 item_scale = { 0.19f, 0.19f, 0.19f };
                 ItemModel3D::get().draw_item(held_item, item_pos, item_rot, item_scale, tint);
             }
+        }
+        else if (held_mob_egg >= 0) {
+            unsigned char c_egg = (unsigned char)(255 * light);
+            Color tint = { c_egg, c_egg, c_egg, 255 };
+            Vector3 egg_pos = { 0.068f, 0.086f, 0.168f };
+            Vector3 egg_rot = { -16.0f, -68.0f, 8.0f };
+            Vector3 egg_scale = { 0.19f, 0.19f, 0.19f };
+            ItemModel3D::get().draw_mob_egg(held_mob_egg, egg_pos, egg_rot, egg_scale, tint);
         }
         else if (holding_block && held_block != AIR && Config::BLOCKS.count(held_block)) {
             const auto& bt = Config::BLOCKS.at(held_block);
@@ -814,25 +826,15 @@ static SkinUV MakeSkinUV(int px, int py, int pw, int ph) {
 }
 
 static Texture2D s_player_tex = { 0 };
-static std::string s_player_skin_pack_path;
 static ArticulatedModel s_player_art_model;
 static bool s_player_art_loaded = false;
 static bool s_player_art_ok = false;
 
-static bool HasCustomPlayerSkinPack() {
-    if (s_player_skin_pack_path.empty()) return false;
-    return std::filesystem::exists(s_player_skin_pack_path + "/assets/minecraft/textures/entity/player.png");
-}
-
 static const ArticulatedModel* GetPlayerArticulatedModel() {
     if (!s_player_art_loaded) {
         s_player_art_loaded = true;
-        if (!HasCustomPlayerSkinPack()) {
-            if (std::filesystem::exists("assets/models/player.obj")) {
-                s_player_art_ok = ArticulatedMeshLoader::load_obj("assets/models/player.obj", s_player_art_model);
-            } else {
-                s_player_art_ok = false;
-            }
+        if (std::filesystem::exists("assets/models/player.obj")) {
+            s_player_art_ok = ArticulatedMeshLoader::load_obj("assets/models/player.obj", s_player_art_model);
         } else {
             s_player_art_ok = false;
         }
@@ -843,16 +845,8 @@ static const ArticulatedModel* GetPlayerArticulatedModel() {
 static Texture2D GetPlayerSkinTexture() {
     if (s_player_tex.id != 0) return s_player_tex;
 
-    std::string load_path;
-    if (!s_player_skin_pack_path.empty()) {
-        std::string pack_candidate = s_player_skin_pack_path + "/assets/minecraft/textures/entity/player.png";
-        if (std::filesystem::exists(pack_candidate)) load_path = pack_candidate;
-    }
-    if (load_path.empty() && std::filesystem::exists("assets/minecraft/textures/entity/player.png")) {
-        load_path = "assets/minecraft/textures/entity/player.png";
-    }
-    if (!load_path.empty()) {
-        s_player_tex = LoadTexture(load_path.c_str());
+    if (std::filesystem::exists("assets/textures/entity/player.png")) {
+        s_player_tex = LoadTexture("assets/textures/entity/player.png");
         if (s_player_tex.id > 0) {
             SetTextureFilter(s_player_tex, TEXTURE_FILTER_POINT);
             SetTextureWrap(s_player_tex, TEXTURE_WRAP_CLAMP);
@@ -1017,8 +1011,7 @@ static Texture2D GetPlayerSkinTexture() {
     return s_player_tex;
 }
 
-void ReloadPlayerSkinTexture(const std::string& pack_path) {
-    s_player_skin_pack_path = pack_path;
+void ReloadPlayerSkinTexture() {
     if (s_player_tex.id != 0 && IsWindowReady()) {
         UnloadTexture(s_player_tex);
     }
@@ -1201,6 +1194,7 @@ void DrawThirdPersonPlayer(
 
     uint8_t held_block = AIR;
     uint8_t held_item = 255;
+    int held_mob_egg = -1;
     Config::ToolType held_tool_type = Config::TOOL_COUNT;
     Config::ToolTier held_tool_tier = Config::TIER_COUNT;
     bool holding_tool = false, holding_item = false, holding_block = false;
@@ -1218,13 +1212,15 @@ void DrawThirdPersonPlayer(
                 for (auto& [iid, itype] : Config::ITEMS) {
                     if (itype.name == s.name) { held_item = iid; holding_item = true; break; }
                 }
+            } else if (s.id == 253) {
+                held_mob_egg = ui.resolve_mob_spawn_id(s);
             } else if (s.id != AIR && Config::BLOCKS.count(s.id)) {
                 held_block = s.id;
                 holding_block = true;
             }
         }
     }
-    bool holding_any = holding_tool || holding_item || holding_block;
+    bool holding_any = holding_tool || holding_item || holding_block || (held_mob_egg >= 0);
 
     rlPushMatrix();
         rlTranslatef(p.feet_pos.x, p.feet_pos.y, p.feet_pos.z);
@@ -1424,6 +1420,9 @@ void DrawThirdPersonPlayer(
                                 ItemModel3D::get().draw_item(held_item,
                                                              { 0.0f, -0.01f, 0.11f }, { 12.0f, -72.0f, 10.0f }, { 0.25f, 0.25f, 0.25f }, itint);
                             }
+                        } else if (held_mob_egg >= 0) {
+                            ItemModel3D::get().draw_mob_egg(held_mob_egg,
+                                                            { 0.0f, -0.01f, 0.11f }, { 12.0f, -72.0f, 10.0f }, { 0.25f, 0.25f, 0.25f }, itint);
                         } else if (holding_block && Config::BLOCKS.count(held_block)) {
                             const auto& bt = Config::BLOCKS.at(held_block);
                             if (bt.transparent && Config::is_plant_block(held_block)) {

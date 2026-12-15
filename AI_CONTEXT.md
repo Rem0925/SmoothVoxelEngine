@@ -21,7 +21,7 @@ SmoothVoxelEngine/
 │   │   ├── ChunkCodec.hpp           # Compresion binaria sin perdida SVE1 (SoA + RLE) y --verify-codec
 │   │   ├── DatabaseIO.hpp           # Lectura/escritura asincrona SQLite WAL + indice de chunks y contenedores
 │   │   ├── MobRegistry.hpp          # Registro data-driven por mob (assets/data/mobs/*.json) + --verify-mobs
-│   │   └── ResourcePackManager.hpp  # Atlas dinamico de bloques/items y soporte de resource packs MC
+│   │   └── TextureAtlasManager.hpp  # Atlas dinamico de bloques/items y texturas base desde assets/textures/
 │   ├── gameplay/
 │   │   ├── CommandHandler.hpp       # Interprete de comandos (/tp, /time, /give, /summon, /reloadmobs, /killmobs, /rd, /chunks)
 │   │   ├── ItemDrop.hpp             # Entidades 3D caidas con fisica, flotacion, stacking y magnetismo
@@ -50,7 +50,6 @@ SmoothVoxelEngine/
 │   │   ├── MenuManager.hpp          # Maquina de estados entre menus de titulo y pausa
 │   │   ├── MenuOptions.hpp          # Configuracion persistente (distancia de renderizado en settings.json)
 │   │   ├── MenuPause.hpp            # Menu de pausa in-game + Guardar y volver al menu principal
-│   │   ├── MenuResourcePacks.hpp    # Selector de paquetes de recursos
 │   │   ├── MenuTheme.hpp            # Paleta de colores y helpers UI compartidos
 │   │   ├── MenuWorlds.hpp           # Selector y creador de mundos con semilla configurable (worlds/*/world.json)
 │   │   └── UI.hpp                   # Hotbar, inventario, crafting, cofres, hornos y HUD de supervivencia
@@ -133,7 +132,7 @@ Nota de shaders/assets: el ejecutable lee desde su directorio de trabajo (`build
 *   **Fixed Timestep + Render Libre:** Simulacion de fisicas, hornos, minado, drops y ciclo dia/noche a **20 TPS** con sub-pasos fisicos deterministas de `25ms` e interpolacion por frame (`partial_ticks`).
 *   **Distancia de Renderizado Dinamica (`2..24` chunks):** Configurable desde Opciones (persistido en `settings.json`) o chat (`/rd <N>`), con culling por frustum, pre-pase Z de fluidos y ordenamiento front-to-back.
 *   **Menu Principal y Selector de Mundos (`MenuMain`, `MenuWorlds`, `MenuManager`):**
-    *   Al iniciar, la aplicacion abre en `MENU_MAIN` con un panorama 3D rotatorio real de 360° (`assets/panorama/panorama_0..5.png`, regenerable con `--capture-panorama`), titulo flotante estilo Minecraft y botones *Un Jugador*, *Opciones...* (que contiene *Paquetes de Recursos*) y *Salir del Juego*.
+    *   Al iniciar, la aplicacion abre en `MENU_MAIN` con un panorama 3D rotatorio real de 360° (`assets/panorama/panorama_0..5.png`, regenerable con `--capture-panorama`), titulo flotante estilo Minecraft y botones *Un Jugador*, *Opciones...* y *Salir del Juego*.
     *   `worlds/<carpeta>/world.json` almacena `name`, `seed` y `last_played`; los mundos antiguos sin `world.json` (ej. `worlds/world1`) conservan `DEFAULT_WORLD_SEED = 414432`.
     *   La pantalla *Crear Nuevo Mundo* acepta semilla numerica, textual (hash FNV-1a estilo Minecraft) o aleatoria.
     *   `Config::WORLD_SEED` es mutable en tiempo de ejecucion y `reseed_global_noise(seed)` reinicializa `PerlinNoise3D g_perlin_gen` al abrir cada mundo.

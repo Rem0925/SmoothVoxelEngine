@@ -1,5 +1,7 @@
 #include "ui/UI.hpp"
+#include "data/MobRegistry.hpp"
 #include <algorithm>
+#include <cctype>
 
 using namespace Config;
 
@@ -42,6 +44,9 @@ void UI::cancel_drag() {
                     if (drag_item.id == 254) {
                         int iid = resolve_item_id(drag_item);
                         if (iid >= 0) add_item((uint8_t)iid, drag_item.count);
+                    } else if (drag_item.id == 253) {
+                        int mid = resolve_mob_spawn_id(drag_item);
+                        if (mid >= 0) add_mob_spawn(mid, drag_item.count);
                     } else if (drag_item.id != Config::AIR) {
                         add_resource(drag_item.id, drag_item.count);
                     }
@@ -53,6 +58,9 @@ void UI::cancel_drag() {
                 if (drag_item.id == 254) {
                     int iid = resolve_item_id(drag_item);
                     if (iid >= 0) add_item((uint8_t)iid, drag_item.count);
+                } else if (drag_item.id == 253) {
+                    int mid = resolve_mob_spawn_id(drag_item);
+                    if (mid >= 0) add_mob_spawn(mid, drag_item.count);
                 } else if (drag_item.id != Config::AIR) {
                     add_resource(drag_item.id, drag_item.count);
                 }
@@ -202,6 +210,112 @@ void UI::add_item(uint8_t item_id, int count) {
     }
 }
 
+void UI::add_mob_spawn(int mob_def_idx, int count) {
+    if (count <= 0) return;
+    const auto& defs = MobRegistry::all();
+    if (mob_def_idx < 0 || mob_def_idx >= (int)defs.size()) return;
+    const auto& def = defs[mob_def_idx];
+    std::string ename = "Generar " + (def.name.empty() ? def.id : def.name);
+
+    for (int i = 1; i < 10; i++) {
+        if (slots[i].id == 253 && slots[i].name == ename && slots[i].count < 64) {
+            int add = std::min(64 - slots[i].count, count);
+            slots[i].count += add;
+            count -= add;
+            if (count <= 0) return;
+        }
+    }
+    for (size_t i = 0; i < storage.size(); i++) {
+        if (storage[i].id == 253 && storage[i].name == ename && storage[i].count < 64) {
+            int add = std::min(64 - storage[i].count, count);
+            storage[i].count += add;
+            count -= add;
+            if (count <= 0) return;
+        }
+    }
+    for (int i = 1; i < 10; i++) {
+        if (slots[i].count == 0) {
+            int add = std::min(64, count);
+            slots[i] = { 253, ename, add };
+            count -= add;
+            if (count <= 0) return;
+        }
+    }
+    for (size_t i = 0; i < storage.size(); i++) {
+        if (storage[i].count == 0) {
+            int add = std::min(64, count);
+            storage[i] = { 253, ename, add };
+            count -= add;
+            if (count <= 0) return;
+        }
+    }
+}
+
+int UI::resolve_mob_spawn_id(const InventorySlot& s) const {
+    if (s.id != 253 || s.name.empty()) return -1;
+    const auto& defs = MobRegistry::all();
+    for (int i = 0; i < (int)defs.size(); ++i) {
+        std::string expected = "Generar " + (defs[i].name.empty() ? defs[i].id : defs[i].name);
+        if (s.name == expected || s.name == defs[i].id || s.name == defs[i].name) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+void UI::give_or_select_block(uint8_t block_id) {
+    if (block_id == Config::AIR || !Config::BLOCKS.count(block_id)) return;
+    for (int i = 1; i < 10; ++i) {
+        if (slots[i].id == block_id && slots[i].count > 0) {
+            selected_slot = i;
+            return;
+        }
+    }
+    int target_slot = (selected_slot >= 1 && selected_slot <= 9) ? selected_slot : 1;
+    for (int i = 1; i < 10; ++i) {
+        if (slots[i].count == 0) {
+            target_slot = i;
+            break;
+        }
+    }
+    slots[target_slot] = { block_id, Config::BLOCKS.at(block_id).name, 1 };
+    selected_slot = target_slot;
+}
+
+void UI::give_or_select_mob_egg(int mob_def_idx) {
+    const auto& defs = MobRegistry::all();
+    if (mob_def_idx < 0 || mob_def_idx >= (int)defs.size()) return;
+    std::string ename = "Generar " + (defs[mob_def_idx].name.empty() ? defs[mob_def_idx].id : defs[mob_def_idx].name);
+    for (int i = 1; i < 10; ++i) {
+        if (slots[i].id == 253 && slots[i].name == ename && slots[i].count > 0) {
+            selected_slot = i;
+            return;
+        }
+    }
+    int target_slot = (selected_slot >= 1 && selected_slot <= 9) ? selected_slot : 1;
+    for (int i = 1; i < 10; ++i) {
+        if (slots[i].count == 0) {
+            target_slot = i;
+            break;
+        }
+    }
+    slots[target_slot] = { 253, ename, 1 };
+    selected_slot = target_slot;
+}
+
+void UI::clear_all_items() {
+    for (int i = 1; i < (int)slots.size(); ++i) {
+        slots[i] = { Config::AIR, "", 0 };
+    }
+    for (auto& s : storage) {
+        s = { Config::AIR, "", 0 };
+    }
+    tool_inventory.clear();
+    selected_tool_idx = -1;
+    trash_slot = ChestSlot();
+    cancel_drag();
+}
+
 int UI::resolve_item_id(const InventorySlot& s) const {
     if (s.id != 254) return -1;
     for (const auto& [iid, itype] : Config::ITEMS) {
@@ -284,6 +398,7 @@ bool UI::remove_block(uint8_t block_id, int count) {
 }
 
 void UI::consume_held_item() {
+    if (creative_mode) return;
     if (selected_slot > 0 && selected_slot < (int)slots.size()) {
         slots[selected_slot].count--;
         if (slots[selected_slot].count <= 0) {
@@ -384,6 +499,15 @@ std::string UI::build_tool_tooltip(Config::ToolType type, Config::ToolTier tier,
 std::string UI::build_slot_tooltip(const InventorySlot& s) const {
     if (s.count <= 0) return "";
     std::string out = s.name + " (x" + std::to_string(s.count) + ")";
+    if (s.id == 253) {
+        int mid = resolve_mob_spawn_id(s);
+        if (mid >= 0) {
+            const auto& def = MobRegistry::get(mid);
+            out += TextFormat("\n%s | %d HP", def.hostile ? "Hostil" : "Pasivo", def.health);
+            out += "\nClic Izq en el mundo para invocar";
+        }
+        return out;
+    }
     int heal = get_slot_heal_amount(s);
     if (heal > 0) {
         if (heal % 2 == 0) {

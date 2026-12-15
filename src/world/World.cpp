@@ -221,9 +221,11 @@ struct Frustum {
     FrustumPlane planes[6];
 };
 
-static Frustum extract_camera_frustum(Camera3D camera) {
+static Frustum extract_camera_frustum(Camera3D camera, float aspect_override = 0.0f) {
     Matrix view = MatrixLookAt(camera.position, camera.target, camera.up);
-    float aspect = (float)GetScreenWidth() / (float)GetScreenHeight();
+    float aspect = (aspect_override > 0.0f)
+        ? aspect_override
+        : ((float)GetScreenWidth() / (float)std::max(1, GetScreenHeight()));
     if (aspect <= 0.0f) aspect = 16.0f / 9.0f;
     Matrix proj = MatrixPerspective(camera.fovy * DEG2RAD, aspect, 0.05f, Config::get_fog_end() + 24.0f);
     Matrix m = MatrixMultiply(view, proj);
@@ -340,10 +342,10 @@ static inline void emit_gpu_buf_masked(const GpuChunkBuf& b, uint8_t sub_mask, i
     flush_run();
 }
 
-void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode) {
+void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode, float aspect_override) {
     rlDrawRenderBatchActive();
 
-    Frustum frustum = extract_camera_frustum(camera);
+    Frustum frustum = extract_camera_frustum(camera, aspect_override);
     Matrix matMVP = MatrixMultiply(rlGetMatrixModelview(), rlGetMatrixProjection());
     float max_draw_dist = Config::get_fog_end() + 24.0f;
     float max_draw_dist_sq = max_draw_dist * max_draw_dist;
@@ -546,6 +548,15 @@ void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode) {
 
     // Pass 2: Plants & Cutout Foliage/Glass (mat_plants enlazado una sola vez)
     bind_pass_material(mat_plants, matMVP, WHITE);
+    static unsigned int cached_plants_shader_id = 0;
+    static int is_plant_pass_loc = -1;
+    if (cached_plants_shader_id != mat_plants.shader.id) {
+        cached_plants_shader_id = mat_plants.shader.id;
+        is_plant_pass_loc = GetShaderLocation(mat_plants.shader, "isPlantPass");
+    }
+    int plant_pass_flag = 1;
+    if (is_plant_pass_loc >= 0) rlSetUniform(is_plant_pass_loc, &plant_pass_flag, SHADER_UNIFORM_INT, 1);
+
     float plants_dist = Config::get_plants_draw_distance();
     float near_trans = std::min(32.0f, Config::get_fog_end());
     float near_trans_sq = near_trans * near_trans;
@@ -558,6 +569,9 @@ void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode) {
             emit_gpu_buf_masked(bp, v.sub_mask, draw_calls);
         }
     }
+
+    plant_pass_flag = 0;
+    if (is_plant_pass_loc >= 0) rlSetUniform(is_plant_pass_loc, &plant_pass_flag, SHADER_UNIFORM_INT, 1);
 
     size_t first_far_idx = visible.size();
     for (size_t i = 0; i < visible.size(); ++i) {
@@ -842,6 +856,7 @@ uint8_t World::get_rotation(int wx, int wy, int wz) {
 
 void World::set_block(int wx, int wy, int wz, uint8_t type, uint8_t rotation) {
     if (wy < 0 || wy >= GRID_Y) return;
+    edit_serial.fetch_add(1, std::memory_order_relaxed);
     uint8_t prev_block = get_block(wx, wy, wz);
     
     int cx = std::floor((float)wx / CHUNK_SIZE);
@@ -1072,6 +1087,7 @@ void hammer_density_brush(const std::vector<float>& before, std::vector<float>& 
 
 bool World::set_density(int wx, int wy, int wz, float density, uint8_t new_solid_block) {
     if (wy < 0 || wy >= GRID_Y) return false;
+    edit_serial.fetch_add(1, std::memory_order_relaxed);
     int cx = std::floor((float)wx / CHUNK_SIZE);
     int cz = std::floor((float)wz / CHUNK_SIZE);
     int lx = wx - cx * CHUNK_SIZE;
@@ -1233,17 +1249,41 @@ float World::sample_density_trilinear(float x, float y, float z) const {
 }
 
 float World::get_spawn_surface_y(float x, float z) {
-    int ix = (int)std::floor(x);
-    int iz = (int)std::floor(z);
-    // Escanear de arriba hacia abajo para encontrar la superficie del suelo
+    int ix = static_cast<int>(std::floor(x + 0.5f));
+    int iz = static_cast<int>(std::floor(z + 0.5f));
+    // Escanear de arriba hacia abajo ignorando follaje/plantas para hallar suelo real (o detectar vidrio/agua)
     for (int y = Config::GRID_Y - 3; y >= 2; --y) {
         uint8_t b = get_block(ix, y, iz);
-        if (b != Config::AIR && !Config::is_fluid_block(b)) {
-            return (float)y + 1.0f;
+        if (b == Config::LEAVES || Config::is_plant_block(b)) {
+            continue;
         }
-        float d = sample_density_trilinear(x, (float)y, z);
+        if (Config::is_fluid_block(b) || get_water_level(ix, y, iz) > 0) {
+            return static_cast<float>(y) + 0.5f;
+        }
+        if (b != Config::AIR && Config::BLOCKS.count(b)) {
+            const auto& bt = Config::BLOCKS.at(b);
+            if (bt.shape != Config::SHAPE_TERRAIN) {
+                return static_cast<float>(y) + 0.5f;
+            }
+            float d_here = sample_density_trilinear(x, static_cast<float>(y), z);
+            if (d_here >= Config::ISO_SURFACE) {
+                float lo = static_cast<float>(y);
+                float hi = static_cast<float>(y) + 1.0f;
+                for (int it = 0; it < 6; ++it) {
+                    float mid = (lo + hi) * 0.5f;
+                    if (sample_density_trilinear(x, mid, z) >= Config::ISO_SURFACE) lo = mid;
+                    else hi = mid;
+                }
+                return (lo + hi) * 0.5f;
+            }
+            return static_cast<float>(y) + 0.5f;
+        }
+        float d = sample_density_trilinear(x, static_cast<float>(y), z);
         if (d >= Config::ISO_SURFACE) {
-            return (float)y + 0.5f;
+            uint8_t b_above = get_block(ix, std::min(Config::GRID_Y - 1, y + 1), iz);
+            uint8_t b_below = get_block(ix, std::max(0, y - 1), iz);
+            if (b_above == Config::LEAVES || b_below == Config::LEAVES) continue;
+            return static_cast<float>(y) + 0.5f;
         }
     }
     return 60.0f;

@@ -14,6 +14,8 @@ struct DebugOverlayParams {
     float day_time;
     bool show_chunks;
     bool spectator_mode;
+    bool creative_mode;
+    bool is_flying;
     bool ray_hit_valid;
     Vector3 target_solid;
     Vector3 target_empty;

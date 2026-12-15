@@ -42,20 +42,20 @@
     { "type": "block", "block": "torch", "min": 1, "max": 1, "chance": 0.22 }
   ],
   "model": {
-    "texture": "assets/minecraft/textures/entity/zombie.png",
+    "texture": "assets/textures/entity/zombie.png",
     "mesh_model": "assets/models/zombie.obj",
     "scale_by_half_width": false,
     "squash_stretch": false,
     "palette": {
       "skin": [255, 255, 255, 255],
-      "skin_dark": [224, 240, 224, 255],
-      "moss": [235, 255, 236, 255],
-      "hair": [46, 56, 54, 255],
-      "eye_glow": [236, 255, 138, 255],
+      "skin_dark": [230, 241, 227, 255],
+      "moss": [247, 247, 232, 255],
+      "hair": [44, 51, 53, 255],
+      "eye_glow": [226, 253, 145, 255],
       "rag": [255, 255, 255, 255],
-      "shawl": [224, 206, 188, 255],
+      "shawl": [227, 209, 195, 255],
       "pants": [255, 255, 255, 255],
-      "boot": [158, 106, 58, 255]
+      "boot": [156, 104, 55, 255]
     },
     "groups": [
       {

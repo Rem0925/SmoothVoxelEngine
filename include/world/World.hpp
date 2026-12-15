@@ -46,12 +46,15 @@ public:
     Material mat_water;
     Material mat_water_depth = { 0 };
     FluidSimulator fluid_sim;
+    // Se incrementa con cada edicion explicita del mundo (minar/colocar/esculpir).
+    std::atomic<uint64_t> edit_serial{0};
     
     World(Material solid, Material plants, Material water);
     ~World();
 
     void update(Vector3 player_pos);
-    void draw(Camera3D camera, bool cam_underwater = false, bool spectator_mode = false);
+    void draw(Camera3D camera, bool cam_underwater = false, bool spectator_mode = false,
+              float aspect_override = 0.0f);
     void save_all();
     void stop_simulation();
 
@@ -73,6 +76,10 @@ public:
     float get_spawn_surface_y(float x, float z);
     
     Chunk* get_chunk(int cx, int cz);
+    void insert_chunk_for_test(int cx, int cz, std::shared_ptr<Chunk> ch) {
+        std::lock_guard<std::mutex> lock(chunks_mutex);
+        chunks[std::make_pair(cx, cz)] = std::move(ch);
+    }
     std::shared_ptr<Chunk> get_chunk_shared(int cx, int cz) {
         std::lock_guard<std::mutex> lock(chunks_mutex);
         auto key = std::make_pair(cx, cz);

@@ -98,11 +98,14 @@ void DrawCelestialScene(Camera3D camera, float day_time, float light_intensity,
     float day_r = 255.0f - 125.0f * rf;
     float day_g = 255.0f - 120.0f * rf;
     float day_b = 255.0f - 106.0f * rf;
-    const float night_r = 30.0f, night_g = 36.0f, night_b = 54.0f; // Gris azulado tenue
+    // Azul pizarra nocturno iluminado por la luna (mantiene silueta y capas visibles sobre #0E121C)
+    float night_r = 94.0f - 18.0f * rf;
+    float night_g = 112.0f - 20.0f * rf;
+    float night_b = 148.0f - 24.0f * rf;
     unsigned char cloud_r = (unsigned char)std::clamp((int)(night_r + (day_r - night_r) * cloud_day), 0, 255);
     unsigned char cloud_g = (unsigned char)std::clamp((int)(night_g + (day_g - night_g) * cloud_day), 0, 255);
     unsigned char cloud_b = (unsigned char)std::clamp((int)(night_b + (day_b - night_b) * cloud_day), 0, 255);
-    float cloud_alpha_max = (220.0f + 32.0f * rf) * (0.60f + 0.40f * cloud_day);
+    float cloud_alpha_max = (220.0f + 32.0f * rf) * (0.85f + 0.15f * cloud_day);
     rlPushMatrix();
         rlTranslatef(camera.position.x, 250.0f, camera.position.z);
         rlRotatef(90, 1, 0, 0);

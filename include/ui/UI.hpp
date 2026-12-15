@@ -57,6 +57,8 @@ public:
     int selected_slot = 0;
     int selected_tool_idx = 0;               // indice en tool_inventory para slot 0
     int hammer_mode = 0;                     // Martillo: 0 = Aplanar, 1 = Densidad / Suavizar
+    bool creative_mode = false;              // Modo Creativo (estilo Minecraft)
+    bool creative_catalog_open = false;      // Bedrock: true = menu bloques/items/mobs + hotbar; false = inventario completo
     bool is_open = false;
     bool hide_crosshair = false;
     UIMode mode = UI_MODE_CLOSED;
@@ -79,10 +81,13 @@ public:
 
     // Papelera: guarda el ultimo item descartado; se borra al colocar otro encima
     ChestSlot trash_slot;
+    double last_trash_click_time = -10.0;
 
-    // Crafteo & Filtros
+    // Crafteo, Creativo & Filtros
     int craft_category = 0;                  // 0=Todos, 1=Herramientas, 2=Materiales, 3=Disponibles
     int craft_scroll_offset = 0;             // scroll para panel de crafting
+    int creative_tab = 0;                    // 0=Bloques, 1=Items, 2=Herramientas, 3=Mobs
+    int creative_scroll_offset = 0;          // scroll para catalogo creativo
     std::string tooltip_text = "";
 
     struct PickupToast {
@@ -135,12 +140,17 @@ public:
     void cycle_tool(int direction);     // rueda del mouse en slot 0
     void cycle_block(int direction);    // rueda del mouse en slots 1-9
 
-    // Bloques/Items
+    // Bloques/Items/Huevos de Mobs
     void add_resource(uint8_t block_type, int count = 1);
     void add_item(uint8_t item_id, int count = 1);
+    void add_mob_spawn(int mob_def_idx, int count = 1);
     bool has_item(uint8_t item_id, int count = 1) const;
     int count_item(uint8_t item_id) const;
     int resolve_item_id(const InventorySlot& s) const;
+    int resolve_mob_spawn_id(const InventorySlot& s) const;
+    void give_or_select_block(uint8_t block_id);
+    void give_or_select_mob_egg(int mob_def_idx);
+    void clear_all_items();
     bool remove_item(uint8_t item_id, int count = 1);
     int count_block(uint8_t block_id) const;
     bool remove_block(uint8_t block_id, int count = 1);
@@ -156,11 +166,16 @@ public:
     void draw_block_icon(uint8_t block_id, int x, int y, int size);
     void draw_tool_icon(Config::ToolType type, Config::ToolTier tier, int x, int y, int size);
     void draw_item_icon(uint8_t item_id, int x, int y, int size);
+    void draw_mob_egg_icon(int mob_def_idx, int x, int y, int size);
+    static void get_mob_egg_colors(const std::string& mob_id, Color& out_shell, Color& out_spots);
 
 private:
     void draw_hotbar();
     void draw_tool_hud();
     void draw_inventory_panel();
+    void draw_creative_catalog_panel(int cat_x, int cat_y, int cat_w, int cat_h, int mouse_x, int mouse_y, bool is_l_click, bool is_r_click, bool is_shift);
+    void draw_trash_slot(int trash_x, int trash_y, int slot_size, int mouse_x, int mouse_y, bool is_l_click);
+    void draw_hotbar_row_section(int px, int hb_y, int mouse_x, int mouse_y, bool is_l_click, bool is_r_click, bool is_shift);
     void draw_crafting_table_panel();
     void draw_chest_panel();
     void draw_furnace_panel();

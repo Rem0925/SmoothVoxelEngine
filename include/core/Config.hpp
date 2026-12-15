@@ -50,6 +50,10 @@ namespace Config {
     inline bool DYNAMIC_HAND_LIGHT = true;
     inline bool POSTPROCESS_ENABLED = true;
 
+    // Pixel art 3D (texel splatting fijo a 320px, F7). El Toon Shader es fijo.
+    inline constexpr int PIXEL_ART_PROBE_RES = 320;
+    inline bool PIXEL_ART_ENABLED = true;
+
     inline float get_fog_end() {
         return static_cast<float>(RENDER_DISTANCE * CHUNK_SIZE);
     }
@@ -231,8 +235,7 @@ namespace Config {
         TIER_COUNT
     };
 
-    // ===================== ATLAS DE TEXTURAS (Configurable dinamicamente) =====================
-    inline bool USING_RESOURCE_PACK = false;
+    // ===================== ATLAS DE TEXTURAS =====================
     inline int TILES_ATLAS_COLS = 9;
     inline int TILES_ATLAS_ROWS = 10;
     inline int ITEMS_ATLAS_COLS = 7;

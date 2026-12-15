@@ -103,4 +103,4 @@ void DrawChestMini3D(
     Color tint
 );
 
-void ReloadPlayerSkinTexture(const std::string& pack_path = "");
+void ReloadPlayerSkinTexture();

@@ -32,14 +32,14 @@
 #include "ui/MenuMain.hpp"
 #include "ui/MenuWorlds.hpp"
 #include "ui/MenuOptions.hpp"
-#include "ui/MenuResourcePacks.hpp"
 #include "ui/KenneyUI.hpp"
-#include "data/ResourcePackManager.hpp"
+#include "data/TextureAtlasManager.hpp"
 #include "rendering/Raycast.hpp"
 #include "rendering/Skybox.hpp"
 #include "rendering/Viewmodel.hpp"
 #include "rendering/BlockHighlight.hpp"
 #include "rendering/CelestialRenderer.hpp"
+#include "rendering/PixelArtRenderer.hpp"
 #include "rendering/ChunkDebugDraw.hpp"
 #include "rendering/CozyParticles.hpp"
 #include "ui/DebugOverlay.hpp"
@@ -93,7 +93,8 @@ int main(int argc, char** argv) {
     std::string cli_capture_mobs_out = "capture_mobs.png";
     std::string cli_capture_hand_out;
     std::string cli_capture_held_dir;
-    std::string cli_pack_path;
+    bool cli_capture_pixelart = false;
+    std::string cli_capture_pixelart_dir = "capture_pixelart";
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--gpu-info") {
@@ -127,8 +128,11 @@ int main(int argc, char** argv) {
         } else if (arg.rfind("--capture-held=", 0) == 0) {
             cli_capture_mobs = true;
             cli_capture_held_dir = arg.substr(15);
-        } else if (arg.rfind("--pack=", 0) == 0) {
-            cli_pack_path = arg.substr(7);
+        } else if (arg == "--capture-pixelart") {
+            cli_capture_pixelart = true;
+        } else if (arg.rfind("--capture-pixelart=", 0) == 0) {
+            cli_capture_pixelart = true;
+            cli_capture_pixelart_dir = arg.substr(19);
         } else if (arg.rfind("--backend=", 0) == 0) {
             backend_pref = GpuContext::parse_backend_pref(arg.substr(10));
         }
@@ -138,7 +142,9 @@ int main(int argc, char** argv) {
         return ChunkCodec::run_self_test() ? 0 : 1;
     }
     if (cli_verify_mobs) {
-        return MobRegistry::run_self_test() ? 0 : 1;
+        BlockRegistry::load_all("assets/data");
+        if (!MobRegistry::run_self_test()) return 1;
+        return MobSystem::run_ai_spawn_self_test() ? 0 : 1;
     }
     if (cli_verify_trees) {
         BlockRegistry::load_all("assets/data");
@@ -471,6 +477,9 @@ int main(int argc, char** argv) {
     } else if (cli_capture_mobs) {
         SetConfigFlags(FLAG_WINDOW_HIDDEN);
         InitWindow(1280, 720, "Smooth Voxel Engine Mob Capture");
+    } else if (cli_capture_pixelart) {
+        SetConfigFlags(FLAG_WINDOW_HIDDEN);
+        InitWindow(1280, 720, "Smooth Voxel Engine PixelArt Capture");
     } else {
         InitWindow(1280, 720, "Smooth Voxel Engine C++");
     }
@@ -490,16 +499,9 @@ int main(int argc, char** argv) {
     BlockRegistry::load_all("assets/data");
     MobRegistry::load_textures();
     MenuOptions::load_settings();
-    
-    ResourcePackManager res_pack;
-    res_pack.build_defaults(".");
-    if (!cli_pack_path.empty()) {
-        if (res_pack.apply_pack(cli_pack_path)) {
-            std::cout << "[ResourcePack] Applied pack: " << cli_pack_path << std::endl;
-        } else {
-            std::cerr << "[ResourcePack] Failed to apply pack: " << cli_pack_path << std::endl;
-        }
-    }
+
+    TextureAtlasManager texture_atlas;
+    texture_atlas.load_all("assets/textures");
 
     GpuMarchingCubes gpu_mc;
     if (gpu_ok && gpu_ctx.summary().tier == GpuTier::FullGpuCompute && !cli_cpu_meshing) {
@@ -512,17 +514,17 @@ int main(int argc, char** argv) {
     } else {
         gpu_label += " | MC: CPU";
     }
-    
-    Texture2D spritesheet = res_pack.get_tiles_atlas();
-    Texture2D spritesheet_items = res_pack.get_items_atlas();
-    
-    Texture2D tex_sun = res_pack.get_sun();
-    Texture2D tex_moon = res_pack.get_moon();
-    Texture2D tex_clouds = res_pack.get_clouds();
-    Texture2D sky_side = res_pack.get_sky_side();
-    Texture2D sky_top = res_pack.get_sky_top();
-    Texture2D sky_bottom = res_pack.get_sky_bottom();
-    
+
+    Texture2D spritesheet = texture_atlas.get_tiles_atlas();
+    Texture2D spritesheet_items = texture_atlas.get_items_atlas();
+
+    Texture2D tex_sun = texture_atlas.get_sun();
+    Texture2D tex_moon = texture_atlas.get_moon();
+    Texture2D tex_clouds = texture_atlas.get_clouds();
+    Texture2D sky_side = texture_atlas.get_sky_side();
+    Texture2D sky_top = texture_atlas.get_sky_top();
+    Texture2D sky_bottom = texture_atlas.get_sky_bottom();
+
 
     Shader terrainSolidShader = LoadShader("assets/shaders/terrain.vs", "assets/shaders/terrain_solid.fs");
     Shader terrainPlantsShader = LoadShader("assets/shaders/terrain.vs", "assets/shaders/terrain.fs");
@@ -530,7 +532,7 @@ int main(int argc, char** argv) {
     Shader waterDepthShader = LoadShader("assets/shaders/water_depth.vs", "assets/shaders/water_depth.fs");
     Shader skyboxShader = LoadShader("assets/shaders/skybox.vs", "assets/shaders/skybox.fs");
     Shader postProcessShader = LoadShader(nullptr, "assets/shaders/postprocess.fs");
-    
+
     int skyboxSunDirLoc = GetShaderLocation(skyboxShader, "sunDir");
     int skyboxViewRotLoc = GetShaderLocation(skyboxShader, "viewRotation");
     int skyboxCamPosLoc = GetShaderLocation(skyboxShader, "cameraPos");
@@ -566,6 +568,10 @@ int main(int argc, char** argv) {
     int ppSunVisLoc = GetShaderLocation(postProcessShader, "sunVisibility");
     int ppRainLoc = GetShaderLocation(postProcessShader, "rainFactor");
     int ppVignetteLoc = GetShaderLocation(postProcessShader, "vignetteStrength");
+    int ppPixelArtLoc = GetShaderLocation(postProcessShader, "pixelArtMode");
+    int ppPixelScaleLoc = GetShaderLocation(postProcessShader, "pixelScale");
+    int ppPaletteLutLoc = GetShaderLocation(postProcessShader, "paletteLut");
+    int ppHasPaletteLutLoc = GetShaderLocation(postProcessShader, "hasPaletteLut");
     RenderTexture2D scene_rt = { 0 };
     auto unload_scene_rt = [&]() {
         if (scene_rt.id != 0) {
@@ -610,15 +616,21 @@ int main(int argc, char** argv) {
         SetTextureFilter(scene_rt.depth, TEXTURE_FILTER_POINT);
         SetTextureWrap(scene_rt.depth, TEXTURE_WRAP_CLAMP);
     };
-    
-    int timeLocSolid = GetShaderLocation(terrainSolidShader, "time");
-    int camPosLocSolid = GetShaderLocation(terrainSolidShader, "cameraPos");
+
+    // Pixel art 3D (texel splatting): sonda fija + splats de mundo.
+    PixelArtRenderer pixel_art;
+    bool pixel_art_init_failed = false;
+
+    int timeLocSolid = GetShaderLocation(terrainSolidShader, "time");    int camPosLocSolid = GetShaderLocation(terrainSolidShader, "cameraPos");
     int timeLocPlants = GetShaderLocation(terrainPlantsShader, "time");
     int camPosLocPlants = GetShaderLocation(terrainPlantsShader, "cameraPos");
+    int pixelArtModeLocSolid = GetShaderLocation(terrainSolidShader, "pixelArtMode");
+    int pixelArtModeLocPlants = GetShaderLocation(terrainPlantsShader, "pixelArtMode");
+    int pixelArtModeLocWater = GetShaderLocation(waterShader, "pixelArtMode");
     int timeLocWater = GetShaderLocation(waterShader, "time");
     int camPosLocWater = GetShaderLocation(waterShader, "cameraPos");
     int timeLocWaterDepth = GetShaderLocation(waterDepthShader, "time");
-    
+
     int fogLocSolid = GetShaderLocation(terrainSolidShader, "fogColor");
     int fogLocPlants = GetShaderLocation(terrainPlantsShader, "fogColor");
     int fogLocWater = GetShaderLocation(waterShader, "fogColor");
@@ -628,7 +640,7 @@ int main(int argc, char** argv) {
     int fogEndLocPlants = GetShaderLocation(terrainPlantsShader, "fogEnd");
     int fogStartLocWater = GetShaderLocation(waterShader, "fogStart");
     int fogEndLocWater = GetShaderLocation(waterShader, "fogEnd");
-    
+
     Material mat_solid = LoadMaterialDefault();
     mat_solid.shader = terrainSolidShader;
     mat_solid.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
@@ -636,11 +648,11 @@ int main(int argc, char** argv) {
         float ag[2] = { static_cast<float>(Config::TILES_ATLAS_COLS), static_cast<float>(Config::TILES_ATLAS_ROWS) };
         SetShaderValue(terrainSolidShader, atlasGridLocSolid, ag, SHADER_UNIFORM_VEC2);
     }
-    
+
     Material mat_plants = LoadMaterialDefault();
     mat_plants.shader = terrainPlantsShader;
     mat_plants.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
-    
+
     Material mat_water = LoadMaterialDefault();
     mat_water.shader = waterShader;
     mat_water.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
@@ -840,6 +852,10 @@ int main(int argc, char** argv) {
                 if (ppSunVisLoc >= 0) SetShaderValue(postProcessShader, ppSunVisLoc, &sun_vis, SHADER_UNIFORM_FLOAT);
                 if (ppRainLoc >= 0) SetShaderValue(postProcessShader, ppRainLoc, &zero_rain, SHADER_UNIFORM_FLOAT);
                 if (ppVignetteLoc >= 0) SetShaderValue(postProcessShader, ppVignetteLoc, &vig_off, SHADER_UNIFORM_FLOAT);
+                int pixel_art_mode_flag = 0;
+                int zero_lut = 0;
+                if (ppPixelArtLoc >= 0) SetShaderValue(postProcessShader, ppPixelArtLoc, &pixel_art_mode_flag, SHADER_UNIFORM_INT);
+                if (ppHasPaletteLutLoc >= 0) SetShaderValue(postProcessShader, ppHasPaletteLutLoc, &zero_lut, SHADER_UNIFORM_INT);
 
                 BeginShaderMode(postProcessShader);
                 if (ppDepthTexLoc >= 0) SetShaderValueTexture(postProcessShader, ppDepthTexLoc, scene_rt.depth);
@@ -1286,8 +1302,694 @@ int main(int argc, char** argv) {
         g_gpu_mc = nullptr;
         gpu_mc.shutdown();
         MobRegistry::unload_textures();
-        ReloadPlayerSkinTexture("");
-        res_pack.cleanup();
+        ReloadPlayerSkinTexture();
+        texture_atlas.cleanup();
+        g_cozy_system.cleanup();
+        KenneyUI::cleanup();
+        AudioManager::get().cleanup();
+        gpu_ctx.shutdown();
+        Chunk::flush_gl_delete_queue(0);
+        CloseWindow();
+        return 0;
+    }
+
+    auto make_sanitize_origin = [](World& w) -> PixelArtRenderer::SanitizeOriginFn {
+        return [&w](Vector3 raw, Vector3 cam_p) -> Vector3 {
+            auto is_solid_pt = [&w](Vector3 pt) -> bool {
+                if (w.sample_density_trilinear(pt.x, pt.y, pt.z) > Config::ISO_SURFACE - 0.08f) return true;
+                const float m = 0.14f;
+                int x0 = static_cast<int>(std::floor(pt.x - m + 0.5f));
+                int x1 = static_cast<int>(std::floor(pt.x + m + 0.5f));
+                int y0 = static_cast<int>(std::floor(pt.y - m + 0.5f));
+                int y1 = static_cast<int>(std::floor(pt.y + m + 0.5f));
+                int z0 = static_cast<int>(std::floor(pt.z - m + 0.5f));
+                int z1 = static_cast<int>(std::floor(pt.z + m + 0.5f));
+                for (int y = y0; y <= y1; ++y) {
+                    for (int z = z0; z <= z1; ++z) {
+                        for (int x = x0; x <= x1; ++x) {
+                            uint8_t b = w.get_block(x, y, z);
+                            if (b != Config::AIR && !Config::is_fluid_block(b) && !Config::is_plant_block(b) &&
+                                Config::BLOCKS.count(b) && Config::BLOCKS.at(b).shape != Config::SHAPE_TERRAIN) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                return false;
+            };
+            if (!is_solid_pt(raw)) return raw;
+            const float ts[3] = { 0.35f, 0.68f, 1.0f };
+            for (float t : ts) {
+                Vector3 cand = Vector3Lerp(raw, cam_p, t);
+                if (!is_solid_pt(cand)) return cand;
+            }
+            return cam_p;
+        };
+    };
+
+    if (cli_capture_pixelart) {
+        db = nullptr;
+        Config::WORLD_SEED = Config::DEFAULT_WORLD_SEED;
+        reseed_global_noise(Config::WORLD_SEED);
+        Config::set_render_distance(6);
+        Config::FOV = 90.0f;
+        Config::PIXEL_ART_ENABLED = true;
+        Config::POSTPROCESS_ENABLED = true;
+        Config::DYNAMIC_HAND_LIGHT = true;
+
+        World cap_world(mat_solid, mat_plants, mat_water);
+        cap_world.mat_water_depth = mat_water_depth;
+        g_world = &cap_world;
+
+        const float stage_cx = -528.0f;
+        const float stage_cz = -92.0f;
+        const int scx = static_cast<int>(std::floor(stage_cx / Config::CHUNK_SIZE));
+        const int scz = static_cast<int>(std::floor(stage_cz / Config::CHUNK_SIZE));
+        auto wait_chunks = [&]() {
+            for (int iter = 0; iter < 1200; ++iter) {
+                cap_world.update({ stage_cx, 72.0f, stage_cz });
+                Chunk::flush_gl_delete_queue(0);
+                bool ready = true;
+                for (int dx = -5; dx <= 5 && ready; ++dx) {
+                    for (int dz = -5; dz <= 5; ++dz) {
+                        Chunk* c = cap_world.get_chunk(scx + dx, scz + dz);
+                        if (!c || !c->is_ready.load() || c->needs_upload.load() || c->is_dirty.load()) {
+                            ready = false;
+                            break;
+                        }
+                    }
+                }
+                if (ready) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            }
+            global_thread_pool.wait_idle();
+            for (int pass = 0; pass < 4; ++pass) {
+                cap_world.update({ stage_cx, 72.0f, stage_cz });
+            }
+        };
+        wait_chunks();
+
+        auto find_ground_y = [&](float wx, float wz) -> float {
+            int ix = static_cast<int>(std::floor(wx));
+            int iz = static_cast<int>(std::floor(wz));
+            int top_block = 62;
+            for (int y = Config::GRID_Y - 12; y >= 24; --y) {
+                uint8_t b = cap_world.get_block(ix, y, iz);
+                if (b == Config::GRASS || b == Config::DIRT || b == Config::SAND || b == Config::STONE || b == Config::GRAVEL) {
+                    top_block = y;
+                    break;
+                }
+            }
+            float lo = static_cast<float>(top_block) - 1.0f;
+            float hi = static_cast<float>(top_block) + 2.5f;
+            for (int step = 0; step < 24; ++step) {
+                float mid = 0.5f * (lo + hi);
+                if (cap_world.sample_density_trilinear(wx, mid, wz) >= Config::ISO_SURFACE) lo = mid;
+                else hi = mid;
+            }
+            return lo;
+        };
+
+        // Despejar una pequena zona frente a la camara y colocar bloques, agua y antorcha para prueba completa
+        const int icx = static_cast<int>(std::floor(stage_cx));
+        const int icz = static_cast<int>(std::floor(stage_cz));
+        float center_g = find_ground_y(stage_cx, stage_cz);
+        int floor_y = static_cast<int>(std::floor(center_g));
+
+        // Limpiar troncos/hojas justo sobre el corredor de camara (-534..-525, -99..-90)
+        for (int wx = icx - 6; wx <= icx + 3; ++wx) {
+            for (int wz = icz - 7; wz <= icz + 2; ++wz) {
+                for (int wy = floor_y + 1; wy <= floor_y + 14; ++wy) {
+                    uint8_t b = cap_world.get_block(wx, wy, wz);
+                    if (b == Config::WOOD || b == Config::BIRCH_WOOD || b == Config::LEAVES) {
+                        cap_world.set_block(wx, wy, wz, Config::AIR);
+                        cap_world.set_density(wx, wy, wz, -1.0f, Config::AIR);
+                    }
+                }
+            }
+        }
+
+        // Pequena plataforma/esquina de bloques (ladrillo de piedra, madera, escalera, antorcha) a la izquierda
+        int struct_y = static_cast<int>(std::round(find_ground_y(static_cast<float>(icx - 3), static_cast<float>(icz - 3))));
+        for (int wx = icx - 4; wx <= icx - 2; ++wx) {
+            for (int wz = icz - 4; wz <= icz - 2; ++wz) {
+                cap_world.set_block(wx, struct_y - 1, wz, Config::STONE);
+                cap_world.set_density(wx, struct_y - 1, wz, 1.0f, Config::STONE);
+                cap_world.set_block(wx, struct_y, wz, Config::STONE_BRICK);
+            }
+        }
+        cap_world.set_block(icx - 4, struct_y + 1, icz - 4, Config::PLANKS_CUBE);
+        cap_world.set_block(icx - 4, struct_y + 2, icz - 4, Config::PLANKS_CUBE);
+        cap_world.set_block(icx - 3, struct_y + 1, icz - 4, Config::STAIRS_WOOD, 2);
+        cap_world.set_block(icx - 3, struct_y + 1, icz - 3, Config::TORCH);
+        cap_world.set_block(icx - 2, struct_y + 1, icz - 2, Config::TALL_GRASS);
+
+        // Pequena poza de agua cerca de la camara para probar espuma/orilla/profundidad
+        int pool_y = static_cast<int>(std::round(find_ground_y(static_cast<float>(icx - 2), static_cast<float>(icz - 6))));
+        for (int wx = icx - 3; wx <= icx - 1; ++wx) {
+            for (int wz = icz - 7; wz <= icz - 5; ++wz) {
+                cap_world.set_block(wx, pool_y - 2, wz, Config::SAND);
+                cap_world.set_density(wx, pool_y - 2, wz, 1.0f, Config::SAND);
+                cap_world.set_block(wx, pool_y - 1, wz, Config::WATER);
+                cap_world.set_density(wx, pool_y - 1, wz, -1.0f, Config::AIR);
+                cap_world.set_block(wx, pool_y, wz, Config::AIR);
+                cap_world.set_density(wx, pool_y, wz, -1.0f, Config::AIR);
+            }
+        }
+        wait_chunks();
+
+        MobSystem cap_mobs;
+        auto add_cap_mob = [&](const std::string& id, float mx, float mz, float yaw, float phase, int sz = 0) {
+            float gy = find_ground_y(mx, mz);
+            if (cap_mobs.spawn_mob(id, { mx, gy, mz }, sz)) {
+                auto& m = cap_mobs.mobs.back();
+                m.yaw = yaw;
+                m.prev_yaw = yaw;
+                m.walk_phase = phase;
+                m.grounded = true;
+            }
+        };
+        add_cap_mob("sheep",  stage_cx - 4.8f, stage_cz - 5.8f,  35.0f, 0.5f);
+        add_cap_mob("deer",   stage_cx - 6.8f, stage_cz - 7.5f,  25.0f, 0.9f);
+        add_cap_mob("zombie", stage_cx - 2.6f, stage_cz - 8.2f,  15.0f, 1.1f);
+        add_cap_mob("slime",  stage_cx - 1.2f, stage_cz - 5.2f,  10.0f, 0.0f, 2);
+
+        UI cap_ui(spritesheet, spritesheet_items);
+        cap_ui.add_tool(Config::TOOL_SWORD, Config::TIER_DIAMOND);
+        cap_ui.selected_slot = 0;
+        cap_ui.selected_tool_idx = 0;
+
+        ViewmodelState cap_vm;
+        cap_vm.prev_slot = 0;
+        cap_vm.prev_tool_idx = 0;
+        cap_vm.equip_anim = 1.0f;
+
+        ItemDropManager cap_drops;
+        float drop_y = find_ground_y(stage_cx - 2.4f, stage_cz - 4.0f) + 0.35f;
+        cap_drops.spawn({ stage_cx - 2.4f, drop_y, stage_cz - 4.0f }, Config::PLANKS_CUBE, false, 1, { 0, 0, 0 }, 0.0f);
+
+        PixelArtRenderer cap_pa;
+        if (!cap_pa.init(Config::PIXEL_ART_PROBE_RES)) {
+            std::cerr << "[CapturePixelArt] Failed to initialize PixelArtRenderer" << std::endl;
+            return 1;
+        }
+
+        const int sw_rt = 1280;
+        const int sh_rt = 720;
+        ensure_scene_rt(sw_rt, sh_rt);
+        RenderTexture2D final_rt = LoadRenderTexture(sw_rt, sh_rt);
+        SetTextureFilter(final_rt.texture, TEXTURE_FILTER_POINT);
+
+        std::filesystem::create_directories(cli_capture_pixelart_dir);
+
+        const float base_eye_y = find_ground_y(stage_cx, stage_cz) + Config::PLAYER_EYE_HEIGHT + 0.55f;
+        const Vector3 base_pos = { stage_cx + 0.35f, base_eye_y, stage_cz + 0.35f };
+        const float base_yaw_deg = -132.0f;  // Mira hacia -X, -Z (colinas, agua, estructura y mobs)
+        const float base_pitch_deg = -10.5f; // Incluye primer plano, highlight y cielo/sol
+
+        auto make_cam = [&](Vector3 pos, float yaw_deg, float pitch_deg, float fovy) -> Camera3D {
+            float yr = yaw_deg * DEG2RAD;
+            float pr = pitch_deg * DEG2RAD;
+            Vector3 fwd = Vector3Normalize({
+                std::cos(pr) * std::cos(yr),
+                std::sin(pr),
+                std::cos(pr) * std::sin(yr)
+            });
+            Camera3D c = { 0 };
+            c.position = pos;
+            c.target = Vector3Add(pos, fwd);
+            c.up = { 0.0f, 1.0f, 0.0f };
+            c.fovy = fovy;
+            c.projection = CAMERA_PERSPECTIVE;
+            return c;
+        };
+
+        uint64_t cap_ticks = 1;
+        float cap_time = 4.0f;
+
+        auto render_and_save = [&](const std::string& filename, const Camera3D& rcam, float day_time, bool use_pixel_mode, float walk_phase, float walk_amt, bool save_png) {
+            Config::PIXEL_ART_ENABLED = use_pixel_mode;
+            cap_time += 0.05f;
+            ++cap_ticks;
+
+            float sun_y = std::sin(day_time);
+            float dayFactor = std::clamp(sun_y * 2.0f + 0.2f, 0.0f, 1.0f);
+            float light_intensity = std::max(0.05f, dayFactor);
+            float fogColorVec[3] = {
+                (1.0f - dayFactor) * 0.01f + dayFactor * (135.0f / 255.0f),
+                (1.0f - dayFactor) * 0.02f + dayFactor * (206.0f / 255.0f),
+                (1.0f - dayFactor) * 0.05f + dayFactor * (235.0f / 255.0f)
+            };
+            float fog_start = Config::get_fog_start();
+            float fog_end = Config::get_fog_end();
+            Color sky_color = {
+                static_cast<unsigned char>(fogColorVec[0] * 255.0f),
+                static_cast<unsigned char>(fogColorVec[1] * 255.0f),
+                static_cast<unsigned char>(fogColorVec[2] * 255.0f),
+                255
+            };
+            float zero_rain = 0.0f;
+            float zero_rad = 0.0f;
+            Vector3 zero_v = { 0.0f, 0.0f, 0.0f };
+            Vector3 warm_c = { 1.0f, 0.86f, 0.58f };
+
+            SetShaderValue(cap_world.mat_solid.shader, timeLocSolid, &cap_time, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(cap_world.mat_solid.shader, camPosLocSolid, &rcam.position, SHADER_UNIFORM_VEC3);
+            SetShaderValue(cap_world.mat_plants.shader, timeLocPlants, &cap_time, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(cap_world.mat_plants.shader, camPosLocPlants, &rcam.position, SHADER_UNIFORM_VEC3);
+            const bool active_pa = use_pixel_mode && cap_pa.ready();
+            int pa_u = active_pa ? 1 : 0;
+            if (pixelArtModeLocSolid >= 0) SetShaderValue(cap_world.mat_solid.shader, pixelArtModeLocSolid, &pa_u, SHADER_UNIFORM_INT);
+            if (pixelArtModeLocPlants >= 0) SetShaderValue(cap_world.mat_plants.shader, pixelArtModeLocPlants, &pa_u, SHADER_UNIFORM_INT);
+            if (pixelArtModeLocWater >= 0) SetShaderValue(cap_world.mat_water.shader, pixelArtModeLocWater, &pa_u, SHADER_UNIFORM_INT);
+            SetShaderValue(cap_world.mat_water.shader, timeLocWater, &cap_time, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(cap_world.mat_water.shader, camPosLocWater, &rcam.position, SHADER_UNIFORM_VEC3);
+            SetShaderValue(cap_world.mat_water_depth.shader, timeLocWaterDepth, &cap_time, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(cap_world.mat_solid.shader, fogLocSolid, fogColorVec, SHADER_UNIFORM_VEC3);
+            SetShaderValue(cap_world.mat_plants.shader, fogLocPlants, fogColorVec, SHADER_UNIFORM_VEC3);
+            SetShaderValue(cap_world.mat_water.shader, fogLocWater, fogColorVec, SHADER_UNIFORM_VEC3);
+            SetShaderValue(cap_world.mat_solid.shader, fogStartLocSolid, &fog_start, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(cap_world.mat_solid.shader, fogEndLocSolid, &fog_end, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(cap_world.mat_plants.shader, fogStartLocPlants, &fog_start, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(cap_world.mat_plants.shader, fogEndLocPlants, &fog_end, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(cap_world.mat_water.shader, fogStartLocWater, &fog_start, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(cap_world.mat_water.shader, fogEndLocWater, &fog_end, SHADER_UNIFORM_FLOAT);
+            if (skyboxRainLoc >= 0) SetShaderValue(skyboxShader, skyboxRainLoc, &zero_rain, SHADER_UNIFORM_FLOAT);
+            if (terrainSolidRainLoc >= 0) SetShaderValue(cap_world.mat_solid.shader, terrainSolidRainLoc, &zero_rain, SHADER_UNIFORM_FLOAT);
+            if (terrainPlantsRainLoc >= 0) SetShaderValue(cap_world.mat_plants.shader, terrainPlantsRainLoc, &zero_rain, SHADER_UNIFORM_FLOAT);
+            if (waterRainLoc >= 0) SetShaderValue(cap_world.mat_water.shader, waterRainLoc, &zero_rain, SHADER_UNIFORM_FLOAT);
+            if (dynLightPosLocSolid >= 0) SetShaderValue(cap_world.mat_solid.shader, dynLightPosLocSolid, &zero_v, SHADER_UNIFORM_VEC3);
+            if (dynLightColLocSolid >= 0) SetShaderValue(cap_world.mat_solid.shader, dynLightColLocSolid, &warm_c, SHADER_UNIFORM_VEC3);
+            if (dynLightRadLocSolid >= 0) SetShaderValue(cap_world.mat_solid.shader, dynLightRadLocSolid, &zero_rad, SHADER_UNIFORM_FLOAT);
+            if (dynLightPosLocPlants >= 0) SetShaderValue(cap_world.mat_plants.shader, dynLightPosLocPlants, &zero_v, SHADER_UNIFORM_VEC3);
+            if (dynLightColLocPlants >= 0) SetShaderValue(cap_world.mat_plants.shader, dynLightColLocPlants, &warm_c, SHADER_UNIFORM_VEC3);
+            if (dynLightRadLocPlants >= 0) SetShaderValue(cap_world.mat_plants.shader, dynLightRadLocPlants, &zero_rad, SHADER_UNIFORM_FLOAT);
+            if (dynLightPosLocWater >= 0) SetShaderValue(cap_world.mat_water.shader, dynLightPosLocWater, &zero_v, SHADER_UNIFORM_VEC3);
+            if (dynLightColLocWater >= 0) SetShaderValue(cap_world.mat_water.shader, dynLightColLocWater, &warm_c, SHADER_UNIFORM_VEC3);
+            if (dynLightRadLocWater >= 0) SetShaderValue(cap_world.mat_water.shader, dynLightRadLocWater, &zero_rad, SHADER_UNIFORM_FLOAT);
+
+            cap_world.mat_solid.maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
+            cap_world.mat_water.maps[MATERIAL_MAP_DIFFUSE].color = { 255, 255, 255, 200 };
+            cap_world.mat_plants.maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
+
+            Vector3 fwd = Vector3Normalize(Vector3Subtract(rcam.target, rcam.position));
+            Vector3 hit_pt = {0}, sol_pt = {0}, emp_pt = {0};
+            PlantHitResult plant_res;
+            bool hit_ok = VoxelRaycastSmooth(cap_world, rcam.position, fwd, 6.5f, hit_pt, sol_pt, emp_pt, true, &plant_res);
+            Vector3 sun_dir_w = Vector3Normalize({ std::cos(day_time), std::sin(day_time), 0.0f });
+            BlockHighlightParams bhp = { cap_world, cap_ui, rcam, hit_ok, sol_pt, emp_pt, hit_pt, spritesheet, 0.0f, &plant_res, sun_dir_w, light_intensity, -1, active_pa };
+
+            auto draw_dyn = [&]() {
+                cap_drops.draw(spritesheet, light_intensity, 1.0f);
+                cap_mobs.draw(rcam, cap_world, light_intensity, 1.0f, zero_v, warm_c, 0.0f);
+                if (active_pa) {
+                    DrawBlockHighlight(bhp);
+                }
+            };
+
+            if (active_pa) {
+                cap_pa.set_sun_dir(sun_dir_w);
+                const float light_sig = dayFactor * 4.0f;
+                cap_pa.update(rcam, cap_world.edit_serial.load(std::memory_order_relaxed),
+                              cap_world.chunk_count(), cap_ticks, light_sig,
+                              [&](const Camera3D& probe_cam, float probe_aspect) {
+                    SetShaderValue(cap_world.mat_solid.shader, camPosLocSolid, &probe_cam.position, SHADER_UNIFORM_VEC3);
+                    SetShaderValue(cap_world.mat_plants.shader, camPosLocPlants, &probe_cam.position, SHADER_UNIFORM_VEC3);
+                    SetShaderValue(cap_world.mat_water.shader, camPosLocWater, &probe_cam.position, SHADER_UNIFORM_VEC3);
+                    DrawCelestialScene(probe_cam, day_time, light_intensity, tex_sun, tex_moon, tex_clouds,
+                                       sky_side, sky_top, sky_bottom, skyboxShader, skyboxSunDirLoc, skyboxViewRotLoc, skyboxCamPosLoc,
+                                       cap_world.mat_solid, terrainSolidSunDirLoc, cap_world.mat_plants, terrainPlantsSunDirLoc,
+                                       cap_world.mat_water, waterSunDirLoc, zero_rain);
+                    cap_world.draw(probe_cam, false, false, probe_aspect);
+                }, sky_color, make_sanitize_origin(cap_world));
+
+                SetShaderValue(cap_world.mat_solid.shader, camPosLocSolid, &rcam.position, SHADER_UNIFORM_VEC3);
+                SetShaderValue(cap_world.mat_plants.shader, camPosLocPlants, &rcam.position, SHADER_UNIFORM_VEC3);
+                SetShaderValue(cap_world.mat_water.shader, camPosLocWater, &rcam.position, SHADER_UNIFORM_VEC3);
+
+                cap_pa.render_viewmodel(sw_rt, sh_rt, [&]() {
+                    DrawFirstPersonViewmodel(cap_vm, cap_ui, spritesheet, spritesheet_items, light_intensity,
+                                             false, 0.0f, true, 0.05f, 1.0f, true, walk_phase, walk_amt, 0.0f);
+                });
+                cap_pa.render_dynamic(rcam, sw_rt, sh_rt, draw_dyn);
+            }
+
+            BeginTextureMode(scene_rt);
+            ClearBackground(sky_color);
+            rlSetClipPlanes(0.05, static_cast<double>(Config::get_far_clip()));
+            BeginMode3D(rcam);
+            if (active_pa) {
+                cap_pa.render(rcam, sw_rt, sh_rt);
+            } else {
+                DrawCelestialScene(rcam, day_time, light_intensity, tex_sun, tex_moon, tex_clouds,
+                                   sky_side, sky_top, sky_bottom, skyboxShader, skyboxSunDirLoc, skyboxViewRotLoc, skyboxCamPosLoc,
+                                   cap_world.mat_solid, terrainSolidSunDirLoc, cap_world.mat_plants, terrainPlantsSunDirLoc,
+                                   cap_world.mat_water, waterSunDirLoc, zero_rain);
+                cap_world.draw(rcam, false, false);
+                draw_dyn();
+            }
+            EndMode3D();
+
+            if (!active_pa) {
+                DrawBlockHighlight(bhp);
+            }
+            EndTextureMode();
+
+            BeginTextureMode(final_rt);
+            ClearBackground(BLACK);
+            float pp_res[2] = { static_cast<float>(sw_rt), static_cast<float>(sh_rt) };
+            int fluid_state = 0;
+            float zero_f = 0.0f;
+            float near_p = 0.05f;
+            float far_p = static_cast<float>(Config::get_far_clip());
+            float vig_on = 1.0f;
+            Vector3 c_right = Vector3Normalize(Vector3CrossProduct(fwd, rcam.up));
+            Vector3 c_up = Vector3CrossProduct(c_right, fwd);
+            float vx = Vector3DotProduct(sun_dir_w, c_right);
+            float vy = Vector3DotProduct(sun_dir_w, c_up);
+            float vz = Vector3DotProduct(sun_dir_w, fwd);
+            float sun_uv_arr[2] = { 0.5f, 0.5f };
+            float sun_vis = 0.0f;
+            if (vz > 0.06f && sun_dir_w.y > -0.10f) {
+                float half_h = std::tan(rcam.fovy * 0.5f * DEG2RAD);
+                float half_w = half_h * (static_cast<float>(sw_rt) / static_cast<float>(sh_rt));
+                float eff_vz = std::max(vz, 0.22f);
+                float ndc_x = (vx / eff_vz) / half_w;
+                float ndc_y = (vy / eff_vz) / half_h;
+                float ndc_len = std::sqrt(ndc_x * ndc_x + ndc_y * ndc_y);
+                if (ndc_len > 1.38f) {
+                    ndc_x *= 1.38f / ndc_len;
+                    ndc_y *= 1.38f / ndc_len;
+                }
+                sun_uv_arr[0] = ndc_x * 0.5f + 0.5f;
+                sun_uv_arr[1] = ndc_y * 0.5f + 0.5f;
+                float ang_t = std::clamp((vz - 0.06f) / 0.78f, 0.0f, 1.0f);
+                float ang_fade = ang_t * ang_t * (3.0f - 2.0f * ang_t);
+                float elev_fade = std::clamp((sun_dir_w.y + 0.10f) * 4.8f, 0.0f, 1.0f);
+                sun_vis = ang_fade * elev_fade;
+            }
+            float eff_ty = std::max(1.0f, static_cast<float>(Config::PIXEL_ART_PROBE_RES) * std::tan(rcam.fovy * 0.5f * DEG2RAD));
+            float px_scale = active_pa ? std::max(1.0f, static_cast<float>(sh_rt) / eff_ty) : 1.0f;
+            if (ppResLoc >= 0) SetShaderValue(postProcessShader, ppResLoc, pp_res, SHADER_UNIFORM_VEC2);
+            if (ppTimeLoc >= 0) SetShaderValue(postProcessShader, ppTimeLoc, &cap_time, SHADER_UNIFORM_FLOAT);
+            if (ppFluidLoc >= 0) SetShaderValue(postProcessShader, ppFluidLoc, &fluid_state, SHADER_UNIFORM_INT);
+            if (ppDayLoc >= 0) SetShaderValue(postProcessShader, ppDayLoc, &dayFactor, SHADER_UNIFORM_FLOAT);
+            if (ppLowHpLoc >= 0) SetShaderValue(postProcessShader, ppLowHpLoc, &zero_f, SHADER_UNIFORM_FLOAT);
+            if (ppHurtLoc >= 0) SetShaderValue(postProcessShader, ppHurtLoc, &zero_f, SHADER_UNIFORM_FLOAT);
+            if (ppNearLoc >= 0) SetShaderValue(postProcessShader, ppNearLoc, &near_p, SHADER_UNIFORM_FLOAT);
+            if (ppFarLoc >= 0) SetShaderValue(postProcessShader, ppFarLoc, &far_p, SHADER_UNIFORM_FLOAT);
+            if (ppSunUvLoc >= 0) SetShaderValue(postProcessShader, ppSunUvLoc, sun_uv_arr, SHADER_UNIFORM_VEC2);
+            if (ppSunVisLoc >= 0) SetShaderValue(postProcessShader, ppSunVisLoc, &sun_vis, SHADER_UNIFORM_FLOAT);
+            if (ppRainLoc >= 0) SetShaderValue(postProcessShader, ppRainLoc, &zero_rain, SHADER_UNIFORM_FLOAT);
+            if (ppVignetteLoc >= 0) SetShaderValue(postProcessShader, ppVignetteLoc, &vig_on, SHADER_UNIFORM_FLOAT);
+            int has_lut = (active_pa && cap_pa.palette_texture().id != 0) ? 1 : 0;
+            if (ppPixelArtLoc >= 0) SetShaderValue(postProcessShader, ppPixelArtLoc, &pa_u, SHADER_UNIFORM_INT);
+            if (ppPixelScaleLoc >= 0) SetShaderValue(postProcessShader, ppPixelScaleLoc, &px_scale, SHADER_UNIFORM_FLOAT);
+            if (ppHasPaletteLutLoc >= 0) SetShaderValue(postProcessShader, ppHasPaletteLutLoc, &has_lut, SHADER_UNIFORM_INT);
+            SetTextureFilter(scene_rt.texture, active_pa ? TEXTURE_FILTER_POINT : TEXTURE_FILTER_BILINEAR);
+
+            BeginShaderMode(postProcessShader);
+            if (ppDepthTexLoc >= 0) SetShaderValueTexture(postProcessShader, ppDepthTexLoc, scene_rt.depth);
+            if (has_lut && ppPaletteLutLoc >= 0) SetShaderValueTexture(postProcessShader, ppPaletteLutLoc, cap_pa.palette_texture());
+            DrawTexturePro(
+                scene_rt.texture,
+                Rectangle{ 0.0f, 0.0f, static_cast<float>(scene_rt.texture.width), -static_cast<float>(scene_rt.texture.height) },
+                Rectangle{ 0.0f, 0.0f, static_cast<float>(sw_rt), static_cast<float>(sh_rt) },
+                Vector2{ 0.0f, 0.0f }, 0.0f, WHITE);
+            EndShaderMode();
+
+            rlSetClipPlanes(0.01, 1000.0);
+            if (active_pa) {
+                cap_pa.draw_viewmodel_overlay(sw_rt, sh_rt);
+            } else {
+                DrawFirstPersonViewmodel(cap_vm, cap_ui, spritesheet, spritesheet_items, light_intensity,
+                                         false, 0.0f, true, 0.05f, 1.0f, true, walk_phase, walk_amt, 0.0f);
+            }
+            EndTextureMode();
+
+            if (save_png) {
+                Image img = LoadImageFromTexture(final_rt.texture);
+                ImageFlipVertical(&img);
+                std::string full = cli_capture_pixelart_dir + "/" + filename;
+                ExportImage(img, full.c_str());
+                UnloadImage(img);
+            }
+        };
+
+        auto render_with_ui = [&](const std::string& filename, const Camera3D& rcam) {
+            render_and_save("", rcam, 2.38f, true, 0.0f, 0.0f, false);
+            BeginTextureMode(final_rt);
+            cap_ui.draw();
+            EndTextureMode();
+            Image img = LoadImageFromTexture(final_rt.texture);
+            ImageFlipVertical(&img);
+            std::string full = cli_capture_pixelart_dir + "/" + filename;
+            ExportImage(img, full.c_str());
+            UnloadImage(img);
+        };
+
+        const float noon_time = 2.38f;
+        const float sunset_time = 2.98f;
+        Camera3D cam0 = make_cam(base_pos, base_yaw_deg, base_pitch_deg, 90.0f);
+
+        // Warmup inicial para estabilizar sondas
+        render_and_save("", cam0, noon_time, true, 0.0f, 0.0f, false);
+        render_and_save("", cam0, noon_time, true, 0.0f, 0.0f, false);
+
+        // Secuencia 4: A/B directo en la misma pose
+        render_and_save("ab_standard.png", cam0, noon_time, false, 0.0f, 0.0f, true);
+        render_and_save("ab_pixelart.png", cam0, noon_time, true, 0.0f, 0.0f, true);
+
+        // Secuencia 1: Rotacion pura de camara (12 frames)
+        for (int f = 0; f < 12; ++f) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(35));
+            float yaw = base_yaw_deg + static_cast<float>(f) * 0.75f;
+            float pitch = base_pitch_deg + static_cast<float>(f) * 0.25f;
+            Camera3D rcam = make_cam(base_pos, yaw, pitch, 90.0f);
+            char name[64];
+            std::snprintf(name, sizeof(name), "rot_%02d.png", f);
+            render_and_save(name, rcam, noon_time, true, 0.0f, 0.0f, true);
+        }
+
+        // Secuencia 2: Desplazamiento diagonal cruzando celdas de rejilla (16 frames)
+        cap_pa.reset();
+        render_and_save("", cam0, noon_time, true, 0.0f, 0.0f, false);
+        for (int f = 0; f < 16; ++f) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
+            Vector3 p = {
+                base_pos.x - static_cast<float>(f) * 0.11f,
+                base_pos.y + std::sin(static_cast<float>(f) * 0.65f) * 0.025f,
+                base_pos.z - static_cast<float>(f) * 0.07f
+            };
+            Camera3D mcam = make_cam(p, base_yaw_deg, base_pitch_deg, 90.0f);
+            char name[64];
+            std::snprintf(name, sizeof(name), "move_%02d.png", f);
+            render_and_save(name, mcam, noon_time, true, static_cast<float>(f) * 0.45f, 1.0f, true);
+        }
+
+        // Secuencia 3a: Atardecer (4 frames) y Noche (A/B estandar vs pixel art)
+        cap_pa.reset();
+        render_and_save("", cam0, sunset_time, true, 0.0f, 0.0f, false);
+        for (int f = 0; f < 4; ++f) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(35));
+            Camera3D scam = make_cam(base_pos, base_yaw_deg + static_cast<float>(f) * 1.2f, base_pitch_deg + 4.0f, 90.0f);
+            char name[64];
+            std::snprintf(name, sizeof(name), "sunset_%02d.png", f);
+            render_and_save(name, scam, sunset_time, true, 0.0f, 0.0f, true);
+        }
+        const float night_time = 4.65f;
+        cap_pa.reset();
+        render_and_save("", cam0, night_time, true, 0.0f, 0.0f, false);
+        render_and_save("night_standard.png", cam0, night_time, false, 0.0f, 0.0f, true);
+        render_and_save("night_pixelart.png", cam0, night_time, true, 0.0f, 0.0f, true);
+        Camera3D night_sky_cam = make_cam(base_pos, base_yaw_deg, 48.0f, 90.0f);
+        cap_pa.reset();
+        render_and_save("", night_sky_cam, night_time, true, 0.0f, 0.0f, false);
+        render_and_save("night_clouds_standard.png", night_sky_cam, night_time, false, 0.0f, 0.0f, true);
+        render_and_save("night_clouds_pixelart.png", night_sky_cam, night_time, true, 0.0f, 0.0f, true);
+
+        // Secuencia 3b: Zoom (fovy 26) (4 frames)
+        cap_pa.reset();
+        Camera3D zcam0 = make_cam(base_pos, base_yaw_deg, base_pitch_deg + 1.5f, 26.0f);
+        render_and_save("", zcam0, noon_time, true, 0.0f, 0.0f, false);
+        for (int f = 0; f < 4; ++f) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(35));
+            Camera3D zcam = make_cam(base_pos, base_yaw_deg + static_cast<float>(f) * 0.8f, base_pitch_deg + 1.5f, 26.0f);
+            char name[64];
+            std::snprintf(name, sizeof(name), "zoom_%02d.png", f);
+            render_and_save(name, zcam, noon_time, true, 0.0f, 0.0f, true);
+        }
+
+        // Secuencia 4b: Escenario de sombras basicas de mobs (claro soleado cercano)
+        {
+            const int mcx = icx - 10;
+            const int mcz = icz + 8;
+            float base_gy = find_ground_y(static_cast<float>(mcx), static_cast<float>(mcz));
+            int mfloor_y = static_cast<int>(std::floor(base_gy));
+            for (int wx = mcx - 7; wx <= mcx + 7; ++wx) {
+                for (int wz = mcz - 7; wz <= mcz + 7; ++wz) {
+                    for (int wy = mfloor_y - 2; wy <= mfloor_y + 14; ++wy) {
+                        uint8_t b = cap_world.get_block(wx, wy, wz);
+                        if (b == Config::WOOD || b == Config::BIRCH_WOOD || b == Config::LEAVES || Config::is_plant_block(b)) {
+                            cap_world.set_block(wx, wy, wz, Config::AIR);
+                            cap_world.set_density(wx, wy, wz, -1.0f, Config::AIR);
+                        }
+                    }
+                }
+            }
+            wait_chunks();
+
+            MobSystem shadow_mobs;
+            auto add_shadow_mob = [&](const std::string& id, float mx, float mz, float yaw, float y_off = 0.0f, int sz = 0) {
+                float gy = find_ground_y(mx, mz);
+                if (shadow_mobs.spawn_mob(id, { mx, gy + y_off, mz }, sz)) {
+                    auto& m = shadow_mobs.mobs.back();
+                    m.yaw = yaw;
+                    m.prev_yaw = yaw;
+                    m.walk_phase = 0.25f;
+                    m.grounded = (y_off <= 0.01f);
+                }
+            };
+            const float mx0 = static_cast<float>(mcx);
+            const float mz0 = static_cast<float>(mcz);
+            add_shadow_mob("sheep",  mx0 - 2.6f, mz0 - 0.6f, 20.0f);
+            add_shadow_mob("deer",   mx0 - 0.9f, mz0 - 1.3f, 12.0f);
+            add_shadow_mob("zombie", mx0 + 0.9f, mz0 - 1.1f, -8.0f);
+            add_shadow_mob("boar",   mx0 + 2.5f, mz0 - 0.4f, -24.0f);
+            add_shadow_mob("slime",  mx0 - 1.5f, mz0 + 1.2f, 8.0f, 0.0f, 2);
+            add_shadow_mob("slime",  mx0 + 1.4f, mz0 + 1.1f, -10.0f, 0.50f, 2);
+
+            float cam_g = find_ground_y(mx0, mz0 + 5.6f);
+            Camera3D mcam = make_cam({ mx0, cam_g + Config::PLAYER_EYE_HEIGHT + 0.65f, mz0 + 5.6f }, -90.0f, -16.0f, 90.0f);
+
+            std::swap(cap_mobs.mobs, shadow_mobs.mobs);
+            cap_pa.reset();
+            render_and_save("", mcam, noon_time, true, 0.0f, 0.0f, false);
+            render_and_save("", mcam, noon_time, true, 0.0f, 0.0f, false);
+            render_and_save("mobs_standard.png", mcam, noon_time, false, 0.0f, 0.0f, true);
+            render_and_save("mobs_pixelart.png", mcam, noon_time, true, 0.0f, 0.0f, true);
+            std::swap(cap_mobs.mobs, shadow_mobs.mobs);
+        }
+
+        // Secuencia 5: Caminata por colina suave de pasto (18 frames)
+        {
+            const int hcx = icx + 14;
+            const int hcz = icz + 6;
+            const float hx0 = static_cast<float>(hcx);
+            const float hz0 = static_cast<float>(hcz);
+            float hill_base_y = find_ground_y(hx0, hz0);
+            int hbase_i = static_cast<int>(std::floor(hill_base_y));
+
+            // Despejar arboles/plantas y esculpir una colina suave de pasto (~2.4 bloques de alto)
+            for (int wx = hcx - 10; wx <= hcx + 10; ++wx) {
+                for (int wz = hcz - 10; wz <= hcz + 10; ++wz) {
+                    float dx = static_cast<float>(wx) - hx0;
+                    float dz = static_cast<float>(wz) - hz0;
+                    float dist = std::sqrt(dx * dx + dz * dz);
+                    float mound = (dist < 7.0f) ? (2.4f * 0.5f * (1.0f + std::cos(PI * dist / 7.0f))) : 0.0f;
+                    float target_h = hill_base_y + mound;
+
+                    for (int wy = hbase_i - 4; wy <= hbase_i + 16; ++wy) {
+                        uint8_t cur_b = cap_world.get_block(wx, wy, wz);
+                        if (cur_b == Config::WOOD || cur_b == Config::BIRCH_WOOD || cur_b == Config::LEAVES || Config::is_plant_block(cur_b)) {
+                            cap_world.set_block(wx, wy, wz, Config::AIR);
+                            cap_world.set_density(wx, wy, wz, -1.0f, Config::AIR);
+                        }
+                        if (dist <= 8.5f && wy <= hbase_i + 6) {
+                            float d_val = std::clamp(target_h - static_cast<float>(wy), -1.0f, 1.0f);
+                            uint8_t blk = (d_val >= 0.0f) ? ((static_cast<float>(wy) >= target_h - 1.5f) ? Config::GRASS : Config::DIRT) : Config::AIR;
+                            cap_world.set_block(wx, wy, wz, blk);
+                            cap_world.set_density(wx, wy, wz, d_val, blk);
+                        }
+                    }
+                }
+            }
+            wait_chunks();
+
+            const float start_z = hz0 - 5.4f;
+            float start_g = find_ground_y(hx0, start_z);
+            Camera3D hcam0 = make_cam({ hx0, start_g + Config::PLAYER_EYE_HEIGHT + 0.15f, start_z }, 90.0f, -13.0f, 90.0f);
+            cap_pa.reset();
+            render_and_save("", hcam0, noon_time, true, 0.0f, 0.0f, false);
+            render_and_save("", hcam0, noon_time, true, 0.0f, 0.0f, false);
+
+            for (int f = 0; f < 18; ++f) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(35));
+                float pz = start_z + static_cast<float>(f) * 0.32f;
+                float py = find_ground_y(hx0, pz) + Config::PLAYER_EYE_HEIGHT + 0.15f;
+                Camera3D hcam = make_cam({ hx0, py, pz }, 90.0f, -13.0f, 90.0f);
+                char name[64];
+                std::snprintf(name, sizeof(name), "hill_%02d.png", f);
+                render_and_save(name, hcam, noon_time, true, static_cast<float>(f) * 0.45f, 1.0f, true);
+            }
+        }
+
+        // Secuencia 6: Captura de HUD y Menu Creativo (Bloques, Items, Herramientas, Mobs)
+        {
+            cap_pa.reset();
+            cap_ui.creative_mode = true;
+            cap_ui.add_resource(Config::STONE_BRICK, 1);
+            cap_ui.add_item(Config::ITEM_DIAMOND_INGOT, 1);
+            cap_ui.add_mob_spawn(0, 1);
+            if ((int)MobRegistry::all().size() > 6) cap_ui.add_mob_spawn(6, 1); // Zombie spawn egg
+            cap_ui.selected_slot = 4; // Sostiene el huevo generador de Zombie en la mano
+            cap_vm.prev_slot = 4;
+            cap_vm.equip_anim = 1.0f;
+            cap_ui.is_open = false;
+            render_with_ui("creative_hud_egg.png", cam0);
+
+            // Verificar HUD 2D con Pixel Art activo y Postprocesado DESACTIVADO (mismo depth buffer 3D + 2D)
+            {
+                BeginTextureMode(scene_rt);
+                ClearBackground(Color{ 140, 200, 255, 255 });
+                rlSetClipPlanes(0.05, static_cast<double>(Config::get_far_clip()));
+                BeginMode3D(cam0);
+                cap_pa.render(cam0, sw_rt, sh_rt);
+                EndMode3D();
+                rlSetClipPlanes(0.01, 1000.0);
+                cap_pa.draw_viewmodel_overlay(sw_rt, sh_rt);
+                cap_ui.draw();
+                cap_ui.draw_survival_hud(20, 20, 10.0f, 10.0f, false, 0.0f, 100.0f, 100.0f, false, 0.0f);
+                EndTextureMode();
+                Image np_img = LoadImageFromTexture(scene_rt.texture);
+                ImageFlipVertical(&np_img);
+                std::string np_full = cli_capture_pixelart_dir + "/pixelart_nopost_ui.png";
+                ExportImage(np_img, np_full.c_str());
+                UnloadImage(np_img);
+            }
+
+            cap_ui.is_open = true;
+            cap_ui.mode = UI_MODE_INVENTORY;
+            cap_ui.creative_catalog_open = false;
+            render_with_ui("creative_inv_closed.png", cam0);
+
+            cap_ui.creative_catalog_open = true;
+            const char* tab_files[4] = {
+                "creative_tab0_blocks.png",
+                "creative_tab1_items.png",
+                "creative_tab2_tools.png",
+                "creative_tab3_mobs.png"
+            };
+            for (int t = 0; t < 4; ++t) {
+                cap_ui.creative_tab = t;
+                cap_ui.creative_scroll_offset = 0;
+                render_with_ui(tab_files[t], cam0);
+            }
+        }
+
+        std::cout << "[CapturePixelArt] Saved sequences to " << cli_capture_pixelart_dir << std::endl;
+
+        UnloadRenderTexture(final_rt);
+        unload_scene_rt();
+        cap_pa.shutdown();
+        cap_world.stop_simulation();
+        global_thread_pool.clear_queue();
+        global_thread_pool.wait_idle();
+        g_gpu_mc = nullptr;
+        gpu_mc.shutdown();
+        MobRegistry::unload_textures();
+        ReloadPlayerSkinTexture();
+        texture_atlas.cleanup();
         g_cozy_system.cleanup();
         KenneyUI::cleanup();
         AudioManager::get().cleanup();
@@ -1320,6 +2022,9 @@ int main(int argc, char** argv) {
         bool is_grounded = false;
         float day_time = 1.5f; // Start at noon
         bool spectator_mode = false;
+        bool creative_mode = false;
+        bool is_flying = false;
+        double last_space_press_time = -10.0;
         bool show_chunks = false;
         bool show_debug_info = false;
         float smooth_step_offset = 0.0f;
@@ -1422,7 +2127,6 @@ int main(int argc, char** argv) {
         bool sleep_advanced_time = false;
     };
     GameState gs;
-    std::string active_pack_path = MenuResourcePacks::get_active_pack_path();
 
     struct MiningChip {
         Vector3 pos;
@@ -1730,7 +2434,8 @@ int main(int argc, char** argv) {
     auto close_world = [&]() {
         if (active_world_ptr) {
             save_player_data(save_dir, camera, ui, gs.day_time, gs.health,
-                             gs.has_bed_spawn, gs.bed_spawn_x, gs.bed_spawn_y, gs.bed_spawn_z);
+                             gs.has_bed_spawn, gs.bed_spawn_x, gs.bed_spawn_y, gs.bed_spawn_z,
+                             gs.creative_mode, gs.is_flying);
             active_world_ptr->stop_simulation();
             global_thread_pool.clear_queue();
             active_world_ptr->save_all();
@@ -1804,8 +2509,15 @@ int main(int argc, char** argv) {
         camera.position = { 0.0f, 100.0f, 0.0f };
         camera.target = { 0.0f, 100.0f, 1.0f };
         camera.up = { 0.0f, 1.0f, 0.0f };
+        bool has_player_file = std::filesystem::exists(save_dir + "/player.json");
         load_player_data(save_dir, camera, ui, gs.day_time, gs.health,
-                         &gs.has_bed_spawn, &gs.bed_spawn_x, &gs.bed_spawn_y, &gs.bed_spawn_z);
+                         &gs.has_bed_spawn, &gs.bed_spawn_x, &gs.bed_spawn_y, &gs.bed_spawn_z,
+                         &gs.creative_mode, &gs.is_flying);
+        if (!has_player_file) {
+            gs.creative_mode = menu.selected_world_creative;
+            gs.is_flying = false;
+        }
+        ui.creative_mode = gs.creative_mode;
         gs.body_yaw = gs.prev_body_yaw = std::atan2(camera.target.x - camera.position.x, camera.target.z - camera.position.z) * RAD2DEG;
 
         active_world_ptr->update(camera.position);
@@ -1829,6 +2541,7 @@ int main(int argc, char** argv) {
         menu.in_world = true;
         menu.root_menu = MENU_PAUSED;
         menu.wants_play_world = false;
+        pixel_art.reset();
         menu.close();
     };
 
@@ -1860,7 +2573,7 @@ int main(int argc, char** argv) {
                 }
             }
         }
-        
+
         if (menu.is_paused()) {
             menu.update();
             if (menu.wants_quit) break;
@@ -1881,49 +2594,6 @@ int main(int argc, char** argv) {
         } else if (gs.was_paused) {
             gs.was_paused = false;
         }
-        
-        std::string current_pack = MenuResourcePacks::get_active_pack_path();
-        if (current_pack != active_pack_path || (current_pack.empty() && res_pack.get_is_active()) || (!current_pack.empty() && !res_pack.get_is_active() && current_pack != res_pack.get_active_pack_path())) {
-            active_pack_path = current_pack;
-            auto reload_textures = [&]() {
-                spritesheet = res_pack.get_tiles_atlas();
-                spritesheet_items = res_pack.get_items_atlas();
-                tex_sun = res_pack.get_sun();
-                tex_moon = res_pack.get_moon();
-                tex_clouds = res_pack.get_clouds();
-                sky_side = res_pack.get_sky_side();
-                sky_top = res_pack.get_sky_top();
-                sky_bottom = res_pack.get_sky_bottom();
-                mat_solid.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
-                mat_plants.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
-                mat_water.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
-                ui.spritesheet = spritesheet;
-                ui.spritesheet_items = spritesheet_items;
-                if (atlasGridLocSolid >= 0) {
-                    float ag[2] = { static_cast<float>(Config::TILES_ATLAS_COLS), static_cast<float>(Config::TILES_ATLAS_ROWS) };
-                    SetShaderValue(terrainSolidShader, atlasGridLocSolid, ag, SHADER_UNIFORM_VEC2);
-                }
-                if (g_gpu_mc && g_gpu_mc->is_enabled()) {
-                    g_gpu_mc->refresh_block_meta();
-                }
-                if (active_world_ptr) {
-                    active_world_ptr->mat_solid.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
-                    active_world_ptr->mat_plants.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
-                    active_world_ptr->mat_water.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
-                    active_world_ptr->invalidate_all_meshes();
-                }
-            };
-            if (!current_pack.empty()) {
-                if (res_pack.apply_pack(current_pack)) {
-                    reload_textures();
-                    if (active_world_ptr) chat.add_message("Paquete de recursos aplicado!");
-                }
-            } else {
-                res_pack.clear_pack();
-                reload_textures();
-                if (active_world_ptr) chat.add_message("Texturas por defecto restauradas");
-            }
-        }
 
         AudioManager::get().update_ambient_music(dt_frame, active_world_ptr != nullptr, menu.is_paused());
 
@@ -1937,7 +2607,7 @@ int main(int argc, char** argv) {
         }
 
         World& world = *active_world_ptr;
-        
+
 
         auto drop_all_inventory = [&]() {
             auto scatter_vel = [&]() -> Vector3 {
@@ -1980,7 +2650,7 @@ int main(int argc, char** argv) {
         };
 
         auto apply_damage = [&](int amount, const std::string& reason) {
-            if (gs.spectator_mode || gs.is_dead || gs.hurt_timer > 0.0f || amount <= 0) return;
+            if (gs.spectator_mode || gs.creative_mode || gs.is_dead || gs.hurt_timer > 0.0f || amount <= 0) return;
             gs.health -= amount;
             gs.hurt_timer = 0.4f;
             gs.hurt_flash_timer = 0.25f;
@@ -2033,7 +2703,18 @@ int main(int argc, char** argv) {
 
         if (!ui.is_open && !chat.is_open && !menu.is_paused() && !gs.is_dead) {
             if (IsKeyPressed(KEY_SPACE)) {
-                gs.jump_queued = true;
+                double now_t = GetTime();
+                if (gs.creative_mode && !gs.spectator_mode && (now_t - gs.last_space_press_time) <= 0.28) {
+                    gs.is_flying = !gs.is_flying;
+                    gs.player_vel_y = 0.0f;
+                    gs.fall_distance = 0.0f;
+                    gs.is_crouching = false;
+                    gs.jump_queued = false;
+                    gs.last_space_press_time = -10.0;
+                } else {
+                    gs.last_space_press_time = now_t;
+                    if (!gs.is_flying) gs.jump_queued = true;
+                }
             }
             if (IsKeyPressed(KEY_Q)) {
                 Vector3 forward_dir = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
@@ -2044,15 +2725,21 @@ int main(int argc, char** argv) {
                     ToolSlot* tool = ui.get_active_tool();
                     if (tool && tool->durability_current > 0) {
                         item_drops.spawn_tool(throw_pos, tool->type, tool->tier, tool->durability_current, throw_vel, 0.8f);
-                        ui.remove_active_tool();
+                        if (!gs.creative_mode) ui.remove_active_tool();
                     }
                 } else if (ui.selected_slot > 0 && ui.selected_slot < (int)ui.slots.size()) {
                     if (ui.slots[ui.selected_slot].count > 0 && ui.slots[ui.selected_slot].id != Config::AIR) {
-                        bool is_item = (ui.slots[ui.selected_slot].id == 254);
-                        int actual_id = is_item ? ui.resolve_item_id(ui.slots[ui.selected_slot]) : (int)ui.slots[ui.selected_slot].id;
-                        ui.consume_held_item();
-                        if (actual_id >= 0) {
-                            item_drops.spawn(throw_pos, (uint8_t)actual_id, is_item, 1, throw_vel, 0.8f);
+                        if (ui.slots[ui.selected_slot].id == 253) {
+                            int mid = ui.resolve_mob_spawn_id(ui.slots[ui.selected_slot]);
+                            ui.consume_held_item();
+                            if (mid >= 0) item_drops.spawn_mob_egg(throw_pos, mid, 1, throw_vel, 0.8f);
+                        } else {
+                            bool is_item = (ui.slots[ui.selected_slot].id == 254);
+                            int actual_id = is_item ? ui.resolve_item_id(ui.slots[ui.selected_slot]) : (int)ui.slots[ui.selected_slot].id;
+                            ui.consume_held_item();
+                            if (actual_id >= 0) {
+                                item_drops.spawn(throw_pos, (uint8_t)actual_id, is_item, 1, throw_vel, 0.8f);
+                            }
                         }
                     }
                 }
@@ -2075,6 +2762,24 @@ int main(int argc, char** argv) {
             float block_dist = ray_hit_valid ? Vector3Distance(ray_origin, hit) : 999.0f;
             aiming_at_mob = mob_aim.hit && mob_aim.dist <= block_dist + 0.15f;
             if (aiming_at_mob) plant_aim.hit = false;
+
+            // === PICK BLOCK / MOB (Clic Central en Creativo, estilo Minecraft) ===
+            if (gs.creative_mode && IsMouseButtonPressed(MOUSE_MIDDLE_BUTTON)) {
+                if (aiming_at_mob) {
+                    const MobEntity* mp = mob_system.find_mob(mob_aim.mob_id);
+                    if (mp) ui.give_or_select_mob_egg(mp->def_idx);
+                } else if (plant_aim.hit) {
+                    ui.give_or_select_block(plant_aim.plant_id);
+                } else if (ray_hit_valid) {
+                    int px = (int)std::round(target_solid.x);
+                    int py = (int)std::round(target_solid.y);
+                    int pz = (int)std::round(target_solid.z);
+                    uint8_t pb = world.get_block(px, py, pz);
+                    if (pb != Config::AIR && !Config::is_fluid_block(pb)) {
+                        ui.give_or_select_block(pb);
+                    }
+                }
+            }
 
             // === MARTILLO: alternar modo Aplanar / Densidad con R o Click Derecho ===
             if (ui.selected_slot == 0) {
@@ -2114,7 +2819,7 @@ int main(int argc, char** argv) {
 
                 if (IsMouseButtonDown(MOUSE_RIGHT_BUTTON)) {
                     if (!gs.is_drawing_bow && !start_blocked_by_container) {
-                        if (ui.count_item(Config::ITEM_ARROW) > 0) {
+                        if (gs.creative_mode || ui.count_item(Config::ITEM_ARROW) > 0) {
                             gs.is_drawing_bow = true;
                             gs.bow_charge_time = 0.0f;
                             AudioManager::get().play(SoundType::BOW_DRAW, 0.52f, 0.08f, 1.0f);
@@ -2127,7 +2832,7 @@ int main(int argc, char** argv) {
                     }
                 } else if (gs.is_drawing_bow) {
                     float pull = std::clamp(gs.bow_charge_time / 0.85f, 0.0f, 1.0f);
-                    if (pull >= 0.14f && ui.remove_item(Config::ITEM_ARROW, 1)) {
+                    if (pull >= 0.14f && (gs.creative_mode || ui.remove_item(Config::ITEM_ARROW, 1))) {
                         Vector3 aim_right = Vector3Normalize(Vector3CrossProduct(forward, { 0.0f, 1.0f, 0.0f }));
                         Vector3 aim_up = Vector3CrossProduct(aim_right, forward);
                         Vector3 spawn_pos = Vector3Add(ray_origin, Vector3Add(Vector3Scale(forward, 0.42f),
@@ -2137,9 +2842,11 @@ int main(int argc, char** argv) {
                         bool is_crit_shot = (pull >= 0.96f);
                         mob_system.spawn_arrow(spawn_pos, Vector3Scale(forward, arrow_spd), dmg, true, is_crit_shot, -1);
 
-                        bow_tool->durability_current--;
-                        if (bow_tool->durability_current <= 0) {
-                            ui.remove_active_tool();
+                        if (!gs.creative_mode) {
+                            bow_tool->durability_current--;
+                            if (bow_tool->durability_current <= 0) {
+                                ui.remove_active_tool();
+                            }
                         }
                         g_viewmodel_state.hit_recoil = 0.032f;
                         g_viewmodel_state.swing_timer = 0.01f;
@@ -2161,6 +2868,7 @@ int main(int argc, char** argv) {
                 ui.slots[ui.selected_slot].id == 254) {
                 int held_item = ui.resolve_item_id(ui.slots[ui.selected_slot]);
                 auto swap_held_bucket = [&](uint8_t new_item) {
+                    if (gs.creative_mode) return;
                     InventorySlot& hs = ui.slots[ui.selected_slot];
                     if (hs.count == 1 && Config::ITEMS.count(new_item)) {
                         hs.name = Config::ITEMS.at(new_item).name; // Se transforma en el mismo slot
@@ -2245,7 +2953,7 @@ int main(int argc, char** argv) {
                     Vector3 hit_pos = mob_aim.hit_point;
                     Color hit_color = Color{ 205, 55, 55, 255 };
                     if (mob_system.damage_mob(mob_aim.mob_id, final_dmg, forward, kb_strength, is_crit, item_drops, hit_pos, hit_color)) {
-                        if (held_tool) {
+                        if (held_tool && !gs.creative_mode) {
                             held_tool->durability_current--;
                             if (held_tool->durability_current <= 0) ui.remove_active_tool();
                         }
@@ -2297,7 +3005,7 @@ int main(int argc, char** argv) {
                     AudioManager::get().play_break_at(plant_aim.plant_id, plant_aim.base);
                     Vector3 p_center = { plant_aim.base.x, plant_aim.base.y + plant_aim.height * 0.45f, plant_aim.base.z };
                     spawn_mining_chips(p_center, plant_aim.plant_id, 12, 0.95f, true);
-                    if (Config::BLOCKS.count(plant_aim.plant_id)) {
+                    if (!gs.creative_mode && Config::BLOCKS.count(plant_aim.plant_id)) {
                         const auto& pbt = Config::BLOCKS.at(plant_aim.plant_id);
                         if (pbt.drop_id != 255) {
                             item_drops.spawn(
@@ -2318,6 +3026,22 @@ int main(int argc, char** argv) {
             bool rclick_interacted = false;
             constexpr float EAT_DURATION = 1.6f;
 
+            // === HUEVO GENERADOR DE MOBS (slots 1-9, id == 253) funciona incluso apuntando al aire ===
+            if (ui.selected_slot > 0 && ui.selected_slot < (int)ui.slots.size() &&
+                ui.slots[ui.selected_slot].id == 253 && ui.slots[ui.selected_slot].count > 0 &&
+                !attacked_mob && !harvested_plant && IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
+                int mid = ui.resolve_mob_spawn_id(ui.slots[ui.selected_slot]);
+                if (mid >= 0) {
+                    Vector3 spawn_pos = ray_hit_valid
+                        ? Vector3{ hit.x, hit.y + 0.08f, hit.z }
+                        : Vector3Add(ray_origin, Vector3Scale(forward, 3.5f));
+                    mob_system.spawn_mob_idx(mid, spawn_pos, 0);
+                    AudioManager::get().play_place_at(Config::GRASS, spawn_pos);
+                    g_viewmodel_state.swing_timer = 0.01f;
+                    ui.consume_held_item();
+                }
+            }
+
             if (ray_hit_valid && !harvested_plant) {
                 // === SLOT 0: HERRAMIENTAS ===
                 if (ui.selected_slot == 0) {
@@ -2330,8 +3054,11 @@ int main(int argc, char** argv) {
                         gs.hammer_flatten_y = (int)target_solid.y;
                     }
 
-                    // Iniciar o continuar minado al presionar o mantener click (con cooldown estilo Minecraft)
-                    if (!attacked_mob && !aiming_at_mob && IsMouseButtonDown(MOUSE_LEFT_BUTTON) && !gs.is_mining && (IsMouseButtonPressed(MOUSE_LEFT_BUTTON) || gs.mining_cooldown <= 0)) {
+                    // Iniciar minado: en Creativo requiere un clic nuevo por bloque (evita romper de mas al mantener); en Supervivencia permite mantener click
+                    bool start_mining_input = gs.creative_mode
+                        ? IsMouseButtonPressed(MOUSE_LEFT_BUTTON)
+                        : (IsMouseButtonDown(MOUSE_LEFT_BUTTON) && (IsMouseButtonPressed(MOUSE_LEFT_BUTTON) || gs.mining_cooldown <= 0));
+                    if (!attacked_mob && !aiming_at_mob && !gs.is_mining && start_mining_input) {
                         int mb_x = (int)target_solid.x;
                         int mb_y = (is_hammer_flatten && gs.hammer_flatten_locked) ? gs.hammer_flatten_y : (int)target_solid.y;
                         int mb_z = (int)target_solid.z;
@@ -2371,9 +3098,9 @@ int main(int argc, char** argv) {
                             spawn_mining_chips(hit, target_block, 4, 0.85f);
                         }
                     }
-                    
+
                     // Cancelar minado si apunta a otro bloque (comparar coordenadas enteras)
-                    if (gs.is_mining) {
+                    if (gs.is_mining && !gs.creative_mode) {
                         int bx = (int)target_solid.x;
                         int by = (is_hammer_flatten && gs.hammer_flatten_locked) ? gs.hammer_flatten_y : (int)target_solid.y;
                         int bz = (int)target_solid.z;
@@ -2384,11 +3111,13 @@ int main(int argc, char** argv) {
                             gs.mining_target = hit;
                         }
                     }
-                    
-                    // Reset al soltar click
+
+                    // Reset al soltar click (en Creativo se completa el unico bloque clicado en el siguiente tick)
                     if (IsMouseButtonReleased(MOUSE_LEFT_BUTTON)) {
-                        gs.mining_progress = 0.0f;
-                        gs.is_mining = false;
+                        if (!gs.creative_mode) {
+                            gs.mining_progress = 0.0f;
+                            gs.is_mining = false;
+                        }
                         gs.mining_cooldown = 0;
                         gs.hammer_flatten_locked = false;
                     }
@@ -2598,7 +3327,7 @@ int main(int argc, char** argv) {
                     holding_food = heal_val > 0;
                 }
                 bool want_eat = holding_food && gs.health < gs.max_health &&
-                                !gs.spectator_mode && !gs.is_sleeping && !gs.is_drawing_bow &&
+                                !gs.spectator_mode && !gs.creative_mode && !gs.is_sleeping && !gs.is_drawing_bow &&
                                 !rclick_interacted && IsMouseButtonDown(MOUSE_RIGHT_BUTTON);
                 if (want_eat) {
                     if (!gs.is_eating || gs.eat_slot != ui.selected_slot) {
@@ -2627,7 +3356,7 @@ int main(int argc, char** argv) {
                     ? std::clamp(gs.eat_timer / EAT_DURATION, 0.0f, 1.0f) : 0.0f;
             }
         }
-        
+
         if (!chat.is_open && !ui.is_open && !menu.is_paused()) {
             if (IsKeyPressed(KEY_T)) {
                 chat.toggle();
@@ -2637,6 +3366,12 @@ int main(int argc, char** argv) {
             } else if (IsKeyDown(KEY_F3) && IsKeyPressed(KEY_G)) {
                 gs.show_chunks = !gs.show_chunks;
                 chat.add_message(gs.show_chunks ? "Limites de chunks visibles" : "Limites de chunks ocultos");
+            } else if (IsKeyPressed(KEY_F7)) {
+                Config::PIXEL_ART_ENABLED = !Config::PIXEL_ART_ENABLED;
+                if (Config::PIXEL_ART_ENABLED) pixel_art.invalidate();
+                chat.add_message(Config::PIXEL_ART_ENABLED
+                    ? "Pixel art 3D activado (F7)"
+                    : "Pixel art 3D desactivado (F7)");
             } else if (IsKeyPressed(KEY_F9)) {
                 gs.show_chunks = !gs.show_chunks;
                 chat.add_message(gs.show_chunks ? "Limites de chunks visibles" : "Limites de chunks ocultos");
@@ -2646,7 +3381,7 @@ int main(int argc, char** argv) {
                 gs.show_debug_info = !gs.show_debug_info;
             }
         }
-        
+
         chat.update();
         if (!chat.is_open) ui.update();
         if (ui.is_open || chat.is_open || menu.is_paused() || gs.is_dead) {
@@ -2660,8 +3395,8 @@ int main(int argc, char** argv) {
             g_viewmodel_state.is_eating = false;
             g_viewmodel_state.eat_progress = 0.0f;
         }
-        
-        CommandHandler::process(chat, gs.day_time, camera, gs.spectator_mode, gs.player_vel_y, ui, gs.show_chunks, &mob_system, &g_cozy_system);
+
+        CommandHandler::process(chat, gs.day_time, camera, gs.spectator_mode, gs.creative_mode, gs.is_flying, gs.player_vel_y, ui, gs.show_chunks, &mob_system, &g_cozy_system);
         if (Vector3DistanceSqr(camera.position, gs.curr_player_pos) > 1e-4f) {
             gs.prev_player_pos = camera.position;
             gs.curr_player_pos = camera.position;
@@ -2701,7 +3436,7 @@ int main(int argc, char** argv) {
         bool moving_horiz = can_move_cam && (IsKeyDown(KEY_W) || IsKeyDown(KEY_A) || IsKeyDown(KEY_S) || IsKeyDown(KEY_D));
         bool sprinting_now = can_move_cam && !gs.spectator_mode && !gs.is_crouching && !IsKeyDown(KEY_LEFT_CONTROL)
                           && IsKeyDown(KEY_LEFT_SHIFT) && moving_horiz && !gs.head_in_water && !gs.head_in_lava
-                          && !gs.stamina_exhausted && gs.stamina > 0.0f
+                          && (gs.creative_mode || (!gs.stamina_exhausted && gs.stamina > 0.0f))
                           && !gs.is_drawing_bow && !gs.is_eating;
         gs.is_zooming = can_move_cam && IsKeyDown(KEY_Z);
         float base_fov = Config::FOV;
@@ -2722,9 +3457,9 @@ int main(int argc, char** argv) {
         gs.current_fov = Lerp(gs.current_fov, target_fov, std::min(1.0f, fov_lerp_spd * dt_frame));
 
         if (!menu.is_paused()) {
-            bool stamina_hud_active = !gs.spectator_mode && !gs.is_dead &&
+            bool stamina_hud_active = !gs.spectator_mode && !gs.creative_mode && !gs.is_dead &&
                                       (gs.stamina < gs.max_stamina - 0.1f || gs.stamina_exhausted || sprinting_now);
-            if (gs.spectator_mode || gs.is_dead) {
+            if (gs.spectator_mode || gs.creative_mode || gs.is_dead) {
                 gs.stamina_full_hold = 0.0f;
                 gs.stamina_hud_alpha = 0.0f;
             } else if (stamina_hud_active) {
@@ -2773,7 +3508,8 @@ int main(int argc, char** argv) {
                 world.save_all();
                 enqueue_containers_autosave();
                 save_player_data(save_dir, camera, ui, gs.day_time, gs.health,
-                                 gs.has_bed_spawn, gs.bed_spawn_x, gs.bed_spawn_y, gs.bed_spawn_z);
+                                 gs.has_bed_spawn, gs.bed_spawn_x, gs.bed_spawn_y, gs.bed_spawn_z,
+                                 gs.creative_mode, gs.is_flying);
             }
 
             // Movimiento y físicas del jugador (2 sub-pasos deterministas de 25 ms por tick)
@@ -2787,7 +3523,7 @@ int main(int argc, char** argv) {
                 bool can_sprint_tick = !gs.spectator_mode && !gs.is_sleeping && !gs.is_crouching && !crouch_key_tick
                                     && IsKeyDown(KEY_LEFT_SHIFT) && want_move_horiz
                                     && !gs.head_in_water && !gs.head_in_lava
-                                    && !gs.stamina_exhausted && gs.stamina > 0.0f
+                                    && (gs.creative_mode || (!gs.stamina_exhausted && gs.stamina > 0.0f))
                                     && !gs.is_drawing_bow && !gs.is_eating;
                 for (int sub = 0; sub < 2; ++sub) {
                     Vector3 old_pos = camera.position;
@@ -2801,6 +3537,18 @@ int main(int argc, char** argv) {
                         if (IsKeyDown(KEY_SPACE)) movement.z += spec_speed;
                         if (IsKeyDown(KEY_LEFT_CONTROL)) movement.z -= spec_speed;
                         UpdateCameraPro(&camera, movement, Vector3{ 0.0f, 0.0f, 0.0f }, 0.0f);
+                    } else if (gs.creative_mode && gs.is_flying) {
+                        float fly_speed = (IsKeyDown(KEY_LEFT_SHIFT) ? 19.5f : 10.8f) * SUB_DT;
+                        Vector3 movement = { 0.0f, 0.0f, 0.0f };
+                        if (IsKeyDown(KEY_W)) movement.x += fly_speed;
+                        if (IsKeyDown(KEY_S)) movement.x -= fly_speed;
+                        if (IsKeyDown(KEY_D)) movement.y += fly_speed;
+                        if (IsKeyDown(KEY_A)) movement.y -= fly_speed;
+                        UpdateCameraPro(&camera, movement, Vector3{ 0.0f, 0.0f, 0.0f }, 0.0f);
+                        float v_fly = 0.0f;
+                        if (IsKeyDown(KEY_SPACE)) v_fly += 8.2f;
+                        if (IsKeyDown(KEY_LEFT_CONTROL)) v_fly -= 8.2f;
+                        gs.player_vel_y = v_fly;
                     } else {
                         bool crouch_key = crouch_key_tick;
                         bool is_sprinting = can_sprint_tick;
@@ -2816,15 +3564,23 @@ int main(int argc, char** argv) {
                     Vector3 post_update_pos = camera.position;
                     bool sub_jump = (sub == 0) ? gs.jump_queued : false;
                     gs.jump_queued = false;
-                    PlayerPhysicsState pp_state = { gs.player_vel_y, gs.is_grounded, gs.smooth_step_offset, gs.spectator_mode, gs.fall_distance };
+                    PlayerPhysicsState pp_state;
+                    pp_state.player_vel_y = gs.player_vel_y;
+                    pp_state.is_grounded = gs.is_grounded;
+                    pp_state.smooth_step_offset = gs.smooth_step_offset;
+                    pp_state.spectator_mode = gs.spectator_mode;
+                    pp_state.creative_mode = gs.creative_mode;
+                    pp_state.is_flying = gs.is_flying;
+                    pp_state.fall_distance = gs.fall_distance;
                     pp_state.is_crouching = gs.is_crouching;
-                    bool crouch_in = !gs.spectator_mode && IsKeyDown(KEY_LEFT_CONTROL);
+                    bool crouch_in = !gs.spectator_mode && !(gs.creative_mode && gs.is_flying) && IsKeyDown(KEY_LEFT_CONTROL);
                     UpdatePlayerPhysics(world, camera, pp_state, old_pos, post_update_pos, SUB_DT, sub_jump, IsKeyDown(KEY_SPACE), crouch_in);
                     gs.player_vel_y = pp_state.player_vel_y;
                     gs.is_grounded = pp_state.is_grounded;
                     gs.smooth_step_offset = pp_state.smooth_step_offset;
                     gs.fall_distance = pp_state.fall_distance;
                     gs.is_crouching = pp_state.is_crouching;
+                    gs.is_flying = pp_state.is_flying;
 
                     if (pp_state.just_landed && !gs.spectator_mode) {
                         if (!gs.has_landed_initial) {
@@ -2928,7 +3684,13 @@ int main(int argc, char** argv) {
                         }
                     }
 
-                    if (gs.head_in_water && !gs.is_dead) {
+                    if (gs.creative_mode) {
+                        gs.air_supply = gs.max_air;
+                        gs.drown_damage_timer = 0.0f;
+                        gs.burn_timer = 0.0f;
+                        gs.burn_tick_timer = 0.0f;
+                        gs.lava_damage_timer = 0.45f;
+                    } else if (gs.head_in_water && !gs.is_dead) {
                         gs.air_supply -= TICK_TIME;
                         if (gs.air_supply <= 0.0f) {
                             gs.air_supply = 0.0f;
@@ -2947,7 +3709,9 @@ int main(int argc, char** argv) {
                         apply_damage(4, "Caido al vacio");
                     }
 
-                    if (gs.in_lava && !gs.is_dead) {
+                    if (gs.creative_mode) {
+                        // Sin dano por fuego/lava en Creativo
+                    } else if (gs.in_lava && !gs.is_dead) {
                         gs.burn_timer = 3.0f;
                         gs.lava_damage_timer += TICK_TIME;
                         if (gs.lava_damage_timer >= 0.45f) {
@@ -2958,7 +3722,10 @@ int main(int argc, char** argv) {
                         gs.lava_damage_timer = 0.45f;
                     }
 
-                    if (gs.feet_in_water || gs.body_in_water) {
+                    if (gs.creative_mode) {
+                        gs.burn_timer = 0.0f;
+                        gs.burn_tick_timer = 0.0f;
+                    } else if (gs.feet_in_water || gs.body_in_water) {
                         gs.burn_timer = 0.0f;
                         gs.burn_tick_timer = 0.0f;
                     } else if (gs.burn_timer > 0.0f && !gs.is_dead) {
@@ -2976,7 +3743,7 @@ int main(int argc, char** argv) {
                 gs.jump_queued = false;
             }
 
-            if (gs.spectator_mode) {
+            if (gs.spectator_mode || gs.creative_mode) {
                 gs.stamina = gs.max_stamina;
                 gs.stamina_regen_delay = 0.0f;
                 gs.stamina_exhausted = false;
@@ -3099,7 +3866,7 @@ int main(int argc, char** argv) {
                     AudioManager::get().play(SoundType::HIT_STONE, 0.30f, 0.08f, 1.90f);
                 }
             };
-            mob_system.update(TICK_TIME, world, camera.position, !gs.is_dead, gs.spectator_mode, gs.day_time,
+            mob_system.update(TICK_TIME, world, camera.position, !gs.is_dead, gs.spectator_mode || gs.creative_mode, gs.day_time,
                               item_drops, apply_damage, &death_poofs, &ui, on_arrow_hit_mob);
             for (const Vector3& poof : death_poofs) {
                 for (int pi = 0; pi < 10; ++pi) {
@@ -3182,7 +3949,7 @@ int main(int argc, char** argv) {
             }
 
             // 4. Daño de minado exacto por tick (fórmula y multiplicadores de Minecraft)
-            if (gs.is_mining && IsMouseButtonDown(MOUSE_LEFT_BUTTON) && ui.selected_slot == 0) {
+            if (gs.is_mining && (IsMouseButtonDown(MOUSE_LEFT_BUTTON) || gs.creative_mode) && ui.selected_slot == 0) {
                 ToolSlot* tool = ui.get_active_tool();
                 bool is_hammer_flat_tick = (tool && tool->type == TOOL_HAMMER && ui.hammer_mode == 0 && gs.hammer_flatten_locked);
                 int mb_x = (int)gs.mining_block.x;
@@ -3204,9 +3971,9 @@ int main(int argc, char** argv) {
                     }
 
                     const BlockType& bt = BLOCKS.at(target_block);
-                    bool can_break = (bt.require_tier != 255);
-                    bool can_harvest = true;
-                    if (can_break && bt.require_tool != 255) {
+                    bool can_break = gs.creative_mode || (bt.require_tier != 255);
+                    bool can_harvest = !gs.creative_mode;
+                    if (!gs.creative_mode && can_break && bt.require_tool != 255) {
                         if (!tool || (int)tool->type != (int)bt.require_tool) {
                             can_harvest = false;
                         } else {
@@ -3257,7 +4024,9 @@ int main(int argc, char** argv) {
                         }
 
                         float damage_per_tick = 1.0f;
-                        if (hardness > 0.0f) {
+                        if (gs.creative_mode) {
+                            damage_per_tick = 1.0f;
+                        } else if (hardness > 0.0f) {
                             float divisor = can_harvest ? 30.0f : 100.0f;
                             damage_per_tick = (tool_speed / hardness) / divisor;
                         }
@@ -3267,11 +4036,12 @@ int main(int argc, char** argv) {
                         if (gs.mining_progress >= 1.0f) {
                             AudioManager::get().play_break_at(target_block, gs.mining_target);
                             Vector3 break_origin = gs.mining_target;
+                            ItemDropManager* hammer_drops = gs.creative_mode ? nullptr : &item_drops;
                             if (tool && tool->type == TOOL_HAMMER) {
                                 int broken = (ui.hammer_mode == 1)
-                                    ? world.smooth_terrain_density((int)gs.mining_block.x, (int)gs.mining_block.y, (int)gs.mining_block.z, hammer_area, (int)tool->tier, &item_drops)
-                                    : world.flatten_terrain((int)gs.mining_block.x, (int)gs.mining_block.y, (int)gs.mining_block.z, hammer_area, (int)tool->tier, &item_drops);
-                                if (hardness > 0.0f) {
+                                    ? world.smooth_terrain_density((int)gs.mining_block.x, (int)gs.mining_block.y, (int)gs.mining_block.z, hammer_area, (int)tool->tier, hammer_drops)
+                                    : world.flatten_terrain((int)gs.mining_block.x, (int)gs.mining_block.y, (int)gs.mining_block.z, hammer_area, (int)tool->tier, hammer_drops);
+                                if (hardness > 0.0f && !gs.creative_mode) {
                                     int uses = std::max(1, broken);
                                     tool->durability_current -= uses;
                                     if (tool->durability_current <= 0) ui.remove_active_tool();
@@ -3286,7 +4056,7 @@ int main(int argc, char** argv) {
                                     };
                                     item_drops.spawn(drop_pos, bt.drop_id, bt.drop_is_item, 1, drop_vel, 0.1f);
                                 }
-                                if (target_block == Config::LEAVES) {
+                                if (!gs.creative_mode && target_block == Config::LEAVES) {
                                     if (Config::rand_float(0.0f, 1.0f) < 0.25f) {
                                         Vector3 apple_pos = { (float)gs.mining_block.x + 0.5f, (float)gs.mining_block.y + 0.5f, (float)gs.mining_block.z + 0.5f };
                                         Vector3 apple_vel = { Config::rand_float(-0.6f, 0.6f), 2.5f, Config::rand_float(-0.6f, 0.6f) };
@@ -3362,7 +4132,7 @@ int main(int argc, char** argv) {
                                     uint8_t above_b = world.get_block(mx, my + 1, mz);
                                     if (Config::is_plant_block(above_b) && Config::BLOCKS.count(above_b)) {
                                         const auto& abt = Config::BLOCKS.at(above_b);
-                                        if (abt.drop_id != 255) {
+                                        if (!gs.creative_mode && abt.drop_id != 255) {
                                             item_drops.spawn({ (float)mx, (float)my + 0.75f, (float)mz }, abt.drop_id, abt.drop_is_item, 1,
                                                              { Config::rand_float(-0.6f, 0.6f), 2.1f, Config::rand_float(-0.6f, 0.6f) }, 0.08f);
                                         }
@@ -3393,19 +4163,19 @@ int main(int argc, char** argv) {
                                         }
                                     }
                                 }
-                                if (tool && hardness > 0.0f) {
+                                if (tool && hardness > 0.0f && !gs.creative_mode) {
                                     tool->durability_current--;
                                     if (tool->durability_current <= 0) ui.remove_active_tool();
                                 }
                             }
                             Vector3 burst_center = Vector3Lerp({ gs.mining_block.x, gs.mining_block.y, gs.mining_block.z }, break_origin, 0.35f);
                             spawn_mining_chips(burst_center, target_block, 24, 1.35f, true);
-                            if (hardness >= 1.0f) gs.hitstop_timer = std::max(gs.hitstop_timer, 0.018f);
-                            gs.cam_trauma = std::min(1.0f, gs.cam_trauma + (hardness > 0.5f ? 0.14f : 0.06f));
+                            if (hardness >= 1.0f && !gs.creative_mode) gs.hitstop_timer = std::max(gs.hitstop_timer, 0.018f);
+                            gs.cam_trauma = std::min(1.0f, gs.cam_trauma + (gs.creative_mode ? 0.04f : (hardness > 0.5f ? 0.14f : 0.06f)));
                             g_viewmodel_state.hit_recoil = std::max(g_viewmodel_state.hit_recoil, 0.035f);
                             gs.mining_progress = 0.0f;
                             gs.is_mining = false;
-                            gs.mining_cooldown = (hardness <= 0.0f) ? 1 : 5;
+                            gs.mining_cooldown = gs.creative_mode ? 4 : ((hardness <= 0.0f) ? 1 : 5);
                         }
                     } else {
                         gs.mining_progress = 0.0f;
@@ -3496,6 +4266,10 @@ int main(int argc, char** argv) {
         SetShaderValue(world.mat_solid.shader, camPosLocSolid, &render_cam.position, SHADER_UNIFORM_VEC3);
         SetShaderValue(world.mat_plants.shader, timeLocPlants, &shaderTime, SHADER_UNIFORM_FLOAT);
         SetShaderValue(world.mat_plants.shader, camPosLocPlants, &render_cam.position, SHADER_UNIFORM_VEC3);
+        int pixel_art_mode_u = (Config::PIXEL_ART_ENABLED && !pixel_art_init_failed) ? 1 : 0;
+        if (pixelArtModeLocSolid >= 0) SetShaderValue(world.mat_solid.shader, pixelArtModeLocSolid, &pixel_art_mode_u, SHADER_UNIFORM_INT);
+        if (pixelArtModeLocPlants >= 0) SetShaderValue(world.mat_plants.shader, pixelArtModeLocPlants, &pixel_art_mode_u, SHADER_UNIFORM_INT);
+        if (pixelArtModeLocWater >= 0) SetShaderValue(world.mat_water.shader, pixelArtModeLocWater, &pixel_art_mode_u, SHADER_UNIFORM_INT);
         SetShaderValue(world.mat_water.shader, timeLocWater, &shaderTime, SHADER_UNIFORM_FLOAT);
         SetShaderValue(world.mat_water.shader, camPosLocWater, &render_cam.position, SHADER_UNIFORM_VEC3);
         SetShaderValue(world.mat_water_depth.shader, timeLocWaterDepth, &shaderTime, SHADER_UNIFORM_FLOAT);
@@ -3511,7 +4285,7 @@ int main(int argc, char** argv) {
         if (rain_k > 0.001f) {
             light_intensity = std::max(0.05f, light_intensity * (1.0f - rain_k * 0.34f));
         }
-        
+
         // Color dinámico de niebla que coincide exactamente con el cielo diurno y nocturno (y atmósfera nublada en lluvia)
         float fogColorVec[3] = {
             (1.0f - dayFactor) * 0.01f + dayFactor * (135.0f / 255.0f),
@@ -3549,28 +4323,22 @@ int main(int argc, char** argv) {
             fog_start *= (1.0f - rain_k * 0.58f);
             fog_end   *= (1.0f - rain_k * 0.50f);
         }
-        Color sky_color = { 
-            (unsigned char)(fogColorVec[0] * 255.0f), 
-            (unsigned char)(fogColorVec[1] * 255.0f), 
-            (unsigned char)(fogColorVec[2] * 255.0f), 
-            255 
+        Color sky_color = {
+            (unsigned char)(fogColorVec[0] * 255.0f),
+            (unsigned char)(fogColorVec[1] * 255.0f),
+            (unsigned char)(fogColorVec[2] * 255.0f),
+            255
         };
         int sw_rt = GetScreenWidth();
         int sh_rt = GetScreenHeight();
         ensure_scene_rt(sw_rt, sh_rt);
         bool use_post = (Config::POSTPROCESS_ENABLED && scene_rt.id != 0 && scene_rt.depth.id != 0 && postProcessShader.id != 0 && sw_rt > 0 && sh_rt > 0);
-        if (use_post) {
-            BeginTextureMode(scene_rt);
-        } else {
-            BeginDrawing();
-        }
-        ClearBackground(sky_color);
-        
+
         // Pass dynamic fog color to shaders
         SetShaderValue(world.mat_solid.shader, fogLocSolid, fogColorVec, SHADER_UNIFORM_VEC3);
         SetShaderValue(world.mat_plants.shader, fogLocPlants, fogColorVec, SHADER_UNIFORM_VEC3);
         SetShaderValue(world.mat_water.shader, fogLocWater, fogColorVec, SHADER_UNIFORM_VEC3);
-        
+
         SetShaderValue(world.mat_solid.shader, fogStartLocSolid, &fog_start, SHADER_UNIFORM_FLOAT);
         SetShaderValue(world.mat_solid.shader, fogEndLocSolid, &fog_end, SHADER_UNIFORM_FLOAT);
         SetShaderValue(world.mat_plants.shader, fogStartLocPlants, &fog_start, SHADER_UNIFORM_FLOAT);
@@ -3625,194 +4393,298 @@ int main(int argc, char** argv) {
         if (dynLightPosLocWater >= 0) SetShaderValue(world.mat_water.shader, dynLightPosLocWater, &dyn_light_pos, SHADER_UNIFORM_VEC3);
         if (dynLightColLocWater >= 0) SetShaderValue(world.mat_water.shader, dynLightColLocWater, &gs.dyn_light_col, SHADER_UNIFORM_VEC3);
         if (dynLightRadLocWater >= 0) SetShaderValue(world.mat_water.shader, dynLightRadLocWater, &eff_dyn_rad, SHADER_UNIFORM_FLOAT);
-        
+
         // Materials remain pure white so the voxel light shader handles night and torch intensity accurately
         world.mat_solid.maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
         world.mat_water.maps[MATERIAL_MAP_DIFFUSE].color = { 255, 255, 255, 200 };
         world.mat_plants.maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
 
-        rlSetClipPlanes(0.05, static_cast<double>(Config::get_far_clip()));
-        BeginMode3D(render_cam);
-        
-        DrawCelestialScene(render_cam, gs.day_time, light_intensity, tex_sun, tex_moon, tex_clouds,
-                           sky_side, sky_top, sky_bottom, skyboxShader, skyboxSunDirLoc, skyboxViewRotLoc, skyboxCamPosLoc,
-                           world.mat_solid, terrainSolidSunDirLoc, world.mat_plants, terrainPlantsSunDirLoc,
-                           world.mat_water, waterSunDirLoc, rain_k);
-
-        world.draw(render_cam, cam_head_in_water || cam_head_in_lava, gs.spectator_mode);
-        item_drops.draw(spritesheet, light_intensity, partial_ticks);
-        mob_system.draw(render_cam, world, light_intensity, partial_ticks, dyn_light_pos, gs.dyn_light_col, eff_dyn_rad);
-
-        if (gs.camera_mode != 0 && !gs.spectator_mode) {
-            Vector3 feet_p = { render_pos.x, render_pos.y + render_step - Config::PLAYER_EYE_HEIGHT, render_pos.z };
-            int pwx = (int)std::round(feet_p.x);
-            int pwy = std::clamp((int)std::round(feet_p.y + 0.9f), 0, Config::GRID_Y - 1);
-            int pwz = (int)std::round(feet_p.z);
-            uint8_t raw_pl = world.get_light(pwx, pwy, pwz);
-            float psun = (static_cast<float>(VoxelLighting::get_sunlight(raw_pl)) / 15.0f) * light_intensity;
-            float pblk = static_cast<float>(VoxelLighting::get_blocklight(raw_pl)) / 15.0f;
-            float pdyn = (eff_dyn_rad > 0.2f) ? std::min(0.95f, eff_dyn_rad * 0.09f) : 0.0f;
-            float plit = std::clamp(std::max({ psun, pblk, pdyn }), 0.16f, 1.0f);
-
-            auto ang_diff_r = [](float a, float b) -> float {
-                float d = a - b;
-                while (d > 180.0f) d -= 360.0f;
-                while (d < -180.0f) d += 360.0f;
-                return d;
-            };
-            float tp_byaw = gs.prev_body_yaw + ang_diff_r(gs.body_yaw, gs.prev_body_yaw) * partial_ticks;
-            float tp_hyaw = std::atan2(cam_forward.x, cam_forward.z) * RAD2DEG;
-            float tp_hpitch = std::asin(std::clamp(cam_forward.y, -1.0f, 1.0f)) * RAD2DEG;
-            float hurt_u_tp = (gs.hurt_flash_timer > 0.0f) ? (gs.hurt_flash_timer / 0.25f) : 0.0f;
-
-            ThirdPersonPlayerParams tpp = {
-                feet_p, tp_byaw, tp_hyaw, tp_hpitch, render_walk_phase, render_walk_amt,
-                plit, hurt_u_tp, gs.is_dead, gs.is_grounded, render_crouch
-            };
-            DrawThirdPersonPlayer(tpp, g_viewmodel_state, ui, spritesheet, spritesheet_items);
+        bool pixel_mode = Config::PIXEL_ART_ENABLED && !pixel_art_init_failed;
+        if (pixel_mode && pixel_art.ready() && pixel_art.probe_resolution() != Config::PIXEL_ART_PROBE_RES) {
+            pixel_art.shutdown();
+            pixel_art_init_failed = false;
         }
-
-        // Astillas/partículas 3D (texturizadas para bloques/plantas y flat-shaded para mobs)
-        if (!mining_chips.empty()) {
-            rlEnableDepthTest();
-            rlEnableDepthMask();
-            rlDisableBackfaceCulling();
-            unsigned int cur_tex = 999999u;
-            for (const auto& chip : mining_chips) {
-                unsigned int want_tex = (chip.textured && spritesheet.id != 0) ? spritesheet.id : 0u;
-                if (want_tex != cur_tex) {
-                    rlDrawRenderBatchActive();
-                    rlSetTexture(want_tex);
-                    cur_tex = want_tex;
-                }
-                Vector3 cpos = Vector3Lerp(chip.prev_pos, chip.pos, partial_ticks);
-                float t = chip.age / chip.life;
-                float s = 1.0f - t * 0.55f;
-                float hx = chip.scale.x * s * 0.5f;
-                float hy = chip.scale.y * s * 0.5f;
-                float hz = chip.scale.z * s * 0.5f;
-                unsigned char alpha = (unsigned char)(255.0f * (1.0f - t * t));
-                auto shade = [&](float mul) -> Color {
-                    return Color{
-                        (unsigned char)std::clamp((int)(chip.col.r * light_intensity * mul), 0, 255),
-                        (unsigned char)std::clamp((int)(chip.col.g * light_intensity * mul), 0, 255),
-                        (unsigned char)std::clamp((int)(chip.col.b * light_intensity * mul), 0, 255),
-                        alpha
-                    };
-                };
-                Color c_top = shade(1.08f);
-                Color c_fb  = shade(0.90f);
-                Color c_lr  = shade(0.78f);
-                Color c_bot = shade(0.62f);
-                float u0 = chip.uv0.x, v0 = chip.uv0.y;
-                float u1 = chip.uv1.x, v1 = chip.uv1.y;
-
-                rlPushMatrix();
-                    rlTranslatef(cpos.x, cpos.y, cpos.z);
-                    rlRotatef(chip.rot, 0.35f, 1.0f, 0.25f);
-                    rlBegin(RL_QUADS);
-                        rlColor4ub(c_top.r, c_top.g, c_top.b, c_top.a);
-                        rlTexCoord2f(u0, v0); rlVertex3f(-hx,  hy, -hz);
-                        rlTexCoord2f(u0, v1); rlVertex3f(-hx,  hy,  hz);
-                        rlTexCoord2f(u1, v1); rlVertex3f( hx,  hy,  hz);
-                        rlTexCoord2f(u1, v0); rlVertex3f( hx,  hy, -hz);
-
-                        rlColor4ub(c_bot.r, c_bot.g, c_bot.b, c_bot.a);
-                        rlTexCoord2f(u0, v1); rlVertex3f(-hx, -hy,  hz);
-                        rlTexCoord2f(u0, v0); rlVertex3f(-hx, -hy, -hz);
-                        rlTexCoord2f(u1, v0); rlVertex3f( hx, -hy, -hz);
-                        rlTexCoord2f(u1, v1); rlVertex3f( hx, -hy,  hz);
-
-                        rlColor4ub(c_fb.r, c_fb.g, c_fb.b, c_fb.a);
-                        rlTexCoord2f(u0, v1); rlVertex3f(-hx, -hy,  hz);
-                        rlTexCoord2f(u1, v1); rlVertex3f( hx, -hy,  hz);
-                        rlTexCoord2f(u1, v0); rlVertex3f( hx,  hy,  hz);
-                        rlTexCoord2f(u0, v0); rlVertex3f(-hx,  hy,  hz);
-
-                        rlTexCoord2f(u1, v1); rlVertex3f( hx, -hy, -hz);
-                        rlTexCoord2f(u0, v1); rlVertex3f(-hx, -hy, -hz);
-                        rlTexCoord2f(u0, v0); rlVertex3f(-hx,  hy, -hz);
-                        rlTexCoord2f(u1, v0); rlVertex3f( hx,  hy, -hz);
-
-                        rlColor4ub(c_lr.r, c_lr.g, c_lr.b, c_lr.a);
-                        rlTexCoord2f(u1, v1); rlVertex3f( hx, -hy,  hz);
-                        rlTexCoord2f(u0, v1); rlVertex3f( hx, -hy, -hz);
-                        rlTexCoord2f(u0, v0); rlVertex3f( hx,  hy, -hz);
-                        rlTexCoord2f(u1, v0); rlVertex3f( hx,  hy,  hz);
-
-                        rlTexCoord2f(u0, v1); rlVertex3f(-hx, -hy, -hz);
-                        rlTexCoord2f(u1, v1); rlVertex3f(-hx, -hy,  hz);
-                        rlTexCoord2f(u1, v0); rlVertex3f(-hx,  hy,  hz);
-                        rlTexCoord2f(u0, v0); rlVertex3f(-hx,  hy, -hz);
-                    rlEnd();
-                rlPopMatrix();
+        if (pixel_mode && !pixel_art.ready()) {
+            if (!pixel_art.init(Config::PIXEL_ART_PROBE_RES)) {
+                pixel_art_init_failed = true;
+                pixel_mode = false;
+                chat.add_message("Pixel art 3D no disponible en este equipo");
             }
-            rlDrawRenderBatchActive();
-            rlSetTexture(0);
-            rlEnableBackfaceCulling();
         }
+        const bool active_pixel_art = pixel_mode && pixel_art.ready();
 
-        g_cozy_system.draw(render_cam, world, light_intensity, dyn_light_pos, gs.dyn_light_col, eff_dyn_rad);
-
-        // Onda / destello volumetrico breve al romper un bloque
-        if (!break_bursts.empty()) {
-            rlSetTexture(0);
-            rlDisableDepthMask();
-            rlEnableColorBlend();
-            rlSetLineWidth(2.0f);
-            for (const auto& bb : break_bursts) {
-                float u = std::clamp(bb.age / std::max(0.01f, bb.life), 0.0f, 1.0f);
-                float ease = 1.0f - (1.0f - u) * (1.0f - u);
-                float r = bb.max_radius * (0.35f + 0.65f * ease);
-                float a = (1.0f - u) * (1.0f - u);
-                Color wc = Color{
-                    static_cast<unsigned char>(std::min(255, (int)bb.col.r + 55)),
-                    static_cast<unsigned char>(std::min(255, (int)bb.col.g + 55)),
-                    static_cast<unsigned char>(std::min(255, (int)bb.col.b + 55)),
-                    static_cast<unsigned char>(210.0f * a)
-                };
-                rlPushMatrix();
-                    rlTranslatef(bb.pos.x, bb.pos.y, bb.pos.z);
-                    rlBegin(RL_LINES);
-                        rlColor4ub(wc.r, wc.g, wc.b, wc.a);
-                        rlVertex3f(-r, -r,  r); rlVertex3f( r, -r,  r);
-                        rlVertex3f( r, -r,  r); rlVertex3f( r,  r,  r);
-                        rlVertex3f( r,  r,  r); rlVertex3f(-r,  r,  r);
-                        rlVertex3f(-r,  r,  r); rlVertex3f(-r, -r,  r);
-                        rlVertex3f(-r, -r, -r); rlVertex3f( r, -r, -r);
-                        rlVertex3f( r, -r, -r); rlVertex3f( r,  r, -r);
-                        rlVertex3f( r,  r, -r); rlVertex3f(-r,  r, -r);
-                        rlVertex3f(-r,  r, -r); rlVertex3f(-r, -r, -r);
-                        rlVertex3f(-r, -r,  r); rlVertex3f(-r, -r, -r);
-                        rlVertex3f( r, -r,  r); rlVertex3f( r, -r, -r);
-                        rlVertex3f( r,  r,  r); rlVertex3f( r,  r, -r);
-                        rlVertex3f(-r,  r,  r); rlVertex3f(-r,  r, -r);
-                    rlEnd();
-                rlPopMatrix();
-            }
-            rlSetLineWidth(1.0f);
-            rlEnableDepthMask();
-        }
-        
-        if (gs.show_chunks) {
-            DrawChunkDebug(render_cam);
-        }
-        
-        EndMode3D(); // Flush and close standard 3D pass
-        
         if (!IsMouseButtonDown(MOUSE_LEFT_BUTTON)) {
             gs.hammer_flatten_locked = false;
         }
         Vector3 sun_dir_w = Vector3Normalize({ std::cos(gs.day_time), std::sin(gs.day_time), 0.0f });
-        {
-            ToolSlot* bh_tool = (ui.selected_slot == 0) ? ui.get_active_tool() : nullptr;
-            int locked_flat_y = (bh_tool && bh_tool->type == TOOL_HAMMER && ui.hammer_mode == 0 && gs.hammer_flatten_locked)
-                ? gs.hammer_flatten_y : -1;
-            BlockHighlightParams bh_params = { world, ui, render_cam, ray_hit_valid && !aiming_at_mob, target_solid, target_empty, hit, spritesheet, gs.is_mining ? gs.mining_progress : 0.0f, &plant_aim, sun_dir_w, light_intensity, locked_flat_y };
+        ToolSlot* bh_tool = (ui.selected_slot == 0) ? ui.get_active_tool() : nullptr;
+        int locked_flat_y = (bh_tool && bh_tool->type == TOOL_HAMMER && ui.hammer_mode == 0 && gs.hammer_flatten_locked)
+            ? gs.hammer_flatten_y : -1;
+        BlockHighlightParams bh_params = {
+            world, ui, render_cam, ray_hit_valid && !aiming_at_mob,
+            target_solid, target_empty, hit, spritesheet,
+            gs.is_mining ? gs.mining_progress : 0.0f, &plant_aim,
+            sun_dir_w, light_intensity, locked_flat_y, active_pixel_art
+        };
+
+        auto draw_dynamic_world = [&]() {
+            item_drops.draw(spritesheet, light_intensity, partial_ticks);
+            mob_system.draw(render_cam, world, light_intensity, partial_ticks, dyn_light_pos, gs.dyn_light_col, eff_dyn_rad);
+
+            if (gs.camera_mode != 0 && !gs.spectator_mode) {
+                Vector3 feet_p = { render_pos.x, render_pos.y + render_step - Config::PLAYER_EYE_HEIGHT, render_pos.z };
+                int pwx = (int)std::round(feet_p.x);
+                int pwy = std::clamp((int)std::round(feet_p.y + 0.9f), 0, Config::GRID_Y - 1);
+                int pwz = (int)std::round(feet_p.z);
+                uint8_t raw_pl = world.get_light(pwx, pwy, pwz);
+                float psun = (static_cast<float>(VoxelLighting::get_sunlight(raw_pl)) / 15.0f) * light_intensity;
+                float pblk = static_cast<float>(VoxelLighting::get_blocklight(raw_pl)) / 15.0f;
+                float pdyn = (eff_dyn_rad > 0.2f) ? std::min(0.95f, eff_dyn_rad * 0.09f) : 0.0f;
+                float plit = std::clamp(std::max({ psun, pblk, pdyn }), 0.16f, 1.0f);
+
+                auto ang_diff_r = [](float a, float b) -> float {
+                    float d = a - b;
+                    while (d > 180.0f) d -= 360.0f;
+                    while (d < -180.0f) d += 360.0f;
+                    return d;
+                };
+                float tp_byaw = gs.prev_body_yaw + ang_diff_r(gs.body_yaw, gs.prev_body_yaw) * partial_ticks;
+                float tp_hyaw = std::atan2(cam_forward.x, cam_forward.z) * RAD2DEG;
+                float tp_hpitch = std::asin(std::clamp(cam_forward.y, -1.0f, 1.0f)) * RAD2DEG;
+                float hurt_u_tp = (gs.hurt_flash_timer > 0.0f) ? (gs.hurt_flash_timer / 0.25f) : 0.0f;
+
+                ThirdPersonPlayerParams tpp = {
+                    feet_p, tp_byaw, tp_hyaw, tp_hpitch, render_walk_phase, render_walk_amt,
+                    plit, hurt_u_tp, gs.is_dead, gs.is_grounded, render_crouch
+                };
+                DrawThirdPersonPlayer(tpp, g_viewmodel_state, ui, spritesheet, spritesheet_items);
+            }
+
+            // Astillas/partículas 3D (texturizadas para bloques/plantas y flat-shaded para mobs)
+            if (!mining_chips.empty()) {
+                rlEnableDepthTest();
+                rlEnableDepthMask();
+                rlDisableBackfaceCulling();
+                unsigned int cur_tex = 999999u;
+                for (const auto& chip : mining_chips) {
+                    unsigned int want_tex = (chip.textured && spritesheet.id != 0) ? spritesheet.id : 0u;
+                    if (want_tex != cur_tex) {
+                        rlDrawRenderBatchActive();
+                        rlSetTexture(want_tex);
+                        cur_tex = want_tex;
+                    }
+                    Vector3 cpos = Vector3Lerp(chip.prev_pos, chip.pos, partial_ticks);
+                    float t = chip.age / chip.life;
+                    float s = 1.0f - t * 0.55f;
+                    float hx = chip.scale.x * s * 0.5f;
+                    float hy = chip.scale.y * s * 0.5f;
+                    float hz = chip.scale.z * s * 0.5f;
+                    unsigned char alpha = (unsigned char)(255.0f * (1.0f - t * t));
+                    auto shade = [&](float mul) -> Color {
+                        return Color{
+                            (unsigned char)std::clamp((int)(chip.col.r * light_intensity * mul), 0, 255),
+                            (unsigned char)std::clamp((int)(chip.col.g * light_intensity * mul), 0, 255),
+                            (unsigned char)std::clamp((int)(chip.col.b * light_intensity * mul), 0, 255),
+                            alpha
+                        };
+                    };
+                    Color c_top = shade(1.08f);
+                    Color c_fb  = shade(0.90f);
+                    Color c_lr  = shade(0.78f);
+                    Color c_bot = shade(0.62f);
+                    float u0 = chip.uv0.x, v0 = chip.uv0.y;
+                    float u1 = chip.uv1.x, v1 = chip.uv1.y;
+
+                    rlPushMatrix();
+                        rlTranslatef(cpos.x, cpos.y, cpos.z);
+                        rlRotatef(chip.rot, 0.35f, 1.0f, 0.25f);
+                        rlBegin(RL_QUADS);
+                            rlColor4ub(c_top.r, c_top.g, c_top.b, c_top.a);
+                            rlTexCoord2f(u0, v0); rlVertex3f(-hx,  hy, -hz);
+                            rlTexCoord2f(u0, v1); rlVertex3f(-hx,  hy,  hz);
+                            rlTexCoord2f(u1, v1); rlVertex3f( hx,  hy,  hz);
+                            rlTexCoord2f(u1, v0); rlVertex3f( hx,  hy, -hz);
+
+                            rlColor4ub(c_bot.r, c_bot.g, c_bot.b, c_bot.a);
+                            rlTexCoord2f(u0, v1); rlVertex3f(-hx, -hy,  hz);
+                            rlTexCoord2f(u0, v0); rlVertex3f(-hx, -hy, -hz);
+                            rlTexCoord2f(u1, v0); rlVertex3f( hx, -hy, -hz);
+                            rlTexCoord2f(u1, v1); rlVertex3f( hx, -hy,  hz);
+
+                            rlColor4ub(c_fb.r, c_fb.g, c_fb.b, c_fb.a);
+                            rlTexCoord2f(u0, v1); rlVertex3f(-hx, -hy,  hz);
+                            rlTexCoord2f(u1, v1); rlVertex3f( hx, -hy,  hz);
+                            rlTexCoord2f(u1, v0); rlVertex3f( hx,  hy,  hz);
+                            rlTexCoord2f(u0, v0); rlVertex3f(-hx,  hy,  hz);
+
+                            rlTexCoord2f(u1, v1); rlVertex3f( hx, -hy, -hz);
+                            rlTexCoord2f(u0, v1); rlVertex3f(-hx, -hy, -hz);
+                            rlTexCoord2f(u0, v0); rlVertex3f(-hx,  hy, -hz);
+                            rlTexCoord2f(u1, v0); rlVertex3f( hx,  hy, -hz);
+
+                            rlColor4ub(c_lr.r, c_lr.g, c_lr.b, c_lr.a);
+                            rlTexCoord2f(u1, v1); rlVertex3f( hx, -hy,  hz);
+                            rlTexCoord2f(u0, v1); rlVertex3f( hx, -hy, -hz);
+                            rlTexCoord2f(u0, v0); rlVertex3f( hx,  hy, -hz);
+                            rlTexCoord2f(u1, v0); rlVertex3f( hx,  hy,  hz);
+
+                            rlTexCoord2f(u0, v1); rlVertex3f(-hx, -hy, -hz);
+                            rlTexCoord2f(u1, v1); rlVertex3f(-hx, -hy,  hz);
+                            rlTexCoord2f(u1, v0); rlVertex3f(-hx,  hy,  hz);
+                            rlTexCoord2f(u0, v0); rlVertex3f(-hx,  hy, -hz);
+                        rlEnd();
+                    rlPopMatrix();
+                }
+                rlDrawRenderBatchActive();
+                rlSetTexture(0);
+                rlEnableBackfaceCulling();
+            }
+
+            g_cozy_system.draw(render_cam, world, light_intensity, dyn_light_pos, gs.dyn_light_col, eff_dyn_rad);
+
+            // Onda / destello volumetrico breve al romper un bloque
+            if (!break_bursts.empty()) {
+                rlSetTexture(0);
+                rlDisableDepthMask();
+                rlEnableColorBlend();
+                rlSetLineWidth(active_pixel_art ? 1.0f : 2.0f);
+                for (const auto& bb : break_bursts) {
+                    float u = std::clamp(bb.age / std::max(0.01f, bb.life), 0.0f, 1.0f);
+                    float ease = 1.0f - (1.0f - u) * (1.0f - u);
+                    float r = bb.max_radius * (0.35f + 0.65f * ease);
+                    float a = (1.0f - u) * (1.0f - u);
+                    Color wc = Color{
+                        static_cast<unsigned char>(std::min(255, (int)bb.col.r + 55)),
+                        static_cast<unsigned char>(std::min(255, (int)bb.col.g + 55)),
+                        static_cast<unsigned char>(std::min(255, (int)bb.col.b + 55)),
+                        static_cast<unsigned char>(210.0f * a)
+                    };
+                    rlPushMatrix();
+                        rlTranslatef(bb.pos.x, bb.pos.y, bb.pos.z);
+                        rlBegin(RL_LINES);
+                            rlColor4ub(wc.r, wc.g, wc.b, wc.a);
+                            rlVertex3f(-r, -r,  r); rlVertex3f( r, -r,  r);
+                            rlVertex3f( r, -r,  r); rlVertex3f( r,  r,  r);
+                            rlVertex3f( r,  r,  r); rlVertex3f(-r,  r,  r);
+                            rlVertex3f(-r,  r,  r); rlVertex3f(-r, -r,  r);
+                            rlVertex3f(-r, -r, -r); rlVertex3f( r, -r, -r);
+                            rlVertex3f( r, -r, -r); rlVertex3f( r,  r, -r);
+                            rlVertex3f( r,  r, -r); rlVertex3f(-r,  r, -r);
+                            rlVertex3f(-r,  r, -r); rlVertex3f(-r, -r, -r);
+                            rlVertex3f(-r, -r,  r); rlVertex3f(-r, -r, -r);
+                            rlVertex3f( r, -r,  r); rlVertex3f( r, -r, -r);
+                            rlVertex3f( r,  r,  r); rlVertex3f( r,  r, -r);
+                            rlVertex3f(-r,  r,  r); rlVertex3f(-r,  r, -r);
+                        rlEnd();
+                    rlPopMatrix();
+                }
+                rlSetLineWidth(1.0f);
+                rlEnableDepthMask();
+            }
+
+            if (active_pixel_art) {
+                DrawBlockHighlight(bh_params);
+            }
+        };
+
+        // ==================== PIXEL ART 3D (texel splatting + dinamicos + viewmodel) ====================
+        int caps_this_frame = 0;
+        if (active_pixel_art) {
+            // Radio estable (sin el flicker de la antorcha) para no recapturar cada frame.
+            const float light_sig = dayFactor * 4.0f + rain_k * 2.0f + gs.dyn_light_radius * 0.15f +
+                                    (cam_head_in_water ? 10.0f : 0.0f) + (cam_head_in_lava ? 20.0f : 0.0f);
+            pixel_art.set_sun_dir(sun_dir_w);
+            caps_this_frame = pixel_art.update(render_cam,
+                                world.edit_serial.load(std::memory_order_relaxed),
+                                world.chunk_count(),
+                                gs.total_ticks,
+                                light_sig,
+                                [&](const Camera3D& probe_cam, float probe_aspect) {
+                SetShaderValue(world.mat_solid.shader, camPosLocSolid, &probe_cam.position, SHADER_UNIFORM_VEC3);
+                SetShaderValue(world.mat_plants.shader, camPosLocPlants, &probe_cam.position, SHADER_UNIFORM_VEC3);
+                SetShaderValue(world.mat_water.shader, camPosLocWater, &probe_cam.position, SHADER_UNIFORM_VEC3);
+                DrawCelestialScene(probe_cam, gs.day_time, light_intensity, tex_sun, tex_moon, tex_clouds,
+                                    sky_side, sky_top, sky_bottom, skyboxShader, skyboxSunDirLoc, skyboxViewRotLoc, skyboxCamPosLoc,
+                                    world.mat_solid, terrainSolidSunDirLoc, world.mat_plants, terrainPlantsSunDirLoc,
+                                    world.mat_water, waterSunDirLoc, rain_k);
+                world.draw(probe_cam, cam_head_in_water || cam_head_in_lava, gs.spectator_mode, probe_aspect);
+            }, sky_color, make_sanitize_origin(world));
+
+            SetShaderValue(world.mat_solid.shader, camPosLocSolid, &render_cam.position, SHADER_UNIFORM_VEC3);
+            SetShaderValue(world.mat_plants.shader, camPosLocPlants, &render_cam.position, SHADER_UNIFORM_VEC3);
+            SetShaderValue(world.mat_water.shader, camPosLocWater, &render_cam.position, SHADER_UNIFORM_VEC3);
+
+            // Actualizar/renderizar viewmodel antes de dinamicos (3ra persona lee swing_timer)
+            if (!gs.spectator_mode && !ui.is_open && !chat.is_open) {
+                if (gs.camera_mode == 0) {
+                    pixel_art.render_viewmodel(sw_rt, sh_rt, [&]() {
+                        DrawFirstPersonViewmodel(g_viewmodel_state, ui, spritesheet, spritesheet_items, light_intensity,
+                                                 gs.is_mining, gs.mining_progress, gs.is_grounded, GetFrameTime(),
+                                                 attack_charge, true, render_walk_phase, render_walk_amt, render_crouch);
+                    });
+                } else {
+                    pixel_art.clear_viewmodel();
+                    DrawFirstPersonViewmodel(g_viewmodel_state, ui, spritesheet, spritesheet_items, light_intensity,
+                                             gs.is_mining, gs.mining_progress, gs.is_grounded, GetFrameTime(),
+                                             attack_charge, false, render_walk_phase, render_walk_amt, render_crouch);
+                }
+            } else {
+                pixel_art.clear_viewmodel();
+            }
+
+            // Renderizar mobs, items, 3ra persona, astillas, particulas y highlight a baja resolucion
+            pixel_art.render_dynamic(render_cam, sw_rt, sh_rt, draw_dynamic_world);
+
+            static double last_face_dump = -1.0;
+            if (std::getenv("SVE_PIXELART_DUMP") && GetTime() - last_face_dump > 8.0) {
+                last_face_dump = GetTime();
+                pixel_art.debug_dump_faces("pixelart_dump");
+            }
+        }
+        static double last_stats_time = -1.0;
+        if (std::getenv("SVE_PIXELART_STATS") && GetTime() - last_stats_time >= 1.0) {
+            last_stats_time = GetTime();
+            TraceLog(LOG_WARNING, "PIXELART t=%.1f fps=%d mode=%d caps=%d capms=%zu eye=%zu fade=%.2f phase=%d",
+                     GetTime(), GetFPS(), pixel_mode ? 1 : 0, caps_this_frame,
+                     pixel_mode ? pixel_art.last_capture_ms() : 0,
+                     pixel_mode ? pixel_art.last_eye_ms() : 0,
+                     pixel_mode ? pixel_art.blend_progress() : 0.0f,
+                     pixel_mode ? pixel_art.phase_id() : 0);
+        }
+
+        if (use_post) {
+            BeginTextureMode(scene_rt);
+        } else {
+            BeginDrawing();
+        }
+        ClearBackground(sky_color);
+
+        rlSetClipPlanes(0.05, static_cast<double>(Config::get_far_clip()));
+        BeginMode3D(render_cam);
+
+        if (active_pixel_art) {
+            pixel_art.render(render_cam, sw_rt, sh_rt);
+        } else {
+            DrawCelestialScene(render_cam, gs.day_time, light_intensity, tex_sun, tex_moon, tex_clouds,
+                               sky_side, sky_top, sky_bottom, skyboxShader, skyboxSunDirLoc, skyboxViewRotLoc, skyboxCamPosLoc,
+                               world.mat_solid, terrainSolidSunDirLoc, world.mat_plants, terrainPlantsSunDirLoc,
+                               world.mat_water, waterSunDirLoc, rain_k);
+
+            world.draw(render_cam, cam_head_in_water || cam_head_in_lava, gs.spectator_mode);
+            draw_dynamic_world();
+        }
+
+        if (gs.show_chunks) {
+            DrawChunkDebug(render_cam);
+        }
+
+        EndMode3D(); // Flush and close standard 3D pass
+
+        if (!active_pixel_art) {
             DrawBlockHighlight(bh_params);
         }
 
-        float low_hp_pulse = (!gs.spectator_mode && !gs.is_dead && gs.health <= 6)
+        float low_hp_pulse = (!gs.spectator_mode && !gs.creative_mode && !gs.is_dead && gs.health <= 6)
             ? (0.35f + 0.35f * (0.5f + 0.5f * std::sin(shaderTime * 5.0f)))
             : 0.0f;
         float hurt_u = (gs.hurt_flash_timer > 0.0f) ? (gs.hurt_flash_timer / 0.25f) : 0.0f;
@@ -3856,6 +4728,10 @@ int main(int argc, char** argv) {
             }
             sun_vis *= (1.0f - rain_k * 0.95f);
 
+            int pixel_art_mode_flag = active_pixel_art ? 1 : 0;
+            float eff_ty = std::max(1.0f, static_cast<float>(Config::PIXEL_ART_PROBE_RES) * std::tan(render_cam.fovy * 0.5f * DEG2RAD));
+            float px_scale = pixel_art_mode_flag ? std::max(1.0f, static_cast<float>(sh_rt) / eff_ty) : 1.0f;
+
             if (ppResLoc >= 0) SetShaderValue(postProcessShader, ppResLoc, pp_res, SHADER_UNIFORM_VEC2);
             if (ppTimeLoc >= 0) SetShaderValue(postProcessShader, ppTimeLoc, &shaderTime, SHADER_UNIFORM_FLOAT);
             if (ppFluidLoc >= 0) SetShaderValue(postProcessShader, ppFluidLoc, &fluid_state, SHADER_UNIFORM_INT);
@@ -3871,9 +4747,15 @@ int main(int argc, char** argv) {
                 float vig_on = 1.0f;
                 SetShaderValue(postProcessShader, ppVignetteLoc, &vig_on, SHADER_UNIFORM_FLOAT);
             }
+            int has_lut = (active_pixel_art && pixel_art.palette_texture().id != 0) ? 1 : 0;
+            if (ppPixelArtLoc >= 0) SetShaderValue(postProcessShader, ppPixelArtLoc, &pixel_art_mode_flag, SHADER_UNIFORM_INT);
+            if (ppPixelScaleLoc >= 0) SetShaderValue(postProcessShader, ppPixelScaleLoc, &px_scale, SHADER_UNIFORM_FLOAT);
+            if (ppHasPaletteLutLoc >= 0) SetShaderValue(postProcessShader, ppHasPaletteLutLoc, &has_lut, SHADER_UNIFORM_INT);
+            SetTextureFilter(scene_rt.texture, pixel_art_mode_flag ? TEXTURE_FILTER_POINT : TEXTURE_FILTER_BILINEAR);
 
             BeginShaderMode(postProcessShader);
             if (ppDepthTexLoc >= 0) SetShaderValueTexture(postProcessShader, ppDepthTexLoc, scene_rt.depth);
+            if (has_lut && ppPaletteLutLoc >= 0) SetShaderValueTexture(postProcessShader, ppPaletteLutLoc, pixel_art.palette_texture());
             DrawTexturePro(
                 scene_rt.texture,
                 Rectangle{ 0.0f, 0.0f, static_cast<float>(scene_rt.texture.width), -static_cast<float>(scene_rt.texture.height) },
@@ -3888,7 +4770,15 @@ int main(int argc, char** argv) {
         // === PRIMERA PERSONA: MANO Y OBJETO EN MANO (VIEWMODEL 3D fuera del SSAO/FBO) ===
         rlSetClipPlanes(0.01, 1000.0);
         if (!gs.spectator_mode && !ui.is_open && !chat.is_open) {
-            DrawFirstPersonViewmodel(g_viewmodel_state, ui, spritesheet, spritesheet_items, light_intensity, gs.is_mining, gs.mining_progress, gs.is_grounded, GetFrameTime(), attack_charge, gs.camera_mode == 0, render_walk_phase, render_walk_amt, render_crouch);
+            if (pixel_mode && pixel_art.ready()) {
+                // En 1ra persona el FBO `vm` ya se renderizo a baja resolucion antes
+                // del pase de escena; en 3ra persona solo se actualizo el estado.
+                if (gs.camera_mode == 0) {
+                    pixel_art.draw_viewmodel_overlay(sw_rt, sh_rt);
+                }
+            } else {
+                DrawFirstPersonViewmodel(g_viewmodel_state, ui, spritesheet, spritesheet_items, light_intensity, gs.is_mining, gs.mining_progress, gs.is_grounded, GetFrameTime(), attack_charge, gs.camera_mode == 0, render_walk_phase, render_walk_amt, render_crouch);
+            }
         }
 
         int cam_x = (int)std::floor(camera.position.x + 0.5f);
@@ -3904,7 +4794,7 @@ int main(int argc, char** argv) {
                 float flash_alpha = hurt_u * 0.30f;
                 DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Fade(RED, flash_alpha));
             }
-            if (!gs.spectator_mode && !gs.is_dead && (gs.health <= 6 || gs.hurt_flash_timer > 0.0f)) {
+            if (!gs.spectator_mode && !gs.creative_mode && !gs.is_dead && (gs.health <= 6 || gs.hurt_flash_timer > 0.0f)) {
                 int sw_v = GetScreenWidth();
                 int sh_v = GetScreenHeight();
                 float va = std::min(0.45f, low_hp_pulse * 0.35f + hurt_u * 0.34f);
@@ -3918,7 +4808,7 @@ int main(int argc, char** argv) {
             }
         }
 
-        if (gs.burn_timer > 0.0f && !gs.is_dead && !gs.spectator_mode) {
+        if (gs.burn_timer > 0.0f && !gs.is_dead && !gs.spectator_mode && !gs.creative_mode) {
             int sw_b = GetScreenWidth();
             int sh_b = GetScreenHeight();
             float pulse = 0.55f + 0.45f * std::sin(GetTime() * 14.0f);
@@ -4059,14 +4949,14 @@ int main(int argc, char** argv) {
         ui.hide_crosshair = (gs.camera_mode == 2);
         ui.draw();
 
-        // HUD de supervivencia (Corazones puros estilo Beta y burbujas sólo si la cabeza está bajo el agua)
-        if (!gs.spectator_mode) {
+        // HUD de supervivencia (Corazones puros estilo Beta y burbujas sólo si la cabeza está bajo el agua; oculto en Creativo/Espectador)
+        if (!gs.spectator_mode && !gs.creative_mode) {
             bool show_air_bubbles = gs.head_in_water || (gs.air_supply < gs.max_air);
             ui.draw_survival_hud(gs.health, gs.max_health, gs.air_supply, gs.max_air, show_air_bubbles, gs.hurt_flash_timer,
                                  gs.stamina, gs.max_stamina, gs.stamina_exhausted, gs.stamina_hud_alpha);
         }
         ui.update_and_draw_pickup_toasts(menu.is_paused() ? 0.0f : dt_frame);
-        
+
         // Barra de progreso de minado con marco y degradado cálido
         if (gs.is_mining && gs.mining_progress > 0.0f && gs.mining_progress < 1.0f) {
             int cx = GetScreenWidth() / 2;
@@ -4126,11 +5016,11 @@ int main(int argc, char** argv) {
                 DrawRectangle(cx - 1, cy - 2, 2, 7, Color{ 250, 250, 255, 235 });
             }
         }
-        
+
         chat.draw();
-        
+
         if (gs.show_debug_info) {
-            DebugOverlayParams do_params = { camera, world, ui, chat, gs.day_time, gs.show_chunks, gs.spectator_mode, ray_hit_valid, target_solid, target_empty, cam_x, cam_z, gpu_label.c_str(), mob_system.active_count() };
+            DebugOverlayParams do_params = { camera, world, ui, chat, gs.day_time, gs.show_chunks, gs.spectator_mode, gs.creative_mode, gs.is_flying, ray_hit_valid, target_solid, target_empty, cam_x, cam_z, gpu_label.c_str(), mob_system.active_count() };
             DrawDebugOverlay(do_params);
         }
 
@@ -4228,6 +5118,7 @@ int main(int argc, char** argv) {
                 gs.burn_tick_timer = 0.0f;
                 gs.lava_damage_timer = 0.0f;
                 gs.is_dead = false;
+                pixel_art.reset();
                 DisableCursor();
                 chat.add_message(spawned_at_bed ? "[Supervivencia] ¡Has reaparecido en tu cama!"
                                                 : "[Supervivencia] ¡Has reaparecido en la superficie!");
@@ -4235,12 +5126,12 @@ int main(int argc, char** argv) {
         }
 
         EndDrawing();
-        
+
         // Restore physical camera position
         camera.position = gs.curr_player_pos;
         camera.target = Vector3Add(camera.position, cam_forward);
     }
-    
+
     close_world();
     MenuMain::unload_panorama();
 
@@ -4249,14 +5140,9 @@ int main(int argc, char** argv) {
 
     ItemModel3D::get().cleanup();
     MobRegistry::unload_textures();
-    UnloadTexture(spritesheet);
-    UnloadTexture(spritesheet_items);
-    UnloadTexture(tex_sun);
-    UnloadTexture(tex_moon);
-    UnloadTexture(tex_clouds);
-    UnloadTexture(sky_side);
-    UnloadTexture(sky_top);
-    UnloadTexture(sky_bottom);
+    ReloadPlayerSkinTexture();
+    texture_atlas.cleanup();
+    pixel_art.shutdown();
     unload_scene_rt();
     if (postProcessShader.id != 0) UnloadShader(postProcessShader);
     if (terrainSolidShader.id != 0) UnloadShader(terrainSolidShader);
@@ -4264,7 +5150,7 @@ int main(int argc, char** argv) {
     if (waterShader.id != 0) UnloadShader(waterShader);
     if (waterDepthShader.id != 0) UnloadShader(waterDepthShader);
     if (skyboxShader.id != 0) UnloadShader(skyboxShader);
-    
+
     g_cozy_system.cleanup();
     KenneyUI::cleanup();
     AudioManager::get().cleanup();

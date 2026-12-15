@@ -3,7 +3,6 @@
 #include "ui/MenuWorlds.hpp"
 #include "ui/MenuPause.hpp"
 #include "ui/MenuOptions.hpp"
-#include "ui/MenuResourcePacks.hpp"
 #include <raylib.h>
 
 void MenuManager::open_main() {
@@ -37,11 +36,6 @@ void MenuManager::go_back() {
         case MENU_WORLD_SELECT:
             state = MENU_MAIN;
             break;
-        case MENU_RESOURCE_PACKS:
-            MenuResourcePacks::save_selection();
-            state = MENU_OPTIONS;
-            opened_packs_from_options = false;
-            break;
         case MENU_OPTIONS:
             MenuOptions::save_settings();
             state = root_menu;
@@ -63,7 +57,6 @@ void MenuManager::update() {
         case MENU_WORLD_CREATE:   MenuWorlds::update_create(*this); break;
         case MENU_PAUSED:         MenuPause::update(*this); break;
         case MENU_OPTIONS:        MenuOptions::update(*this); break;
-        case MENU_RESOURCE_PACKS: MenuResourcePacks::update(); break;
         default: break;
     }
 }
@@ -75,7 +68,6 @@ void MenuManager::draw() {
         case MENU_WORLD_CREATE:   MenuWorlds::draw_create(*this); break;
         case MENU_PAUSED:         MenuPause::draw(*this); break;
         case MENU_OPTIONS:        MenuOptions::draw(*this); break;
-        case MENU_RESOURCE_PACKS: MenuResourcePacks::draw(*this); break;
         default: break;
     }
 }

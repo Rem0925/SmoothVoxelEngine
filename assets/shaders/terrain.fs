@@ -26,6 +26,8 @@ uniform float rainFactor;
 uniform vec3 dynLightPos;
 uniform vec3 dynLightColor;
 uniform float dynLightRadius;
+uniform int isPlantPass;
+uniform int pixelArtMode;
 
 // Color de salida
 out vec4 finalColor;
@@ -111,18 +113,31 @@ void main()
 
     // --- ILUMINACIÓN FLAT SHADING CON AO Y LUZ VOXEL ---
     // Luz Direccional (Sol) + Rebote Hemisférico y Contraluz Suave
+    // En plantas cruzadas (pasto, pasto con luciernagas, hongos), inclinar la normal
+    // hacia arriba para que hereden la luz y banda toon del suelo donde apoyan.
+    vec3 shadeNormal = surfNormal;
+    if (isPlantPass == 1) {
+        shadeNormal = normalize(mix(surfNormal, vec3(0.0, 1.0, 0.0), 0.85));
+    }
+
     const vec3 lightDir = vec3(0.55708601, 0.74278135, -0.37139068);
-    float diff = max(dot(surfNormal, lightDir), 0.0);
-    float backFill = max(dot(surfNormal, -lightDir), 0.0) * 0.38;
-    float hemi = surfNormal.y * 0.5 + 0.5;
-    float facetShade = 0.72 + 0.28 * max(diff, backFill * 0.55 + hemi * 0.35);
-    facetShade = mix(facetShade, 0.78 + 0.14 * hemi, rf * 0.75);
-    
+    float diff = max(dot(shadeNormal, lightDir), 0.0);
+    float backFill = max(dot(shadeNormal, -lightDir), 0.0) * 0.38;
+    float hemi = shadeNormal.y * 0.5 + 0.5;
+    float toonDiff = (pixelArtMode == 1)
+        ? (step(0.17, diff) * 0.55 + step(0.61, diff) * 0.45)
+        : (smoothstep(0.12, 0.22, diff) * 0.55 + smoothstep(0.56, 0.66, diff) * 0.45);
+    float toonFill = (pixelArtMode == 1)
+        ? (step(0.45, hemi) * 0.28 + step(0.14, backFill) * 0.12)
+        : (smoothstep(0.25, 0.65, hemi) * 0.28 + backFill * 0.35);
+    float facetShade = 0.64 + 0.36 * max(toonDiff, toonFill);
+    facetShade = mix(facetShade, 0.76 + 0.16 * smoothstep(0.25, 0.75, hemi), rf * 0.75);
+
     // 1. Luz Solar modulada por el ciclo día/noche con respuesta perceptual suave
     float sunAltitude = clamp(sunDir.y * 1.2 + 0.3, 0.05, 1.0) * (1.0 - rf * 0.45);
     float sunLight = (fragLightAO.y * (0.85 + 0.15 * fragLightAO.y)) * sunAltitude;
 
-    // 2. Luz de Antorchas / Bloques + Luz Dinámica de Mano (brillante y cálida)
+    // 2. Luz de Antorchas / Bloques + Luz Dinámica de Mano
     float blockLight = (fragLightAO.z * (0.85 + 0.15 * fragLightAO.z)) * 1.3;
     float dynLight = 0.0;
     if (dynLightRadius > 0.1) {
@@ -131,36 +146,59 @@ void main()
     }
     float totalBlockLight = max(blockLight, dynLight * 1.18);
 
-    // 3. Luz Total Combinada (con rebote hemisférico en cuevas y contraluz para evitar siluetas negras planas)
-    float ambientCave = 0.13 + 0.05 * hemi + 0.03 * backFill;
+    // 3. Luz Total Combinada (en pixelArtMode usa 6 escalones limpios con piso nocturno legible)
+    float baseAmb = (pixelArtMode == 1) ? 0.18 : ((isPlantPass == 1) ? 0.155 : 0.13);
+    float ambientCave = (isPlantPass == 1) ? (baseAmb + 0.025 * hemi) : (baseAmb + 0.05 * hemi + 0.03 * backFill);
     float voxelLight = clamp(max(max(sunLight, totalBlockLight), ambientCave), 0.0, 1.0);
+    if (pixelArtMode == 1) {
+        voxelLight = clamp(floor(voxelLight * 6.0 + 0.5) / 6.0, 0.18, 1.0);
+    } else {
+        float vl = voxelLight * 5.0;
+        voxelLight = clamp((floor(vl) + smoothstep(0.30, 0.70, fract(vl))) / 5.0, 0.14, 1.0);
+    }
 
-    // 4. Oclusión Ambiental
+    // 4. Oclusión Ambiental (mas suave en plantas para no oscurecer su base)
     float ao = (fragLightAO.x > 0.01) ? fragLightAO.x : 1.0;
+    if (pixelArtMode == 1) {
+        ao = floor(ao * 2.0 + 0.5) / 2.0;
+    }
+    float aoMin = (isPlantPass == 1) ? 0.80 : 0.65;
 
     // 5. Iluminación final modulada
-    float lighting = facetShade * mix(0.65, 1.0, ao) * voxelLight;
+    float lighting = facetShade * mix(aoMin, 1.0, ao) * voxelLight;
 
-    // Tinte cálido para antorchas, rebote de cielo y tinte nublado en lluvia
     vec3 torchWarmth = mix(vec3(1.0, 0.95, 0.85), dynLightColor, clamp(dynLight * 1.35, 0.0, 1.0));
-    vec3 shadowSkyBounce = mix(vec3(0.88, 0.94, 1.04), vec3(1.0), clamp(sunLight * 1.8 + totalBlockLight, 0.0, 1.0));
-    vec3 rainTint = mix(vec3(1.0), vec3(0.84, 0.90, 0.98), rf * 0.65);
-    vec3 finalTint = mix(blockColor * shadowSkyBounce * rainTint, blockColor * torchWarmth, clamp(totalBlockLight, 0.0, 0.55));
+    vec3 finalTint;
+    if (pixelArtMode == 1) {
+        vec3 shadowSkyBounce = mix(vec3(0.91, 0.95, 1.05), vec3(1.0), clamp(sunLight * 1.8 + totalBlockLight, 0.0, 1.0));
+        vec3 rainTintPA = mix(vec3(1.0), vec3(0.88, 0.93, 1.00), rf * 0.55);
+        finalTint = mix(blockColor * shadowSkyBounce * rainTintPA, blockColor * torchWarmth, clamp(totalBlockLight, 0.0, 0.50));
+        float litBand = clamp(max(sunLight * (0.45 + 0.55 * diff), totalBlockLight), 0.0, 1.0);
+        finalTint *= mix(vec3(0.91, 0.95, 1.05), vec3(1.04, 1.02, 0.96), smoothstep(0.22, 0.68, litBand));
+    } else {
+        vec3 shadowSkyBounce = mix(vec3(0.88, 0.94, 1.04), vec3(1.0), clamp(sunLight * 1.8 + totalBlockLight, 0.0, 1.0));
+        vec3 rainTint = mix(vec3(1.0), vec3(0.84, 0.90, 0.98), rf * 0.65);
+        finalTint = mix(blockColor * shadowSkyBounce * rainTint, blockColor * torchWarmth, clamp(totalBlockLight, 0.0, 0.55));
+        float litBand = clamp(max(sunLight * (0.45 + 0.55 * diff), totalBlockLight), 0.0, 1.0);
+        finalTint *= mix(vec3(0.85, 0.91, 1.08), vec3(1.06, 1.03, 0.95), smoothstep(0.22, 0.68, litBand));
+    }
 
-    // Apply vertex color, lighting, and diffuse
     if (outFlameHalo > 0.5 || outFlameCore > 0.5) {
         vec3 flameTint = ((outFlameHalo > 0.5) ? vec3(1.10, 0.70, 0.28) : vec3(1.16, 1.06, 0.88)) * outFlamePulse;
         finalColor = vec4(blendedTex.rgb * flameTint, blendedTex.a) * colDiffuse;
     } else if (outFirefly > 0.5) {
-        // Pasto con luciernagas: hojas teñidas por bioma e iluminadas; luciernagas emisivas (sin tinte ni luz)
         float lum = dot(blendedTex.rgb, vec3(0.2126, 0.7152, 0.0722));
         float ff = smoothstep(0.55, 0.75, blendedTex.r);
         vec3 blade = finalTint * lighting * (lum / 0.86) * vec3(0.90, 1.0, 0.94);
         vec3 glow = blendedTex.rgb * (1.10 + 0.35 * outFlamePulse);
         finalColor = vec4(mix(blade, glow, ff), blendedTex.a) * colDiffuse;
     } else {
+        vec3 texRgb = blendedTex.rgb;
+        float texLuma = dot(texRgb, vec3(0.2126, 0.7152, 0.0722));
+        float satTarget = (pixelArtMode == 1) ? mix(1.08, 0.92, rf) : mix(1.12, 0.92, rf);
+        texRgb = mix(vec3(texLuma), texRgb, satTarget);
         vec4 colorNoAlpha = vec4(finalTint * lighting, 1.0);
-        finalColor = blendedTex * colorNoAlpha * colDiffuse;
+        finalColor = vec4(texRgb, blendedTex.a) * colorNoAlpha * colDiffuse;
     }
     
     // --- NIEBLA DE PROFUNDIDAD Y ATARDECER DIRECCIONAL ---

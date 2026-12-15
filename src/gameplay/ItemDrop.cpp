@@ -1,5 +1,6 @@
 #include "gameplay/ItemDrop.hpp"
 #include "gameplay/ItemModel3D.hpp"
+#include "data/MobRegistry.hpp"
 #include "rendering/Viewmodel.hpp"
 #include "world/World.hpp"
 #include "core/AudioManager.hpp"
@@ -18,6 +19,23 @@ void ItemDropManager::spawn(Vector3 pos, uint8_t id, bool is_item, int count, Ve
     drop.id = id;
     drop.is_item = is_item;
     drop.is_tool = false;
+    drop.count = count;
+    drop.lifetime = Config::rand_float(0.0f, 5.0f);
+    drop.pickup_delay = pickup_delay;
+    drop.rot_y = Config::rand_float(0.0f, 360.0f);
+    drops.push_back(drop);
+}
+
+void ItemDropManager::spawn_mob_egg(Vector3 pos, int mob_def_idx, int count, Vector3 initial_vel, float pickup_delay) {
+    if (mob_def_idx < 0) return;
+    ItemDrop drop;
+    drop.position = pos;
+    drop.prev_position = pos;
+    drop.velocity = initial_vel;
+    drop.id = static_cast<uint8_t>(std::clamp(mob_def_idx, 0, 250));
+    drop.is_item = false;
+    drop.is_tool = false;
+    drop.is_mob_egg = true;
     drop.count = count;
     drop.lifetime = Config::rand_float(0.0f, 5.0f);
     drop.pickup_delay = pickup_delay;
@@ -172,7 +190,8 @@ void ItemDropManager::update(float dt, World& world, Vector3 player_pos, UI& ui)
     for (size_t i = 0; i < drops.size(); ++i) {
         if (drops[i].is_tool || drops[i].count >= 64) continue;
         for (size_t j = i + 1; j < drops.size() && drops[i].count < 64;) {
-            if (!drops[j].is_tool && drops[j].count < 64 && drops[i].id == drops[j].id && drops[i].is_item == drops[j].is_item) {
+            if (!drops[j].is_tool && drops[j].count < 64 && drops[i].id == drops[j].id &&
+                drops[i].is_item == drops[j].is_item && drops[i].is_mob_egg == drops[j].is_mob_egg) {
                 float dist = Vector3Distance(drops[i].position, drops[j].position);
                 if (dist < 1.2f) {
                     int space = 64 - drops[i].count;
@@ -197,6 +216,8 @@ void ItemDropManager::update(float dt, World& world, Vector3 player_pos, UI& ui)
             if (d.is_tool) {
                 ui.add_tool(d.tool_type, d.tool_tier, d.durability);
                 ui.push_pickup_toast_tool(d.tool_type, d.tool_tier);
+            } else if (d.is_mob_egg) {
+                ui.add_mob_spawn(d.id, d.count);
             } else if (d.is_item) {
                 for (int c = 0; c < d.count; ++c) ui.add_item(d.id);
                 ui.push_pickup_toast_item(d.id, d.count);
@@ -293,6 +314,10 @@ void ItemDropManager::draw(Texture2D spritesheet_tiles, float light, float alpha
                 unsigned char c = (unsigned char)(255 * light);
                 Color tint = { c, c, c, 255 };
                 ItemModel3D::get().draw_tool(d.tool_type, d.tool_tier, { -0.16f, -0.16f, 0.0f }, { 0.0f, 0.0f, 0.0f }, { 0.32f, 0.32f, 0.32f }, tint);
+            } else if (d.is_mob_egg) {
+                unsigned char c = (unsigned char)(255 * light);
+                Color tint = { c, c, c, 255 };
+                ItemModel3D::get().draw_mob_egg(d.id, { 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f }, { 0.26f, 0.26f, 0.26f }, tint);
             } else if (d.is_item) {
                 // === ÍTEM EXTRUIDO 3D FLOTANTE ===
                 unsigned char c = (unsigned char)(255 * light);

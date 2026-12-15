@@ -76,6 +76,9 @@ void UI::reset_for_world() {
     mode = UI_MODE_CLOSED;
     is_open = false;
     hammer_mode = 0;
+    creative_mode = false;
+    creative_catalog_open = false;
+    last_trash_click_time = -10.0;
     selected_slot = 0;
     selected_tool_idx = -1;
     slots.assign(10, InventorySlot{ AIR, "", 0 });
@@ -87,6 +90,8 @@ void UI::reset_for_world() {
     world_furnaces.clear();
     craft_category = 0;
     craft_scroll_offset = 0;
+    creative_tab = 0;
+    creative_scroll_offset = 0;
     tooltip_text.clear();
     pickup_toasts.clear();
 }
