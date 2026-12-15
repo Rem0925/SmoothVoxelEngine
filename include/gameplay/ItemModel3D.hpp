@@ -11,7 +11,7 @@ public:
         return instance;
     }
 
-    void rebuild(const Image& img, Texture2D items_texture, const std::string& pack_path = "");
+    void rebuild(const Image& img, Texture2D items_texture);
     void cleanup();
 
     // Direct draw helpers

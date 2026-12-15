@@ -12,13 +12,13 @@ namespace fs = std::filesystem;
 static Image s_grass_colormap = { 0 };
 static Image s_foliage_colormap = { 0 };
 
-void load_colormaps(const std::string& pack_path) {
+void load_colormaps(const std::string& colormap_dir) {
     unload_colormaps();
-    std::string grass_path = pack_path + "/assets/minecraft/textures/colormap/grass.png";
+    std::string grass_path = colormap_dir + "/grass.png";
     if (fs::exists(grass_path)) {
         s_grass_colormap = LoadImage(grass_path.c_str());
     }
-    std::string foliage_path = pack_path + "/assets/minecraft/textures/colormap/foliage.png";
+    std::string foliage_path = colormap_dir + "/foliage.png";
     if (fs::exists(foliage_path)) {
         s_foliage_colormap = LoadImage(foliage_path.c_str());
     }

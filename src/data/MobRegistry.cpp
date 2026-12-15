@@ -167,7 +167,7 @@ void unload_textures() {
     }
 }
 
-void load_textures(const std::string& pack_path) {
+void load_textures() {
     if (!IsWindowReady()) return;
     for (auto& d : g_defs) {
         if (d.has_texture && d.texture.id > 0) {
@@ -175,18 +175,8 @@ void load_textures(const std::string& pack_path) {
         }
         d.texture = { 0 };
         d.has_texture = false;
-        std::string load_path;
-        if (!d.texture_path.empty()) {
-            if (!pack_path.empty()) {
-                std::string pack_candidate = pack_path + "/" + d.texture_path;
-                if (fs::exists(pack_candidate)) load_path = pack_candidate;
-            }
-            if (load_path.empty() && fs::exists(d.texture_path)) {
-                load_path = d.texture_path;
-            }
-        }
-        if (!load_path.empty()) {
-            Texture2D tex = LoadTexture(load_path.c_str());
+        if (!d.texture_path.empty() && fs::exists(d.texture_path)) {
+            Texture2D tex = LoadTexture(d.texture_path.c_str());
             if (tex.id > 0) {
                 SetTextureFilter(tex, TEXTURE_FILTER_POINT);
                 d.texture = tex;

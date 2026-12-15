@@ -115,14 +115,14 @@ static Color snap_particle_128(unsigned char r, unsigned char g, unsigned char b
 void CozySystem::init() {
     if (initialized) return;
     int loaded_count = 0;
-    tex_light       = load_particle_tex("assets/minecraft/textures/particle/firefly_kenney.png", loaded_count);
-    tex_smoke       = load_particle_tex("assets/minecraft/textures/particle/smoke_01.png", loaded_count);
-    tex_spark       = load_particle_tex("assets/minecraft/textures/particle/spark_flame_kenney.png", loaded_count);
-    tex_leaf        = load_particle_tex("assets/minecraft/textures/particle/leaf_kenney.png", loaded_count);
-    tex_splash      = load_particle_tex("assets/minecraft/textures/particle/circle_01.png", loaded_count);
-    tex_rain_drop   = load_particle_tex("assets/minecraft/textures/particle/rain_drop_kenney.png", loaded_count);
-    tex_rain_ripple = load_particle_tex("assets/minecraft/textures/particle/rain_ripple_kenney.png", loaded_count);
-    tex_star        = load_particle_tex("assets/minecraft/textures/particle/star_07.png", loaded_count);
+    tex_light       = load_particle_tex("assets/textures/particle/firefly_kenney.png", loaded_count);
+    tex_smoke       = load_particle_tex("assets/textures/particle/smoke_01.png", loaded_count);
+    tex_spark       = load_particle_tex("assets/textures/particle/spark_flame_kenney.png", loaded_count);
+    tex_leaf        = load_particle_tex("assets/textures/particle/leaf_kenney.png", loaded_count);
+    tex_splash      = load_particle_tex("assets/textures/particle/circle_01.png", loaded_count);
+    tex_rain_drop   = load_particle_tex("assets/textures/particle/rain_drop_kenney.png", loaded_count);
+    tex_rain_ripple = load_particle_tex("assets/textures/particle/rain_ripple_kenney.png", loaded_count);
+    tex_star        = load_particle_tex("assets/textures/particle/star_07.png", loaded_count);
     if (tex_rain_drop.id == 0) tex_rain_drop = tex_splash;
     if (tex_rain_ripple.id == 0) tex_rain_ripple = tex_splash;
 

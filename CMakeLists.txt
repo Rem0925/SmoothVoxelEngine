@@ -58,7 +58,7 @@ set(SOURCES
     src/generation/Caves.cpp
     src/generation/Noise.cpp
     src/data/BlockRegistry.cpp
-    src/data/ResourcePackManager.cpp
+    src/data/TextureAtlasManager.cpp
     src/data/DatabaseIO.cpp
     src/data/ChunkCodec.cpp
     src/data/MobRegistry.cpp
@@ -78,7 +78,6 @@ set(SOURCES
     src/ui/MenuWorlds.cpp
     src/ui/MenuPause.cpp
     src/ui/MenuOptions.cpp
-    src/ui/MenuResourcePacks.cpp
     src/ui/KenneyUI.cpp
     src/ui/DebugOverlay.cpp
     src/rendering/Raycast.cpp

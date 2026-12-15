@@ -235,8 +235,7 @@ namespace Config {
         TIER_COUNT
     };
 
-    // ===================== ATLAS DE TEXTURAS (Configurable dinamicamente) =====================
-    inline bool USING_RESOURCE_PACK = false;
+    // ===================== ATLAS DE TEXTURAS =====================
     inline int TILES_ATLAS_COLS = 9;
     inline int TILES_ATLAS_ROWS = 10;
     inline int ITEMS_ATLAS_COLS = 7;

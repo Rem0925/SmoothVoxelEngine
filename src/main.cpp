@@ -32,9 +32,8 @@
 #include "ui/MenuMain.hpp"
 #include "ui/MenuWorlds.hpp"
 #include "ui/MenuOptions.hpp"
-#include "ui/MenuResourcePacks.hpp"
 #include "ui/KenneyUI.hpp"
-#include "data/ResourcePackManager.hpp"
+#include "data/TextureAtlasManager.hpp"
 #include "rendering/Raycast.hpp"
 #include "rendering/Skybox.hpp"
 #include "rendering/Viewmodel.hpp"
@@ -96,7 +95,6 @@ int main(int argc, char** argv) {
     std::string cli_capture_held_dir;
     bool cli_capture_pixelart = false;
     std::string cli_capture_pixelart_dir = "capture_pixelart";
-    std::string cli_pack_path;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--gpu-info") {
@@ -135,8 +133,6 @@ int main(int argc, char** argv) {
         } else if (arg.rfind("--capture-pixelart=", 0) == 0) {
             cli_capture_pixelart = true;
             cli_capture_pixelart_dir = arg.substr(19);
-        } else if (arg.rfind("--pack=", 0) == 0) {
-            cli_pack_path = arg.substr(7);
         } else if (arg.rfind("--backend=", 0) == 0) {
             backend_pref = GpuContext::parse_backend_pref(arg.substr(10));
         }
@@ -504,15 +500,8 @@ int main(int argc, char** argv) {
     MobRegistry::load_textures();
     MenuOptions::load_settings();
 
-    ResourcePackManager res_pack;
-    res_pack.build_defaults(".");
-    if (!cli_pack_path.empty()) {
-        if (res_pack.apply_pack(cli_pack_path)) {
-            std::cout << "[ResourcePack] Applied pack: " << cli_pack_path << std::endl;
-        } else {
-            std::cerr << "[ResourcePack] Failed to apply pack: " << cli_pack_path << std::endl;
-        }
-    }
+    TextureAtlasManager texture_atlas;
+    texture_atlas.load_all("assets/textures");
 
     GpuMarchingCubes gpu_mc;
     if (gpu_ok && gpu_ctx.summary().tier == GpuTier::FullGpuCompute && !cli_cpu_meshing) {
@@ -526,15 +515,15 @@ int main(int argc, char** argv) {
         gpu_label += " | MC: CPU";
     }
 
-    Texture2D spritesheet = res_pack.get_tiles_atlas();
-    Texture2D spritesheet_items = res_pack.get_items_atlas();
+    Texture2D spritesheet = texture_atlas.get_tiles_atlas();
+    Texture2D spritesheet_items = texture_atlas.get_items_atlas();
 
-    Texture2D tex_sun = res_pack.get_sun();
-    Texture2D tex_moon = res_pack.get_moon();
-    Texture2D tex_clouds = res_pack.get_clouds();
-    Texture2D sky_side = res_pack.get_sky_side();
-    Texture2D sky_top = res_pack.get_sky_top();
-    Texture2D sky_bottom = res_pack.get_sky_bottom();
+    Texture2D tex_sun = texture_atlas.get_sun();
+    Texture2D tex_moon = texture_atlas.get_moon();
+    Texture2D tex_clouds = texture_atlas.get_clouds();
+    Texture2D sky_side = texture_atlas.get_sky_side();
+    Texture2D sky_top = texture_atlas.get_sky_top();
+    Texture2D sky_bottom = texture_atlas.get_sky_bottom();
 
 
     Shader terrainSolidShader = LoadShader("assets/shaders/terrain.vs", "assets/shaders/terrain_solid.fs");
@@ -1313,8 +1302,8 @@ int main(int argc, char** argv) {
         g_gpu_mc = nullptr;
         gpu_mc.shutdown();
         MobRegistry::unload_textures();
-        ReloadPlayerSkinTexture("");
-        res_pack.cleanup();
+        ReloadPlayerSkinTexture();
+        texture_atlas.cleanup();
         g_cozy_system.cleanup();
         KenneyUI::cleanup();
         AudioManager::get().cleanup();
@@ -1979,8 +1968,8 @@ int main(int argc, char** argv) {
         g_gpu_mc = nullptr;
         gpu_mc.shutdown();
         MobRegistry::unload_textures();
-        ReloadPlayerSkinTexture("");
-        res_pack.cleanup();
+        ReloadPlayerSkinTexture();
+        texture_atlas.cleanup();
         g_cozy_system.cleanup();
         KenneyUI::cleanup();
         AudioManager::get().cleanup();
@@ -2118,7 +2107,6 @@ int main(int argc, char** argv) {
         bool sleep_advanced_time = false;
     };
     GameState gs;
-    std::string active_pack_path = MenuResourcePacks::get_active_pack_path();
 
     struct MiningChip {
         Vector3 pos;
@@ -2585,50 +2573,6 @@ int main(int argc, char** argv) {
             gs.was_paused = true;
         } else if (gs.was_paused) {
             gs.was_paused = false;
-        }
-
-        std::string current_pack = MenuResourcePacks::get_active_pack_path();
-        if (current_pack != active_pack_path || (current_pack.empty() && res_pack.get_is_active()) || (!current_pack.empty() && !res_pack.get_is_active() && current_pack != res_pack.get_active_pack_path())) {
-            active_pack_path = current_pack;
-            auto reload_textures = [&]() {
-                spritesheet = res_pack.get_tiles_atlas();
-                spritesheet_items = res_pack.get_items_atlas();
-                tex_sun = res_pack.get_sun();
-                tex_moon = res_pack.get_moon();
-                tex_clouds = res_pack.get_clouds();
-                sky_side = res_pack.get_sky_side();
-                sky_top = res_pack.get_sky_top();
-                sky_bottom = res_pack.get_sky_bottom();
-                mat_solid.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
-                mat_plants.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
-                mat_water.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
-                ui.spritesheet = spritesheet;
-                ui.spritesheet_items = spritesheet_items;
-                if (atlasGridLocSolid >= 0) {
-                    float ag[2] = { static_cast<float>(Config::TILES_ATLAS_COLS), static_cast<float>(Config::TILES_ATLAS_ROWS) };
-                    SetShaderValue(terrainSolidShader, atlasGridLocSolid, ag, SHADER_UNIFORM_VEC2);
-                }
-                if (g_gpu_mc && g_gpu_mc->is_enabled()) {
-                    g_gpu_mc->refresh_block_meta();
-                }
-                if (active_world_ptr) {
-                    active_world_ptr->mat_solid.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
-                    active_world_ptr->mat_plants.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
-                    active_world_ptr->mat_water.maps[MATERIAL_MAP_DIFFUSE].texture = spritesheet;
-                    active_world_ptr->invalidate_all_meshes();
-                    pixel_art.invalidate();
-                }
-            };
-            if (!current_pack.empty()) {
-                if (res_pack.apply_pack(current_pack)) {
-                    reload_textures();
-                    if (active_world_ptr) chat.add_message("Paquete de recursos aplicado!");
-                }
-            } else {
-                res_pack.clear_pack();
-                reload_textures();
-                if (active_world_ptr) chat.add_message("Texturas por defecto restauradas");
-            }
         }
 
         AudioManager::get().update_ambient_music(dt_frame, active_world_ptr != nullptr, menu.is_paused());
@@ -5171,14 +5115,8 @@ int main(int argc, char** argv) {
 
     ItemModel3D::get().cleanup();
     MobRegistry::unload_textures();
-    UnloadTexture(spritesheet);
-    UnloadTexture(spritesheet_items);
-    UnloadTexture(tex_sun);
-    UnloadTexture(tex_moon);
-    UnloadTexture(tex_clouds);
-    UnloadTexture(sky_side);
-    UnloadTexture(sky_top);
-    UnloadTexture(sky_bottom);
+    ReloadPlayerSkinTexture();
+    texture_atlas.cleanup();
     pixel_art.shutdown();
     unload_scene_rt();
     if (postProcessShader.id != 0) UnloadShader(postProcessShader);

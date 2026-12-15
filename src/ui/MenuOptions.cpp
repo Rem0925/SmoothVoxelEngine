@@ -482,16 +482,10 @@ void MenuOptions::draw(MenuManager& manager) {
         save_settings();
     }
 
-    int bot_gap = 12;
-    int bot_w = (card_w - bot_gap) / 2;
+    int bot_w = 240;
+    int bot_x = card_x + (card_w - bot_w) / 2;
     int bot_y = py + panel_h - 52;
-    if (draw_btn("Paquetes de Recursos", card_x, bot_y, bot_w, 38, 16, false)) {
-        if (dirty_save) save_settings();
-        manager.opened_packs_from_options = true;
-        manager.state = MENU_RESOURCE_PACKS;
-        return;
-    }
-    if (draw_btn("Volver", card_x + bot_w + bot_gap, bot_y, bot_w, 38, 17, false)) {
+    if (draw_btn("Volver", bot_x, bot_y, bot_w, 38, 17, false)) {
         if (dirty_save) save_settings();
         manager.go_back();
         return;

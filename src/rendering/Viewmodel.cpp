@@ -826,25 +826,15 @@ static SkinUV MakeSkinUV(int px, int py, int pw, int ph) {
 }
 
 static Texture2D s_player_tex = { 0 };
-static std::string s_player_skin_pack_path;
 static ArticulatedModel s_player_art_model;
 static bool s_player_art_loaded = false;
 static bool s_player_art_ok = false;
 
-static bool HasCustomPlayerSkinPack() {
-    if (s_player_skin_pack_path.empty()) return false;
-    return std::filesystem::exists(s_player_skin_pack_path + "/assets/minecraft/textures/entity/player.png");
-}
-
 static const ArticulatedModel* GetPlayerArticulatedModel() {
     if (!s_player_art_loaded) {
         s_player_art_loaded = true;
-        if (!HasCustomPlayerSkinPack()) {
-            if (std::filesystem::exists("assets/models/player.obj")) {
-                s_player_art_ok = ArticulatedMeshLoader::load_obj("assets/models/player.obj", s_player_art_model);
-            } else {
-                s_player_art_ok = false;
-            }
+        if (std::filesystem::exists("assets/models/player.obj")) {
+            s_player_art_ok = ArticulatedMeshLoader::load_obj("assets/models/player.obj", s_player_art_model);
         } else {
             s_player_art_ok = false;
         }
@@ -855,16 +845,8 @@ static const ArticulatedModel* GetPlayerArticulatedModel() {
 static Texture2D GetPlayerSkinTexture() {
     if (s_player_tex.id != 0) return s_player_tex;
 
-    std::string load_path;
-    if (!s_player_skin_pack_path.empty()) {
-        std::string pack_candidate = s_player_skin_pack_path + "/assets/minecraft/textures/entity/player.png";
-        if (std::filesystem::exists(pack_candidate)) load_path = pack_candidate;
-    }
-    if (load_path.empty() && std::filesystem::exists("assets/minecraft/textures/entity/player.png")) {
-        load_path = "assets/minecraft/textures/entity/player.png";
-    }
-    if (!load_path.empty()) {
-        s_player_tex = LoadTexture(load_path.c_str());
+    if (std::filesystem::exists("assets/textures/entity/player.png")) {
+        s_player_tex = LoadTexture("assets/textures/entity/player.png");
         if (s_player_tex.id > 0) {
             SetTextureFilter(s_player_tex, TEXTURE_FILTER_POINT);
             SetTextureWrap(s_player_tex, TEXTURE_WRAP_CLAMP);
@@ -1029,8 +1011,7 @@ static Texture2D GetPlayerSkinTexture() {
     return s_player_tex;
 }
 
-void ReloadPlayerSkinTexture(const std::string& pack_path) {
-    s_player_skin_pack_path = pack_path;
+void ReloadPlayerSkinTexture() {
     if (s_player_tex.id != 0 && IsWindowReady()) {
         UnloadTexture(s_player_tex);
     }

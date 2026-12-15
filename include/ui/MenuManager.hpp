@@ -9,15 +9,13 @@ enum MenuState {
     MENU_WORLD_SELECT,
     MENU_WORLD_CREATE,
     MENU_PAUSED,
-    MENU_OPTIONS,
-    MENU_RESOURCE_PACKS
+    MENU_OPTIONS
 };
 
 class MenuManager {
 public:
     MenuState state = MENU_MAIN;
     MenuState root_menu = MENU_MAIN;
-    bool opened_packs_from_options = false;
     bool in_world = false;
 
     bool wants_play_world = false;

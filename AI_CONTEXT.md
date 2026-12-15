@@ -36,7 +36,7 @@ SmoothVoxelEngine/
 │   │   ├── ChunkCodec.hpp           # Compresion binaria sin perdida SVE1 (SoA + RLE) y --verify-codec
 │   │   ├── DatabaseIO.hpp           # Lectura/escritura asincrona SQLite WAL + indice de chunks y contenedores
 │   │   ├── MobRegistry.hpp          # Registro data-driven por mob (assets/data/mobs/*.json) + --verify-mobs
-│   │   └── ResourcePackManager.hpp  # Atlas dinamico de bloques/items y soporte de resource packs MC
+│   │   └── TextureAtlasManager.hpp  # Atlas dinamico de bloques/items y texturas base desde assets/textures/
 │   ├── gameplay/
 │   │   ├── CommandHandler.hpp       # Interprete de comandos (/tp, /time, /give, /summon, /reloadmobs, /killmobs, /rd, /chunks)
 │   │   ├── ItemDrop.hpp             # Entidades 3D caidas con fisica, flotacion, stacking y magnetismo
@@ -65,7 +65,6 @@ SmoothVoxelEngine/
 │   │   ├── MenuManager.hpp          # Maquina de estados entre menus de titulo y pausa
 │   │   ├── MenuOptions.hpp          # Configuracion persistente (distancia de renderizado en settings.json)
 │   │   ├── MenuPause.hpp            # Menu de pausa in-game + Guardar y volver al menu principal
-│   │   ├── MenuResourcePacks.hpp    # Selector de paquetes de recursos
 │   │   ├── MenuTheme.hpp            # Paleta de colores y helpers UI compartidos
 │   │   ├── MenuWorlds.hpp           # Selector y creador de mundos con semilla configurable (worlds/*/world.json)
 │   │   └── UI.hpp                   # Hotbar, inventario, crafting, cofres, hornos y HUD de supervivencia

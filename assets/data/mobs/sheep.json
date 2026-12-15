@@ -33,7 +33,7 @@
     { "type": "item", "item": "raw_meat", "min": 1, "max": 1, "chance": 0.70 }
   ],
   "model": {
-    "texture": "assets/minecraft/textures/entity/sheep.png",
+    "texture": "assets/textures/entity/sheep.png",
     "mesh_model": "assets/models/sheep.obj",
     "palette": {
       "wool": [255, 255, 255, 255],

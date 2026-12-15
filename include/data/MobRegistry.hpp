@@ -164,7 +164,7 @@ struct MobDefinition {
 
 namespace MobRegistry {
     bool load_all(const std::string& mobs_dir = "assets/data/mobs");
-    void load_textures(const std::string& pack_path = "");
+    void load_textures();
     void unload_textures();
 
     int find(const std::string& id_or_alias);
