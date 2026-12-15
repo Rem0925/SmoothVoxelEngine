@@ -50,7 +50,7 @@ namespace Config {
     inline bool DYNAMIC_HAND_LIGHT = true;
     inline bool POSTPROCESS_ENABLED = true;
 
-    // Pixel art 3D (texel splatting fijo a 320px, F7). El Toon Shader es fijo.
+    // Pixel art 3D (texel splatting fijo a 320px, siempre activo). El Toon Shader es fijo.
     inline constexpr int PIXEL_ART_PROBE_RES = 320;
     inline bool PIXEL_ART_ENABLED = true;
 

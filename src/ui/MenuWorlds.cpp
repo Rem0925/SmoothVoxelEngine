@@ -61,17 +61,22 @@ std::string sanitize_folder_name(const std::string& name) {
     return out;
 }
 
-bool draw_ui_btn(const char* text, int x, int y, int w, int h, int fs = 17,
+bool draw_ui_btn(const char* text, int x, int y, int w, int h, float fs = 17.0f,
                  bool enabled = true, Color custom_bg = {0,0,0,0}, Color custom_line = {0,0,0,0}) {
     Vector2 mouse = GetMousePosition();
     bool hovered = enabled && CheckCollisionPointRec(mouse, { (float)x, (float)y, (float)w, (float)h });
 
-    Color bg = !enabled ? Color{ 28, 32, 40, 190 } : custom_bg;
-    Color line = !enabled ? Color{ 55, 62, 75, 190 } : custom_line;
-    MenuTheme::draw_button({ (float)x, (float)y, (float)w, (float)h }, hovered, bg, line);
+    bool green_acc  = enabled && (custom_bg.a != 0 && custom_bg.g >= custom_bg.r + 20 && custom_bg.g >= custom_bg.b);
+    bool danger_acc = enabled && (custom_bg.a != 0 && custom_bg.r >= custom_bg.g + 45 && custom_bg.r >= custom_bg.b + 30);
+    KenneyUI::draw_button({ (float)x, (float)y, (float)w, (float)h }, hovered, green_acc, !enabled, danger_acc);
+    if (hovered && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+        AudioManager::get().play(SoundType::UI_CLICK, 0.45f, 0.05f);
+    }
 
-    int tw = MeasureText(text, fs);
-    DrawText(text, x + (w - tw) / 2, y + (h - fs) / 2, fs, enabled ? WHITE : Fade(MenuTheme::col_desc, 0.5f));
+    int tw = KenneyUI::measure_text(text, fs, true);
+    KenneyUI::draw_text_shadow(text, (float)(x + (w - tw) / 2), (float)(y + (h - (int)fs) / 2 - 1),
+                               fs, enabled ? WHITE : Color{ 148, 158, 174, 210 }, true, 2);
+    (void)custom_line;
     return hovered && IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
 }
 
@@ -267,33 +272,37 @@ void MenuWorlds::draw_select(MenuManager& manager) {
 
     MenuTheme::draw_overlay(sw, sh);
 
-    int panel_w = 620;
-    int panel_h = 480;
+    int panel_w = 640;
+    int panel_h = 490;
     int px = (sw - panel_w) / 2;
     int py = (sh - panel_h) / 2;
     MenuTheme::draw_panel(px, py, panel_w, panel_h);
+    KenneyUI::draw_banner({ (float)(px + 10), (float)(py + 10), (float)(panel_w - 20), 40.0f }, Color{ 70, 134, 102, 255 });
 
-    const char* title = "Seleccionar Mundo";
-    int tw = MeasureText(title, 26);
-    DrawText(title, px + (panel_w - tw) / 2, py + 18, 26, MenuTheme::col_title);
+    const char* title = "SELECCIONAR MUNDO";
+    int tw = KenneyUI::measure_text(title, 24.0f, true);
+    KenneyUI::draw_text_shadow(title, (float)(px + (panel_w - tw) / 2), (float)(py + 19), 24.0f, WHITE, true, 2);
 
-    int list_x = px + 18;
-    int list_y = py + 58;
-    int list_w = panel_w - 36;
+    int list_x = px + 20;
+    int list_y = py + 62;
+    int list_w = panel_w - 40;
     int list_h = panel_h - 150;
     int item_h = 68;
     int item_gap = 8;
 
-    DrawRectangleRounded({ (float)list_x, (float)list_y, (float)list_w, (float)list_h }, 0.04f, 6, Color{ 15, 19, 25, 220 });
-    DrawRectangleRoundedLines({ (float)list_x, (float)list_y, (float)list_w, (float)list_h }, 0.04f, 6, Color{ 55, 68, 88, 255 });
+    KenneyUI::draw_pixel_box(
+        { (float)list_x, (float)list_y, (float)list_w, (float)list_h },
+        Color{ 22, 26, 35, 248 }, MenuTheme::col_ink,
+        Color{ 14, 18, 26, 255 }, Color{ 62, 72, 88, 255 }, 2, false
+    );
 
     if (world_list.empty()) {
-        const char* msg = "No hay mundos guardados todavia";
-        int mw = MeasureText(msg, 18);
-        DrawText(msg, list_x + (list_w - mw) / 2, list_y + list_h / 2 - 22, 18, MenuTheme::col_desc);
-        const char* hint = "Pulsa 'Nuevo Mundo' para crear uno con tu semilla";
-        int hw = MeasureText(hint, 14);
-        DrawText(hint, list_x + (list_w - hw) / 2, list_y + list_h / 2 + 8, 14, Fade(MenuTheme::col_desc, 0.7f));
+        const char* msg = "No hay mundos guardados todavía";
+        int mw = KenneyUI::measure_text(msg, 18.0f, true);
+        KenneyUI::draw_text_shadow(msg, (float)(list_x + (list_w - mw) / 2), (float)(list_y + list_h / 2 - 22), 18.0f, MenuTheme::col_desc, true, 1);
+        const char* hint = "Pulsa 'Nuevo Mundo' para comenzar tu aventura";
+        int hw = KenneyUI::measure_text(hint, 14.0f, false);
+        KenneyUI::draw_text(hint, (float)(list_x + (list_w - hw) / 2), (float)(list_y + list_h / 2 + 8), 14.0f, Fade(MenuTheme::col_desc, 0.78f), false);
     } else {
         Vector2 mouse = GetMousePosition();
         BeginScissorMode(list_x + 4, list_y + 4, list_w - 8, list_h - 8);
@@ -306,14 +315,25 @@ void MenuWorlds::draw_select(MenuManager& manager) {
             bool is_sel = (i == selected_idx);
             bool hovered = CheckCollisionPointRec(mouse, row) && CheckCollisionPointRec(mouse, { (float)list_x, (float)list_y, (float)list_w, (float)list_h });
 
-            Color bg = is_sel ? Color{ 42, 68, 92, 255 } : (hovered ? MenuTheme::col_pack_hover : MenuTheme::col_pack_bg);
-            Color border = is_sel ? MenuTheme::col_btn_active_line : Color{ 62, 74, 92, 255 };
-            DrawRectangleRounded(row, 0.14f, 4, bg);
-            DrawRectangleRoundedLines(row, 0.14f, 4, border);
+            Color bg     = is_sel ? Color{ 44, 76, 104, 255 } : (hovered ? MenuTheme::col_pack_hover : MenuTheme::col_pack_bg);
+            Color border = is_sel ? Color{ 98, 218, 134, 255 } : MenuTheme::col_ink;
+            Color hi     = is_sel ? Color{ 82, 134, 174, 255 } : Color{ 78, 90, 108, 255 };
+            Color lo     = is_sel ? Color{ 26, 46, 66, 255 }   : Color{ 30, 36, 46, 255 };
+            KenneyUI::draw_pixel_box(row, bg, border, hi, lo, 2, false);
 
-            DrawText(w.display_name.c_str(), (int)row.x + 14, iy + 11, 20, WHITE);
-            const char* sub = TextFormat("Carpeta: %s   |   Semilla: %d", w.folder_name.c_str(), w.seed);
-            DrawText(sub, (int)row.x + 14, iy + 40, 14, MenuTheme::col_desc);
+            KenneyUI::draw_text_shadow(w.display_name.c_str(), (float)((int)row.x + 14), (float)(iy + 11), 20.0f, WHITE, true, 2);
+
+            const char* mode_txt = w.default_creative ? "Creativo" : "Supervivencia";
+            Color mode_bg = w.default_creative ? Color{ 38, 132, 76, 255 } : Color{ 148, 96, 42, 255 };
+            Color mode_hi = w.default_creative ? Color{ 88, 198, 128, 255 } : Color{ 204, 146, 76, 255 };
+            Color mode_lo = w.default_creative ? Color{ 22, 82, 46, 255 } : Color{ 96, 58, 24, 255 };
+            int badge_w = KenneyUI::measure_text(mode_txt, 13.0f, true) + 16;
+            int badge_x = (int)row.x + (int)row.width - badge_w - 14;
+            KenneyUI::draw_pixel_box({ (float)badge_x, (float)(iy + 11), (float)badge_w, 22.0f }, mode_bg, MenuTheme::col_ink, mode_hi, mode_lo, 2, false);
+            KenneyUI::draw_text_shadow(mode_txt, (float)(badge_x + 8), (float)(iy + 15), 13.0f, WHITE, true, 1);
+
+            const char* sub = TextFormat("Semilla: %d", w.seed);
+            KenneyUI::draw_text(sub, (float)((int)row.x + 14), (float)(iy + 40), 14.0f, MenuTheme::col_desc, false);
 
             if (hovered && IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
                 double now_t = GetTime();
@@ -342,19 +362,19 @@ void MenuWorlds::draw_select(MenuManager& manager) {
             }
             int bar_h = std::max(24, (int)((float)list_h / total_h * list_h));
             int bar_y = list_y + (int)((float)scroll_offset / total_h * list_h);
-            DrawRectangle(list_x + list_w - 8, list_y + 4, 4, list_h - 8, Fade(BLACK, 0.35f));
-            DrawRectangle(list_x + list_w - 9, bar_y, 6, bar_h, Fade(WHITE, 0.45f));
+            DrawRectangle(list_x + list_w - 10, list_y + 4, 6, list_h - 8, Color{ 14, 18, 26, 200 });
+            DrawRectangle(list_x + list_w - 10, bar_y, 6, bar_h, Color{ 138, 158, 184, 230 });
         }
     }
 
     bool has_sel = (selected_idx >= 0 && selected_idx < (int)world_list.size());
     int row_y = py + panel_h - 68;
-    int bw = 136;
-    int bh = 42;
+    int bw = 140;
+    int bh = 44;
     int gap = 12;
     int start_x = px + (panel_w - (bw * 4 + gap * 3)) / 2;
 
-    if (draw_ui_btn("Jugar Mundo", start_x, row_y, bw, bh, 17, has_sel,
+    if (draw_ui_btn("Jugar Mundo", start_x, row_y, bw, bh, 16.0f, has_sel,
                     has_sel ? MenuTheme::col_btn_active : Color{0,0,0,0},
                     has_sel ? MenuTheme::col_btn_active_line : Color{0,0,0,0})) {
         const auto& w = world_list[selected_idx];
@@ -365,16 +385,16 @@ void MenuWorlds::draw_select(MenuManager& manager) {
         return;
     }
 
-    if (draw_ui_btn("Nuevo Mundo", start_x + (bw + gap), row_y, bw, bh, 17, true)) {
+    if (draw_ui_btn("Nuevo Mundo", start_x + (bw + gap), row_y, bw, bh, 16.0f, true)) {
         begin_create_world();
         manager.state = MENU_WORLD_CREATE;
         return;
     }
 
     const char* del_txt = confirm_delete ? "Confirmar" : "Eliminar";
-    Color del_bg = confirm_delete ? Color{ 150, 42, 42, 255 } : Color{ 0, 0, 0, 0 };
-    Color del_line = confirm_delete ? Color{ 230, 90, 90, 255 } : Color{ 0, 0, 0, 0 };
-    if (draw_ui_btn(del_txt, start_x + (bw + gap) * 2, row_y, bw, bh, 17, has_sel, del_bg, del_line)) {
+    Color del_bg = confirm_delete ? Color{ 196, 56, 56, 255 } : Color{ 0, 0, 0, 0 };
+    Color del_line = confirm_delete ? Color{ 240, 110, 110, 255 } : Color{ 0, 0, 0, 0 };
+    if (draw_ui_btn(del_txt, start_x + (bw + gap) * 2, row_y, bw, bh, 16.0f, has_sel, del_bg, del_line)) {
         if (!confirm_delete) {
             confirm_delete = true;
         } else if (has_sel) {
@@ -384,7 +404,7 @@ void MenuWorlds::draw_select(MenuManager& manager) {
         }
     }
 
-    if (draw_ui_btn("Volver", start_x + (bw + gap) * 3, row_y, bw, bh, 17, true)) {
+    if (draw_ui_btn("Volver", start_x + (bw + gap) * 3, row_y, bw, bh, 16.0f, true)) {
         confirm_delete = false;
         manager.go_back();
         return;
@@ -415,83 +435,82 @@ void MenuWorlds::draw_create(MenuManager& manager) {
 
     MenuTheme::draw_overlay(sw, sh);
 
-    int panel_w = 500;
-    int panel_h = 420;
+    int panel_w = 530;
+    int panel_h = 432;
     int px = (sw - panel_w) / 2;
     int py = (sh - panel_h) / 2;
     MenuTheme::draw_panel(px, py, panel_w, panel_h);
+    KenneyUI::draw_banner({ (float)(px + 10), (float)(py + 10), (float)(panel_w - 20), 40.0f }, Color{ 70, 134, 102, 255 });
 
-    const char* title = "Crear Nuevo Mundo";
-    int tw = MeasureText(title, 26);
-    DrawText(title, px + (panel_w - tw) / 2, py + 22, 26, MenuTheme::col_title);
+    const char* title = "CREAR NUEVO MUNDO";
+    int tw = KenneyUI::measure_text(title, 24.0f, true);
+    KenneyUI::draw_text_shadow(title, (float)(px + (panel_w - tw) / 2), (float)(py + 19), 24.0f, WHITE, true, 2);
 
-    int fx = px + 36;
-    int fw = panel_w - 72;
+    int fx = px + 34;
+    int fw = panel_w - 68;
     int fh = 40;
     Vector2 mouse = GetMousePosition();
     bool blink = (std::fmod(GetTime(), 1.0) < 0.55);
 
     // Campo 1: Nombre del Mundo
-    DrawText("Nombre del Mundo", fx, py + 72, 16, WHITE);
+    KenneyUI::draw_text_shadow("Nombre del Mundo", (float)fx, (float)(py + 72), 16.0f, WHITE, false, 1);
     Rectangle name_box = { (float)fx, (float)(py + 96), (float)fw, (float)fh };
-    DrawRectangleRounded(name_box, 0.18f, 6, Color{ 14, 18, 26, 255 });
-    DrawRectangleRoundedLines(name_box, 0.18f, 6, (active_field == 0) ? MenuTheme::col_btn_active_line : MenuTheme::col_btn_line);
+    KenneyUI::draw_pixel_input(name_box, active_field == 0);
     std::string shown_name = input_name + ((active_field == 0 && blink) ? "_" : "");
-    DrawText(shown_name.c_str(), fx + 12, py + 106, 19, WHITE);
+    KenneyUI::draw_text(shown_name.c_str(), (float)(fx + 12), (float)(py + 107), 18.0f, WHITE, false);
     if (CheckCollisionPointRec(mouse, name_box) && IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
         active_field = 0;
         while (GetCharPressed() > 0) {}
     }
 
-    // Campo 2: Semilla + Boton Aleatoria
-    DrawText("Semilla (numero o texto, vacio = aleatoria)", fx, py + 156, 16, WHITE);
-    int seed_btn_w = 108;
+    // Campo 2: Semilla + Botón Aleatoria
+    KenneyUI::draw_text_shadow("Semilla (número o texto, vacío = aleatoria)", (float)fx, (float)(py + 154), 16.0f, WHITE, false, 1);
+    int seed_btn_w = 114;
     int seed_w = fw - seed_btn_w - 10;
-    Rectangle seed_box = { (float)fx, (float)(py + 180), (float)seed_w, (float)fh };
-    DrawRectangleRounded(seed_box, 0.18f, 6, Color{ 14, 18, 26, 255 });
-    DrawRectangleRoundedLines(seed_box, 0.18f, 6, (active_field == 1) ? MenuTheme::col_btn_active_line : MenuTheme::col_btn_line);
+    Rectangle seed_box = { (float)fx, (float)(py + 178), (float)seed_w, (float)fh };
+    KenneyUI::draw_pixel_input(seed_box, active_field == 1);
 
     if (input_seed.empty() && active_field != 1) {
-        DrawText("Aleatoria", fx + 12, py + 190, 18, Fade(MenuTheme::col_desc, 0.55f));
+        KenneyUI::draw_text("Aleatoria", (float)(fx + 12), (float)(py + 189), 18.0f, Fade(MenuTheme::col_desc, 0.55f), false);
     } else {
         std::string shown_seed = input_seed + ((active_field == 1 && blink) ? "_" : "");
-        DrawText(shown_seed.c_str(), fx + 12, py + 190, 19, WHITE);
+        KenneyUI::draw_text(shown_seed.c_str(), (float)(fx + 12), (float)(py + 189), 18.0f, WHITE, false);
     }
     if (CheckCollisionPointRec(mouse, seed_box) && IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
         active_field = 1;
         while (GetCharPressed() > 0) {}
     }
 
-    if (draw_ui_btn("Aleatoria", fx + seed_w + 10, py + 180, seed_btn_w, fh, 16, true)) {
+    if (draw_ui_btn("Aleatoria", fx + seed_w + 10, py + 178, seed_btn_w, fh, 15.0f, true)) {
         input_seed = std::to_string(Config::rand_int(1, 2000000000));
         active_field = 1;
     }
 
     if (trim_copy(input_seed).empty()) {
-        DrawText("Semilla efectiva: Se generara al azar al crear", fx, py + 230, 14, MenuTheme::col_desc);
+        KenneyUI::draw_text("Semilla: se generará al azar al crear", (float)fx, (float)(py + 228), 14.0f, MenuTheme::col_desc, false);
     } else {
         int preview_seed = MenuWorlds::parse_seed_string(input_seed);
-        DrawText(TextFormat("Semilla efectiva: %d", preview_seed), fx, py + 230, 14, Color{ 140, 225, 160, 255 });
+        KenneyUI::draw_text(TextFormat("Semilla efectiva: %d", preview_seed), (float)fx, (float)(py + 228), 14.0f, Color{ 140, 225, 160, 255 }, false);
     }
 
     const char* gm_lbl = input_creative ? "Modo de Juego: Creativo" : "Modo de Juego: Supervivencia";
-    Color gm_bg = input_creative ? Color{ 44, 124, 82, 255 } : Color{ 0, 0, 0, 0 };
-    Color gm_ln = input_creative ? Color{ 120, 232, 168, 255 } : Color{ 0, 0, 0, 0 };
-    if (draw_ui_btn(gm_lbl, fx, py + 266, fw, 38, 16, true, gm_bg, gm_ln)) {
+    Color gm_bg = input_creative ? MenuTheme::col_btn_active : Color{ 0, 0, 0, 0 };
+    Color gm_ln = input_creative ? MenuTheme::col_btn_active_line : Color{ 0, 0, 0, 0 };
+    if (draw_ui_btn(gm_lbl, fx, py + 266, fw, 42, 16.0f, true, gm_bg, gm_ln)) {
         input_creative = !input_creative;
     }
 
-    int bw = 190;
-    int bh = 44;
+    int bw = 196;
+    int bh = 46;
     int gap = 24;
     int bx0 = px + (panel_w - (bw * 2 + gap)) / 2;
-    int by = py + panel_h - 72;
+    int by = py + panel_h - 70;
 
-    if (draw_ui_btn("Crear y Jugar", bx0, by, bw, bh, 18, true, MenuTheme::col_btn_active, MenuTheme::col_btn_active_line)) {
+    if (draw_ui_btn("Crear y Jugar", bx0, by, bw, bh, 18.0f, true, MenuTheme::col_btn_active, MenuTheme::col_btn_active_line)) {
         create_and_launch_world(manager);
         return;
     }
-    if (draw_ui_btn("Cancelar", bx0 + bw + gap, by, bw, bh, 18, true)) {
+    if (draw_ui_btn("Cancelar", bx0 + bw + gap, by, bw, bh, 18.0f, true)) {
         manager.go_back();
         return;
     }

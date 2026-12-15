@@ -1,183 +1,178 @@
 #include "ui/MenuOptions.hpp"
 #include "ui/MenuManager.hpp"
 #include "ui/MenuTheme.hpp"
-#include "ui/KenneyUI.hpp"
-#include "core/AudioManager.hpp"
 #include "core/Config.hpp"
+#include "core/AudioManager.hpp"
 #include "core/json.hpp"
 #include <raylib.h>
 #include <algorithm>
 #include <cmath>
 #include <fstream>
-#include <string>
+#include <filesystem>
+
+using json = nlohmann::json;
+namespace fs = std::filesystem;
 
 namespace {
 
-const char* SETTINGS_FILE = "settings.json";
-int active_tab = 0; // 0 = Video, 1 = Audio, 2 = Controles
-int dragging_slider_id = -1;
-bool dirty_save = false;
+int active_tab = 0; // 0 = Graficos, 1 = Audio, 2 = Controles
+int dragging_slider = -1;
+bool applied_window_state = false;
+
+const int FPS_PRESETS[] = { 0, 30, 60, 90, 120, 144, 165, 240 };
+constexpr int FPS_PRESET_COUNT = sizeof(FPS_PRESETS) / sizeof(FPS_PRESETS[0]);
+
+const std::string SETTINGS_FILE = "settings.json";
 
 void apply_runtime_settings() {
-    SetTargetFPS(Config::TARGET_FPS);
     if (Config::VSYNC_ENABLED) {
-        if (!IsWindowState(FLAG_VSYNC_HINT)) SetWindowState(FLAG_VSYNC_HINT);
+        SetWindowState(FLAG_VSYNC_HINT);
     } else {
-        if (IsWindowState(FLAG_VSYNC_HINT)) ClearWindowState(FLAG_VSYNC_HINT);
+        ClearWindowState(FLAG_VSYNC_HINT);
     }
-    bool is_borderless = IsWindowState(FLAG_BORDERLESS_WINDOWED_MODE);
-    if (Config::FULLSCREEN_ENABLED != is_borderless) {
-        ToggleBorderlessWindowed();
+    SetTargetFPS(Config::VSYNC_ENABLED ? 0 : Config::TARGET_FPS);
+
+    bool currently_fs = IsWindowFullscreen();
+    if (Config::FULLSCREEN_ENABLED != currently_fs) {
+        ToggleFullscreen();
     }
+    applied_window_state = true;
 }
 
-bool draw_btn(const char* text, int x, int y, int w, int h, int fs = 16, bool accent = false) {
+bool draw_small_btn(const char* text, int x, int y, int w, int h, bool active = false, float fs = 16.0f) {
     Vector2 mouse = GetMousePosition();
-    Rectangle rect = { (float)x, (float)y, (float)w, (float)h };
-    bool hovered = CheckCollisionPointRec(mouse, rect);
+    Rectangle r = { (float)x, (float)y, (float)w, (float)h };
+    bool hover = CheckCollisionPointRec(mouse, r);
 
-    KenneyUI::draw_button(rect, hovered, accent, false);
+    Color bg = active ? MenuTheme::col_btn_active : Color{ 0, 0, 0, 0 };
+    Color ln = active ? MenuTheme::col_btn_active_line : Color{ 0, 0, 0, 0 };
+    MenuTheme::draw_button(r, hover, bg, ln);
 
-    int tw = MeasureText(text, fs);
-    int tx = x + (w - tw) / 2;
-    int ty = y + (h - fs) / 2 - 1;
-    DrawText(text, tx + 1, ty + 2, fs, Fade(BLACK, 0.72f));
-    DrawText(text, tx, ty, fs, WHITE);
-
-    if (hovered && IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
-        AudioManager::get().play(SoundType::UI_CLICK, 0.45f, 0.05f);
-        return true;
-    }
-    return false;
+    int tw = KenneyUI::measure_text(text, fs, true);
+    KenneyUI::draw_text_shadow(text, (float)(x + (w - tw) / 2), (float)(y + (h - (int)fs) / 2 - 1), fs, WHITE, true, 2);
+    return hover && IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
 }
 
-template <typename StepFn, typename DragFn, typename WheelFn>
-bool draw_slider_row_core(int id, int card_x, int py, int card_w, const char* label,
-                          const char* val_text, float norm_t,
-                          StepFn&& on_step, DragFn&& on_drag, WheelFn&& on_wheel) {
+void draw_section_card(int x, int y, int w, int h, const char* title) {
+    KenneyUI::draw_panel_light({ (float)x, (float)y, (float)w, (float)h }, false);
+    KenneyUI::draw_text_shadow(title, (float)(x + 14), (float)(y + 9), 15.0f, Color{ 138, 224, 168, 255 }, true, 1);
+    DrawRectangle(x + 12, y + 28, w - 24, 2, Color{ 26, 32, 42, 235 });
+    DrawRectangle(x + 12, y + 30, w - 24, 2, Color{ 76, 88, 104, 180 });
+}
+
+bool draw_toggle_tile(int x, int y, int w, int h, const char* label, bool value) {
+    Vector2 mouse = GetMousePosition();
+    Rectangle r = { (float)x, (float)y, (float)w, (float)h };
+    bool hover = CheckCollisionPointRec(mouse, r);
+
+    MenuTheme::draw_button(r, hover, {0,0,0,0}, {0,0,0,0});
+
+    KenneyUI::draw_text_shadow(label, (float)(x + 12), (float)(y + (h - 15) / 2 - 1), 15.0f, Color{ 238, 244, 250, 255 }, false, 1);
+
+    // Insignia ON / OFF pixelada a la derecha
+    const char* badge = value ? "SI" : "NO";
+    int pill_w = 48;
+    int pill_h = 24;
+    int pill_x = x + w - pill_w - 10;
+    int pill_y = y + (h - pill_h) / 2 - 1;
+    Color pill_bg = value ? Color{ 38, 152, 82, 255 } : Color{ 44, 52, 64, 255 };
+    Color pill_hi = value ? Color{ 98, 218, 134, 255 } : Color{ 72, 82, 98, 255 };
+    Color pill_lo = value ? Color{ 22, 98, 52, 255 } : Color{ 24, 29, 38, 255 };
+    KenneyUI::draw_pixel_box({ (float)pill_x, (float)pill_y, (float)pill_w, (float)pill_h }, pill_bg, MenuTheme::col_ink, pill_hi, pill_lo, 2, false);
+
+    int bw = KenneyUI::measure_text(badge, 13.0f, true);
+    KenneyUI::draw_text_shadow(badge, (float)(pill_x + (pill_w - bw) / 2), (float)(pill_y + 5), 13.0f, value ? WHITE : MenuTheme::col_desc, true, 1);
+
+    return hover && IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
+}
+
+bool draw_slider_float(int id, const char* label, const char* value_str,
+                       int x, int y, int w, float& val, float min_v, float max_v,
+                       const char* hint_left = nullptr, const char* hint_right = nullptr) {
+    KenneyUI::draw_text_shadow(label, (float)x, (float)y, 15.0f, Color{ 238, 244, 250, 255 }, false, 1);
+    int vw = KenneyUI::measure_text(value_str, 15.0f, true);
+    KenneyUI::draw_text_shadow(value_str, (float)(x + w - vw), (float)y, 15.0f, Color{ 148, 232, 168, 255 }, true, 1);
+
+    int bar_y = y + 23;
+    int bar_h = 12;
+    Rectangle hit = { (float)(x - 6), (float)(bar_y - 7), (float)(w + 12), (float)(bar_h + 14) };
+    Vector2 mouse = GetMousePosition();
+    bool hover = CheckCollisionPointRec(mouse, hit);
+
     bool changed = false;
-    const int pad_x = card_x + 16;
-    const int inner_w = card_w - 32;
-
-    DrawText(label, pad_x + 1, py + 1, 15, Fade(BLACK, 0.55f));
-    DrawText(label, pad_x, py, 15, WHITE);
-    int vw = MeasureText(val_text, 15);
-    DrawText(val_text, pad_x + inner_w - vw, py, 15, Color{ 165, 228, 255, 255 });
-
-    const int row_y = py + 21;
-    const int btn_w = 32;
-    const int gap = 8;
-    const int sx = pad_x + btn_w + gap;
-    const int sw = inner_w - (btn_w + gap) * 2;
-    const int sh = 28;
-
-    if (draw_btn("-", pad_x, row_y, btn_w, sh, 17)) {
-        if (on_step(-1)) changed = true;
-    }
-    if (draw_btn("+", pad_x + inner_w - btn_w, row_y, btn_w, sh, 17)) {
-        if (on_step(1)) changed = true;
-    }
-
-    Vector2 mouse = GetMousePosition();
-    Rectangle srect = { (float)sx, (float)row_y, (float)sw, (float)sh };
-    bool hover = CheckCollisionPointRec(mouse, srect);
-
     if (hover && IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
-        dragging_slider_id = id;
-        AudioManager::get().play(SoundType::UI_CLICK, 0.38f, 0.05f);
+        dragging_slider = id;
     }
-    if (dragging_slider_id == id) {
+    if (dragging_slider == id) {
         if (IsMouseButtonDown(MOUSE_LEFT_BUTTON)) {
-            float t = std::clamp((mouse.x - (float)sx) / (float)sw, 0.0f, 1.0f);
-            if (on_drag(t)) dirty_save = true;
+            float t = std::clamp((mouse.x - (float)x) / (float)w, 0.0f, 1.0f);
+            float nv = min_v + t * (max_v - min_v);
+            if (std::abs(nv - val) > 1e-4f) {
+                val = nv;
+                changed = true;
+            }
         } else {
-            dragging_slider_id = -1;
-            if (dirty_save) changed = true;
-        }
-    } else if (hover) {
-        float wheel = GetMouseWheelMove();
-        if (wheel != 0.0f && on_wheel(wheel > 0.0f ? 1 : -1)) {
-            AudioManager::get().play(SoundType::UI_CLICK, 0.32f, 0.05f);
-            changed = true;
+            dragging_slider = -1;
         }
     }
 
-    KenneyUI::draw_slider(srect, std::clamp(norm_t, 0.0f, 1.0f), hover, dragging_slider_id == id);
+    float norm = (max_v > min_v) ? std::clamp((val - min_v) / (max_v - min_v), 0.0f, 1.0f) : 0.0f;
+    KenneyUI::draw_slider({ (float)x, (float)bar_y, (float)w, (float)bar_h }, norm, hover, dragging_slider == id);
+
+    if (hint_left) {
+        KenneyUI::draw_text(hint_left, (float)x, (float)(bar_y + 15), 12.0f, Color{ 168, 182, 200, 220 }, false);
+    }
+    if (hint_right) {
+        int rw = KenneyUI::measure_text(hint_right, 12.0f, false);
+        KenneyUI::draw_text(hint_right, (float)(x + w - rw), (float)(bar_y + 15), 12.0f, Color{ 168, 182, 200, 220 }, false);
+    }
+
     return changed;
 }
 
-bool draw_int_slider_row(int id, int card_x, int py, int card_w, const char* label,
-                         int& value, int min_v, int max_v, const char* val_text) {
-    float norm_t = (max_v > min_v) ? (float)(value - min_v) / (float)(max_v - min_v) : 0.0f;
-    return draw_slider_row_core(
-        id, card_x, py, card_w, label, val_text, norm_t,
-        [&](int dir) {
-            int nv = std::clamp(value + dir, min_v, max_v);
-            if (nv != value) { value = nv; return true; }
-            return false;
-        },
-        [&](float t) {
-            int nv = std::clamp(min_v + static_cast<int>(std::lround(t * (float)(max_v - min_v))), min_v, max_v);
-            if (nv != value) { value = nv; return true; }
-            return false;
-        },
-        [&](int dir) {
-            int nv = std::clamp(value + dir, min_v, max_v);
-            if (nv != value) { value = nv; return true; }
-            return false;
-        });
+bool draw_slider_int(int id, const char* label, const char* value_str,
+                     int x, int y, int w, int& val, int min_v, int max_v,
+                     const char* hint_left = nullptr, const char* hint_right = nullptr) {
+    float fv = static_cast<float>(val);
+    bool moved = draw_slider_float(id, label, value_str, x, y, w, fv, static_cast<float>(min_v), static_cast<float>(max_v), hint_left, hint_right);
+    int nv = static_cast<int>(std::round(fv));
+    if (nv != val) {
+        val = std::clamp(nv, min_v, max_v);
+        return true;
+    }
+    return moved;
 }
 
-bool draw_float_slider_row(int id, int card_x, int py, int card_w, const char* label,
-                           float& value, float min_v, float max_v, float step, const char* val_text) {
-    float norm_t = (max_v > min_v) ? (value - min_v) / (max_v - min_v) : 0.0f;
-    return draw_slider_row_core(
-        id, card_x, py, card_w, label, val_text, norm_t,
-        [&](int dir) {
-            float nv = std::clamp(value + (float)dir * step, min_v, max_v);
-            if (std::abs(nv - value) > 1e-4f) { value = nv; return true; }
-            return false;
-        },
-        [&](float t) {
-            float nv = min_v + t * (max_v - min_v);
-            nv = std::clamp(std::round(nv / step) * step, min_v, max_v);
-            if (std::abs(nv - value) > 1e-4f) { value = nv; return true; }
-            return false;
-        },
-        [&](int dir) {
-            float nv = std::clamp(value + (float)dir * step, min_v, max_v);
-            if (std::abs(nv - value) > 1e-4f) { value = nv; return true; }
-            return false;
-        });
-}
-
-bool draw_toggle_tile(int x, int y, int w, int h, const char* label, bool state) {
-    std::string txt = std::string(label) + ": " + (state ? "SI" : "NO");
-    return draw_btn(txt.c_str(), x, y, w, h, 14, state);
-}
-
-void draw_section_card(int x, int y, int w, int h) {
-    KenneyUI::draw_panel_light({ (float)x, (float)y, (float)w, (float)h }, false, Color{ 148, 162, 184, 240 });
-}
-
-void draw_keybind_item(int x, int y, const char* key_lbl, const char* desc) {
-    int kw = std::max(68, MeasureText(key_lbl, 12) + 14);
-    Rectangle badge = { (float)x, (float)(y + 1), (float)kw, 20.0f };
-    DrawRectangleRounded(badge, 0.25f, 4, Color{ 32, 42, 58, 225 });
-    DrawRectangleRoundedLines(badge, 0.25f, 4, Color{ 126, 152, 186, 200 });
-    int ktw = MeasureText(key_lbl, 12);
-    DrawText(key_lbl, x + (kw - ktw) / 2, y + 5, 12, Color{ 255, 224, 120, 255 });
-    DrawText(desc, x + kw + 10, y + 4, 13, Color{ 238, 244, 252, 255 });
+void draw_control_row(int x, int y, int w, const char* key_txt, const char* desc_txt) {
+    int badge_w = 124;
+    int badge_h = 26;
+    KenneyUI::draw_pixel_box(
+        { (float)x, (float)y, (float)badge_w, (float)badge_h },
+        Color{ 36, 44, 56, 255 }, MenuTheme::col_ink,
+        Color{ 76, 92, 114, 255 }, Color{ 20, 25, 34, 255 }, 2, false
+    );
+    int kw = KenneyUI::measure_text(key_txt, 14.0f, true);
+    KenneyUI::draw_text_shadow(key_txt, (float)(x + (badge_w - kw) / 2), (float)(y + 6), 14.0f, Color{ 246, 218, 118, 255 }, true, 1);
+    KenneyUI::draw_text_shadow(desc_txt, (float)(x + badge_w + 12), (float)(y + 6), 15.0f, Color{ 232, 238, 246, 255 }, false, 1);
+    (void)w;
 }
 
 } // namespace
 
 void MenuOptions::load_settings() {
-    std::ifstream ifs(SETTINGS_FILE);
-    if (!ifs.is_open()) return;
+    // El estilo Pixel Art 3D es permanente en el juego
+    Config::PIXEL_ART_ENABLED = true;
+
+    if (!fs::exists(SETTINGS_FILE)) {
+        apply_runtime_settings();
+        return;
+    }
+
     try {
-        nlohmann::json j;
-        ifs >> j;
+        std::ifstream f(SETTINGS_FILE);
+        json j;
+        f >> j;
+
         if (j.contains("render_distance") && j["render_distance"].is_number_integer()) {
             Config::set_render_distance(j["render_distance"].get<int>());
         }
@@ -187,23 +182,17 @@ void MenuOptions::load_settings() {
         if (j.contains("fov") && j["fov"].is_number()) {
             Config::FOV = std::clamp(j["fov"].get<float>(), 60.0f, 110.0f);
         }
-        if (j.contains("mouse_sensitivity") && j["mouse_sensitivity"].is_number()) {
-            Config::MOUSE_SENSITIVITY = std::clamp(j["mouse_sensitivity"].get<float>(), 0.05f, 0.45f);
-        }
         if (j.contains("target_fps") && j["target_fps"].is_number_integer()) {
-            int f = j["target_fps"].get<int>();
-            if (f == 0 || f == 60 || f == 120 || f == 144 || f == 240) {
-                Config::TARGET_FPS = f;
-            }
+            Config::TARGET_FPS = std::clamp(j["target_fps"].get<int>(), 0, 240);
         }
         if (j.contains("vsync") && j["vsync"].is_boolean()) {
             Config::VSYNC_ENABLED = j["vsync"].get<bool>();
         }
-        if (j.contains("postprocess") && j["postprocess"].is_boolean()) {
-            Config::POSTPROCESS_ENABLED = j["postprocess"].get<bool>();
-        }
         if (j.contains("fullscreen") && j["fullscreen"].is_boolean()) {
             Config::FULLSCREEN_ENABLED = j["fullscreen"].get<bool>();
+        }
+        if (j.contains("mouse_sensitivity") && j["mouse_sensitivity"].is_number()) {
+            Config::MOUSE_SENSITIVITY = std::clamp(j["mouse_sensitivity"].get<float>(), 0.04f, 0.45f);
         }
         if (j.contains("view_bobbing") && j["view_bobbing"].is_boolean()) {
             Config::VIEW_BOBBING = j["view_bobbing"].get<bool>();
@@ -214,57 +203,46 @@ void MenuOptions::load_settings() {
         if (j.contains("dynamic_hand_light") && j["dynamic_hand_light"].is_boolean()) {
             Config::DYNAMIC_HAND_LIGHT = j["dynamic_hand_light"].get<bool>();
         }
+        if (j.contains("postprocess_enabled") && j["postprocess_enabled"].is_boolean()) {
+            Config::POSTPROCESS_ENABLED = j["postprocess_enabled"].get<bool>();
+        }
         if (j.contains("master_volume") && j["master_volume"].is_number()) {
             AudioManager::get().set_master_volume(j["master_volume"].get<float>());
-        }
-        if (j.contains("music_volume") && j["music_volume"].is_number()) {
-            AudioManager::get().set_music_volume(j["music_volume"].get<float>());
         }
         if (j.contains("sfx_volume") && j["sfx_volume"].is_number()) {
             AudioManager::get().set_sfx_volume(j["sfx_volume"].get<float>());
         }
-        if (j.contains("ambient_volume") && j["ambient_volume"].is_number()) {
-            AudioManager::get().set_ambient_volume(j["ambient_volume"].get<float>());
+        if (j.contains("music_volume") && j["music_volume"].is_number()) {
+            AudioManager::get().set_music_volume(j["music_volume"].get<float>());
         }
-        if (j.contains("pixel_art_enabled") && j["pixel_art_enabled"].is_boolean()) {
-            Config::PIXEL_ART_ENABLED = j["pixel_art_enabled"].get<bool>();
-        }
-        apply_runtime_settings();
-    } catch (...) {}
+    } catch (...) {
+        // Usar valores por defecto si el JSON estuviese corrupto
+    }
+
+    apply_runtime_settings();
 }
 
 void MenuOptions::save_settings() {
-    dragging_slider_id = -1;
-    dirty_save = false;
-    nlohmann::json j;
-    {
-        std::ifstream ifs(SETTINGS_FILE);
-        if (ifs.is_open()) {
-            try { ifs >> j; } catch (...) { j = nlohmann::json::object(); }
-        }
-    }
-    if (!j.is_object()) j = nlohmann::json::object();
+    json j;
     j["render_distance"]     = Config::RENDER_DISTANCE;
     j["simulation_distance"] = Config::SIMULATION_DISTANCE;
     j["fov"]                 = Config::FOV;
-    j["mouse_sensitivity"]   = Config::MOUSE_SENSITIVITY;
     j["target_fps"]          = Config::TARGET_FPS;
     j["vsync"]               = Config::VSYNC_ENABLED;
     j["fullscreen"]          = Config::FULLSCREEN_ENABLED;
-    j["postprocess"]         = Config::POSTPROCESS_ENABLED;
+    j["mouse_sensitivity"]   = Config::MOUSE_SENSITIVITY;
     j["view_bobbing"]        = Config::VIEW_BOBBING;
     j["cozy_particles"]      = Config::COZY_PARTICLES_ENABLED;
     j["dynamic_hand_light"]  = Config::DYNAMIC_HAND_LIGHT;
+    j["postprocess_enabled"] = Config::POSTPROCESS_ENABLED;
     j["master_volume"]       = AudioManager::get().get_master_volume();
-    j["music_volume"]        = AudioManager::get().get_music_volume();
     j["sfx_volume"]          = AudioManager::get().get_sfx_volume();
-    j["ambient_volume"]      = AudioManager::get().get_ambient_volume();
-    j["pixel_art_enabled"]   = Config::PIXEL_ART_ENABLED;
+    j["music_volume"]        = AudioManager::get().get_music_volume();
 
-    std::ofstream ofs(SETTINGS_FILE);
-    if (ofs.is_open()) {
-        ofs << j.dump(2) << std::endl;
-    }
+    try {
+        std::ofstream f(SETTINGS_FILE);
+        f << j.dump(2);
+    } catch (...) {}
 }
 
 void MenuOptions::update(MenuManager& manager) {
@@ -272,222 +250,259 @@ void MenuOptions::update(MenuManager& manager) {
 }
 
 void MenuOptions::draw(MenuManager& manager) {
+    if (!applied_window_state) {
+        apply_runtime_settings();
+    }
+
     int sw = GetScreenWidth();
     int sh = GetScreenHeight();
 
     MenuTheme::draw_overlay(sw, sh);
 
-    int panel_w = std::min(640, sw - 40);
-    int panel_h = std::min(560, sh - 32);
+    int panel_w = std::min(820, sw - 56);
+    int panel_h = std::min(620, sh - 44);
     int px = (sw - panel_w) / 2;
     int py = (sh - panel_h) / 2;
 
     MenuTheme::draw_panel(px, py, panel_w, panel_h);
+    KenneyUI::draw_banner({ (float)(px + 10), (float)(py + 10), (float)(panel_w - 20), 40.0f }, Color{ 70, 128, 152, 255 });
 
-    // Cabecera moderna centrada
-    KenneyUI::draw_banner({ (float)(px + 18), (float)(py + 12), (float)(panel_w - 36), 38.0f }, Color{ 56, 138, 208, 255 });
-    const char* title = "Opciones";
-    int title_w = MeasureText(title, 24);
-    DrawText(title, px + (panel_w - title_w) / 2 + 1, py + 20, 24, Fade(BLACK, 0.65f));
-    DrawText(title, px + (panel_w - title_w) / 2, py + 18, 24, MenuTheme::col_title);
+    const char* title = "OPCIONES";
+    int tw = KenneyUI::measure_text(title, 24.0f, true);
+    KenneyUI::draw_text_shadow(title, (float)(px + (panel_w - tw) / 2), (float)(py + 19), 24.0f, WHITE, true, 2);
 
-    const int pad = 24;
-    const int card_x = px + pad;
-    const int card_w = panel_w - pad * 2;
+    // Pestañas superiores
+    int tab_gap = 12;
+    int tab_w = 186;
+    int tab_h = 38;
+    int tabs_total = tab_w * 3 + tab_gap * 2;
+    int tab_x0 = px + (panel_w - tabs_total) / 2;
+    int tab_y = py + 62;
 
-    // Pestañas superiores (Video | Audio | Controles)
-    int tab_gap = 10;
-    int tab_w = (card_w - tab_gap * 2) / 3;
-    int tab_y = py + 58;
-    auto switch_tab = [&](int idx) {
-        if (active_tab != idx) {
-            if (dirty_save) save_settings();
-            dragging_slider_id = -1;
-            active_tab = idx;
-        }
-    };
-    if (draw_btn("Video y Mundo", card_x,                        tab_y, tab_w, 34, 15, active_tab == 0)) switch_tab(0);
-    if (draw_btn("Audio",         card_x + tab_w + tab_gap,      tab_y, tab_w, 34, 15, active_tab == 1)) switch_tab(1);
-    if (draw_btn("Controles",     card_x + (tab_w + tab_gap) * 2, tab_y, tab_w, 34, 15, active_tab == 2)) switch_tab(2);
-
-    int content_y = py + 104;
-    bool need_save = false;
-
-    if (active_tab == 0) {
-        draw_section_card(card_x, content_y, card_w, 196);
-
-        int rd_val = Config::RENDER_DISTANCE;
-        const char* rd_txt = TextFormat("%d chunks (%d m)", rd_val, rd_val * Config::CHUNK_SIZE);
-        if (draw_int_slider_row(0, card_x, content_y + 12, card_w, "Distancia de Renderizado", rd_val,
-                                Config::MIN_RENDER_DISTANCE, Config::MAX_RENDER_DISTANCE, rd_txt)) {
-            need_save = true;
-        }
-        Config::set_render_distance(rd_val);
-
-        int sim_val = Config::SIMULATION_DISTANCE;
-        int eff_sim = Config::get_simulation_distance();
-        const char* sim_txt = (eff_sim < sim_val)
-            ? TextFormat("%d chunks (efec. %d)", sim_val, eff_sim)
-            : TextFormat("%d chunks (%d m)", sim_val, sim_val * Config::CHUNK_SIZE);
-        if (draw_int_slider_row(1, card_x, content_y + 74, card_w, "Distancia de Simulacion", sim_val,
-                                Config::MIN_SIMULATION_DISTANCE, Config::MAX_SIMULATION_DISTANCE, sim_txt)) {
-            need_save = true;
-        }
-        Config::set_simulation_distance(sim_val);
-
-        float fov_val = Config::FOV;
-        const char* fov_txt = TextFormat("%.0f deg", fov_val);
-        if (draw_float_slider_row(2, card_x, content_y + 136, card_w, "Campo de Vision (FOV)", fov_val,
-                                  60.0f, 110.0f, 1.0f, fov_txt)) {
-            need_save = true;
-        }
-        Config::FOV = fov_val;
-
-        int grid_card_y = content_y + 204;
-        draw_section_card(card_x, grid_card_y, card_w, 184);
-        DrawText("Pantalla y Efectos", card_x + 16, grid_card_y + 8, 14, Color{ 226, 236, 248, 255 });
-
-        int col_gap = 12;
-        int col_w = (card_w - 32 - col_gap) / 2;
-        int col0_x = card_x + 16;
-        int col1_x = col0_x + col_w + col_gap;
-        int btn_h = 32;
-        int row_step = 37;
-        int ty0 = grid_card_y + 28;
-        int ty1 = ty0 + row_step;
-        int ty2 = ty1 + row_step;
-        int ty3 = ty2 + row_step;
-
-        std::string fps_lbl = (Config::TARGET_FPS <= 0)
-            ? "Limite FPS: Ilimitado"
-            : TextFormat("Limite FPS: %d", Config::TARGET_FPS);
-        if (draw_btn(fps_lbl.c_str(), col0_x, ty0, col_w, btn_h, 14, Config::TARGET_FPS > 0)) {
-            if (Config::TARGET_FPS == 0) Config::TARGET_FPS = 60;
-            else if (Config::TARGET_FPS == 60) Config::TARGET_FPS = 120;
-            else if (Config::TARGET_FPS == 120) Config::TARGET_FPS = 144;
-            else if (Config::TARGET_FPS == 144) Config::TARGET_FPS = 240;
-            else Config::TARGET_FPS = 0;
-            apply_runtime_settings();
-            need_save = true;
-        }
-        if (draw_toggle_tile(col1_x, ty0, col_w, btn_h, "VSync", Config::VSYNC_ENABLED)) {
-            Config::VSYNC_ENABLED = !Config::VSYNC_ENABLED;
-            apply_runtime_settings();
-            need_save = true;
-        }
-        if (draw_toggle_tile(col0_x, ty1, col_w, btn_h, "Pantalla Completa", Config::FULLSCREEN_ENABLED)) {
-            Config::FULLSCREEN_ENABLED = !Config::FULLSCREEN_ENABLED;
-            apply_runtime_settings();
-            need_save = true;
-        }
-        if (draw_toggle_tile(col1_x, ty1, col_w, btn_h, "Postprocesado", Config::POSTPROCESS_ENABLED)) {
-            Config::POSTPROCESS_ENABLED = !Config::POSTPROCESS_ENABLED;
-            need_save = true;
-        }
-        if (draw_toggle_tile(col0_x, ty2, col_w, btn_h, "Luz Dinamica Mano", Config::DYNAMIC_HAND_LIGHT)) {
-            Config::DYNAMIC_HAND_LIGHT = !Config::DYNAMIC_HAND_LIGHT;
-            need_save = true;
-        }
-        if (draw_toggle_tile(col1_x, ty2, col_w, btn_h, "Particulas Cozy", Config::COZY_PARTICLES_ENABLED)) {
-            Config::COZY_PARTICLES_ENABLED = !Config::COZY_PARTICLES_ENABLED;
-            need_save = true;
-        }
-        if (draw_toggle_tile(col0_x, ty3, col_w, btn_h, "Pixel Art 3D (F7)", Config::PIXEL_ART_ENABLED)) {
-            Config::PIXEL_ART_ENABLED = !Config::PIXEL_ART_ENABLED;
-            need_save = true;
-        }
-    } else if (active_tab == 1) {
-        draw_section_card(card_x, content_y, card_w, 264);
-
-        auto draw_vol_row = [&](int id, int y_off, const char* label, float cur_v, auto setter) {
-            float v = cur_v * 100.0f;
-            const char* txt = TextFormat("%d%%", (int)std::lround(v));
-            bool ch = draw_float_slider_row(id, card_x, content_y + 12 + y_off, card_w, label, v, 0.0f, 100.0f, 2.0f, txt);
-            setter(v * 0.01f);
-            if (ch) need_save = true;
-        };
-
-        draw_vol_row(10, 0,   "Volumen Maestro",       AudioManager::get().get_master_volume(),  [](float v) { AudioManager::get().set_master_volume(v); });
-        draw_vol_row(11, 62,  "Musica Ambiental",      AudioManager::get().get_music_volume(),   [](float v) { AudioManager::get().set_music_volume(v); });
-        draw_vol_row(12, 124, "Efectos y Pasos (SFX)", AudioManager::get().get_sfx_volume(),     [](float v) { AudioManager::get().set_sfx_volume(v); });
-        draw_vol_row(13, 186, "Clima y Lluvia",        AudioManager::get().get_ambient_volume(), [](float v) { AudioManager::get().set_ambient_volume(v); });
-
-        int music_card_y = content_y + 276;
-        draw_section_card(card_x, music_card_y, card_w, 108);
-
-        int tracks = AudioManager::get().get_music_track_count();
-        std::string track_hdr = (tracks > 0)
-            ? TextFormat("Musica de Fondo (%d pistas)", tracks)
-            : "Musica de Fondo (sin pistas)";
-        DrawText(track_hdr.c_str(), card_x + 16, music_card_y + 14, 15, WHITE);
-
-        std::string cur_track = AudioManager::get().get_current_track_name();
-        std::string track_sub = (tracks == 0)
-            ? "Coloca .ogg/.mp3/.wav en assets/audio/music/"
-            : (cur_track.empty() ? "Estado: En espera entre pistas..." : ("Reproduciendo: " + cur_track));
-        DrawText(track_sub.c_str(), card_x + 16, music_card_y + 40, 14, Color{ 168, 224, 255, 255 });
-        DrawText("Reproduccion aleatoria sin repeticion (comando: /music next)",
-                 card_x + 16, music_card_y + 66, 12, Color{ 210, 222, 238, 225 });
-
-        if (tracks > 0) {
-            int next_w = 166;
-            int next_h = 38;
-            if (draw_btn("Siguiente Pista", card_x + card_w - 16 - next_w, music_card_y + (108 - next_h) / 2, next_w, next_h, 15, false)) {
-                AudioManager::get().skip_music_track();
-            }
-        }
-    } else {
-        draw_section_card(card_x, content_y, card_w, 126);
-
-        float sens = Config::MOUSE_SENSITIVITY;
-        const char* sens_txt = TextFormat("%d%%", (int)std::lround((sens / 0.15f) * 100.0f));
-        if (draw_float_slider_row(20, card_x, content_y + 12, card_w, "Sensibilidad del Raton", sens,
-                                  0.05f, 0.45f, 0.01f, sens_txt)) {
-            need_save = true;
-        }
-        Config::MOUSE_SENSITIVITY = sens;
-
-        if (draw_toggle_tile(card_x + 16, content_y + 76, card_w - 32, 36, "Balanceo de Camara y Mano al Caminar", Config::VIEW_BOBBING)) {
-            Config::VIEW_BOBBING = !Config::VIEW_BOBBING;
-            need_save = true;
-        }
-
-        int keys_card_y = content_y + 138;
-        draw_section_card(card_x, keys_card_y, card_w, 246);
-        DrawText("Controles del Juego", card_x + 16, keys_card_y + 12, 15, WHITE);
-
-        const int col0 = card_x + 16;
-        const int col1 = px + panel_w / 2 + 8;
-        const int ky0 = keys_card_y + 42;
-        const int step = 27;
-
-        draw_keybind_item(col0, ky0,            "W A S D",  "Moverse");
-        draw_keybind_item(col0, ky0 + step,     "Shift",    "Correr (Estamina)");
-        draw_keybind_item(col0, ky0 + step * 2, "Ctrl Izq", "Agacharse");
-        draw_keybind_item(col0, ky0 + step * 3, "Espacio",  "Saltar");
-        draw_keybind_item(col0, ky0 + step * 4, "Clic Izq", "Minar / Colocar / Atacar");
-        draw_keybind_item(col0, ky0 + step * 5, "Clic Der", "Usar bloque / objeto");
-        draw_keybind_item(col0, ky0 + step * 6, "Q",        "Soltar objeto");
-
-        draw_keybind_item(col1, ky0,            "1 - 0",    "Elegir ranura en hotbar");
-        draw_keybind_item(col1, ky0 + step,     "E",        "Abrir Inventario");
-        draw_keybind_item(col1, ky0 + step * 2, "Z",        "Zoom (OptiFine)");
-        draw_keybind_item(col1, ky0 + step * 3, "R",        "Cambiar modo Martillo");
-        draw_keybind_item(col1, ky0 + step * 4, "F5",       "Cambiar vista de camara");
-        draw_keybind_item(col1, ky0 + step * 5, "T",        "Abrir Chat / Comandos");
-        draw_keybind_item(col1, ky0 + step * 6, "F3 / F9",  "Debug / Bordes chunk");
+    if (draw_small_btn("Gráficos", tab_x0, tab_y, tab_w, tab_h, active_tab == 0, 17.0f)) {
+        active_tab = 0;
+        dragging_slider = -1;
+    }
+    if (draw_small_btn("Audio", tab_x0 + tab_w + tab_gap, tab_y, tab_w, tab_h, active_tab == 1, 17.0f)) {
+        active_tab = 1;
+        dragging_slider = -1;
+    }
+    if (draw_small_btn("Controles", tab_x0 + (tab_w + tab_gap) * 2, tab_y, tab_w, tab_h, active_tab == 2, 17.0f)) {
+        active_tab = 2;
+        dragging_slider = -1;
     }
 
-    if (need_save) {
+    int cx = px + 26;
+    int cw = panel_w - 52;
+    int cy = tab_y + tab_h + 14;
+    bool changed = false;
+
+    if (active_tab == 0) {
+        // ---- Tarjeta 1: Rendimiento y Visión (2 columnas) ----
+        int card1_h = 194;
+        draw_section_card(cx, cy, cw, card1_h, "RENDIMIENTO Y VISIÓN");
+
+        int col_gap = 26;
+        int col_w = (cw - 28 - col_gap) / 2;
+        int col0_x = cx + 14;
+        int col1_x = col0_x + col_w + col_gap;
+        int row0_y = cy + 40;
+        int row1_y = row0_y + 72;
+
+        // Columna Izquierda: Distancia de Renderizado + Distancia de Simulación
+        int rd = Config::RENDER_DISTANCE;
+        if (draw_slider_int(1, "Renderizado",
+                            TextFormat("%d chunks", rd),
+                            col0_x, row0_y, col_w, rd,
+                            Config::MIN_RENDER_DISTANCE, Config::MAX_RENDER_DISTANCE,
+                            "Rápido", "Más lejos")) {
+            Config::set_render_distance(rd);
+            changed = true;
+        }
+
+        int sd = Config::SIMULATION_DISTANCE;
+        int sd_eff = Config::get_simulation_distance();
+        const char* sd_lbl = (sd_eff < sd)
+            ? TextFormat("%d (ef. %d)", sd, sd_eff)
+            : TextFormat("%d chunks", sd);
+        if (draw_slider_int(6, "Simulación",
+                            sd_lbl,
+                            col0_x, row1_y, col_w, sd,
+                            Config::MIN_SIMULATION_DISTANCE, Config::MAX_SIMULATION_DISTANCE,
+                            "Fluido", "Más vida")) {
+            Config::set_simulation_distance(sd);
+            changed = true;
+        }
+
+        // Columna Derecha: FOV + Límite de FPS
+        if (draw_slider_float(2, "Campo de Visión (FOV)",
+                              TextFormat("%d°", (int)std::round(Config::FOV)),
+                              col1_x, row0_y, col_w, Config::FOV, 60.0f, 110.0f,
+                              "60°", "110°")) {
+            Config::FOV = std::round(Config::FOV);
+            changed = true;
+        }
+
+        int fps_idx = 0;
+        int best_diff = 999999;
+        for (int i = 0; i < FPS_PRESET_COUNT; ++i) {
+            int d = std::abs(FPS_PRESETS[i] - Config::TARGET_FPS);
+            if (d < best_diff) { best_diff = d; fps_idx = i; }
+        }
+        const char* fps_str = (Config::TARGET_FPS <= 0) ? "Sin límite" : TextFormat("%d FPS", Config::TARGET_FPS);
+        if (draw_slider_int(3, "Límite de FPS",
+                            Config::VSYNC_ENABLED ? "V-Sync" : fps_str,
+                            col1_x, row1_y, col_w, fps_idx, 0, FPS_PRESET_COUNT - 1,
+                            "Ilimitado", "240 FPS")) {
+            Config::TARGET_FPS = FPS_PRESETS[std::clamp(fps_idx, 0, FPS_PRESET_COUNT - 1)];
+            if (!Config::VSYNC_ENABLED) SetTargetFPS(Config::TARGET_FPS);
+            changed = true;
+        }
+
+        // ---- Tarjeta 2: Pantalla y Efectos (rejilla simétrica 3x2) ----
+        int card2_y = cy + card1_h + 14;
+        int card2_h = 186;
+        draw_section_card(cx, card2_y, cw, card2_h, "PANTALLA Y EFECTOS");
+
+        int btn_h = 38;
+        int ty0 = card2_y + 42;
+        int ty1 = ty0 + btn_h + 10;
+        int ty2 = ty1 + btn_h + 10;
+
+        if (draw_toggle_tile(col0_x, ty0, col_w, btn_h, "V-Sync", Config::VSYNC_ENABLED)) {
+            Config::VSYNC_ENABLED = !Config::VSYNC_ENABLED;
+            apply_runtime_settings();
+            changed = true;
+        }
+        if (draw_toggle_tile(col1_x, ty0, col_w, btn_h, "Pantalla Completa", Config::FULLSCREEN_ENABLED)) {
+            Config::FULLSCREEN_ENABLED = !Config::FULLSCREEN_ENABLED;
+            apply_runtime_settings();
+            changed = true;
+        }
+        if (draw_toggle_tile(col0_x, ty1, col_w, btn_h, "Balanceo de Cámara", Config::VIEW_BOBBING)) {
+            Config::VIEW_BOBBING = !Config::VIEW_BOBBING;
+            changed = true;
+        }
+        if (draw_toggle_tile(col1_x, ty1, col_w, btn_h, "Partículas Ambientales", Config::COZY_PARTICLES_ENABLED)) {
+            Config::COZY_PARTICLES_ENABLED = !Config::COZY_PARTICLES_ENABLED;
+            changed = true;
+        }
+        if (draw_toggle_tile(col0_x, ty2, col_w, btn_h, "Luz Dinámica en Mano", Config::DYNAMIC_HAND_LIGHT)) {
+            Config::DYNAMIC_HAND_LIGHT = !Config::DYNAMIC_HAND_LIGHT;
+            changed = true;
+        }
+        if (draw_toggle_tile(col1_x, ty2, col_w, btn_h, "Postprocesado Visual", Config::POSTPROCESS_ENABLED)) {
+            Config::POSTPROCESS_ENABLED = !Config::POSTPROCESS_ENABLED;
+            changed = true;
+        }
+    } else if (active_tab == 1) {
+        // ---- Tarjeta Audio: Mezclador ----
+        int card1_h = 228;
+        draw_section_card(cx, cy, cw, card1_h, "VOLUMEN Y MEZCLA");
+        int sx = cx + 18;
+        int sw_in = cw - 36;
+        int sy = cy + 44;
+
+        float mv = AudioManager::get().get_master_volume();
+        if (draw_slider_float(10, "Volumen Maestro", TextFormat("%d%%", (int)std::round(mv * 100.0f)),
+                              sx, sy, sw_in, mv, 0.0f, 1.0f)) {
+            AudioManager::get().set_master_volume(mv);
+            changed = true;
+        }
+
+        float sv = AudioManager::get().get_sfx_volume();
+        if (draw_slider_float(11, "Efectos de Sonido", TextFormat("%d%%", (int)std::round(sv * 100.0f)),
+                              sx, sy + 60, sw_in, sv, 0.0f, 1.0f)) {
+            AudioManager::get().set_sfx_volume(sv);
+            changed = true;
+        }
+
+        float muv = AudioManager::get().get_music_volume();
+        if (draw_slider_float(12, "Música de Fondo", TextFormat("%d%%", (int)std::round(muv * 100.0f)),
+                              sx, sy + 120, sw_in, muv, 0.0f, 1.0f)) {
+            AudioManager::get().set_music_volume(muv);
+            changed = true;
+        }
+
+        // ---- Tarjeta Banda Sonora ----
+        int card2_y = cy + card1_h + 14;
+        int card2_h = 136;
+        draw_section_card(cx, card2_y, cw, card2_h, "BANDA SONORA");
+
+        int track_count = AudioManager::get().get_music_track_count();
+        std::string cur_track = AudioManager::get().get_current_track_name();
+        const char* status_txt = (track_count == 0)
+            ? "Sin pistas de música disponibles"
+            : TextFormat("Sonando ahora: %s  (%d pistas)", cur_track.empty() ? "—" : cur_track.c_str(), track_count);
+        KenneyUI::draw_text_shadow(status_txt, (float)(cx + 16), (float)(card2_y + 44), 15.0f, Color{ 230, 238, 248, 255 }, false, 1);
+
+        if (track_count > 0) {
+            if (draw_small_btn("Siguiente Pista", cx + 16, card2_y + 76, 178, 38, false, 15.0f)) {
+                AudioManager::get().skip_music_track();
+            }
+            KenneyUI::draw_text("Reproducción aleatoria de banda sonora", (float)(cx + 210), (float)(card2_y + 88), 14.0f, MenuTheme::col_desc, false);
+        }
+    } else {
+        // ---- Tarjeta Sensibilidad ----
+        int card1_h = 104;
+        draw_section_card(cx, cy, cw, card1_h, "RATÓN Y CÁMARA");
+        float sens_pct = (Config::MOUSE_SENSITIVITY - 0.04f) / (0.45f - 0.04f);
+        if (draw_slider_float(20, "Sensibilidad del Ratón",
+                              TextFormat("%d%%", (int)std::round(sens_pct * 200.0f)),
+                              cx + 18, cy + 40, cw - 36, Config::MOUSE_SENSITIVITY, 0.04f, 0.45f,
+                              "Preciso", "Rápido")) {
+            changed = true;
+        }
+
+        // ---- Tarjeta Referencia de Teclas ----
+        int card2_y = cy + card1_h + 14;
+        int card2_h = 276;
+        draw_section_card(cx, card2_y, cw, card2_h, "CONTROLES");
+
+        struct KeyItem { const char* k; const char* d; };
+        const KeyItem left_col[] = {
+            { "W A S D",   "Moverse" },
+            { "ESPACIO",   "Saltar / Nadar" },
+            { "CTRL",      "Correr (Sprint)" },
+            { "SHIFT",     "Agacharse" },
+            { "CLIC IZQ",  "Picar / Atacar" },
+            { "CLIC DER",  "Colocar / Usar" },
+            { "C",         "Acercar vista (Zoom)" }
+        };
+        const KeyItem right_col[] = {
+            { "E / I",     "Abrir Inventario" },
+            { "1-9 / 0",   "Barra Rápida" },
+            { "Q",         "Soltar Objeto" },
+            { "F5",        "Cambiar Cámara" },
+            { "T",         "Abrir Chat" },
+            { "F3 / F9",   "Información / Chunks" },
+            { "ESC",       "Pausa / Volver" }
+        };
+
+        int col_gap = 20;
+        int col_w = (cw - 28 - col_gap) / 2;
+        int lx = cx + 14;
+        int rx = lx + col_w + col_gap;
+        int ry = card2_y + 42;
+        int row_step = 32;
+        for (int i = 0; i < 7; ++i) {
+            draw_control_row(lx, ry + i * row_step, col_w, left_col[i].k, left_col[i].d);
+            draw_control_row(rx, ry + i * row_step, col_w, right_col[i].k, right_col[i].d);
+        }
+    }
+
+    if (changed) {
         save_settings();
     }
 
-    int bot_w = 240;
-    int bot_x = card_x + (card_w - bot_w) / 2;
-    int bot_y = py + panel_h - 52;
-    if (draw_btn("Volver", bot_x, bot_y, bot_w, 38, 17, false)) {
-        if (dirty_save) save_settings();
+    // Botón inferior Volver
+    int back_w = 220;
+    int back_h = 44;
+    int back_x = px + (panel_w - back_w) / 2;
+    int back_y = py + panel_h - 60;
+    if (draw_small_btn("Listo", back_x, back_y, back_w, back_h, true, 18.0f)) {
+        save_settings();
+        dragging_slider = -1;
         manager.go_back();
-        return;
     }
 }

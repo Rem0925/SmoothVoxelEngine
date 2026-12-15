@@ -144,6 +144,7 @@ void main() {
 
 const char* kDynCompositeFs = R"GLSL(
 #version 330
+in vec2 vNdc;
 uniform sampler2D dynColorTex;
 uniform sampler2D dynDepthTex;
 uniform sampler2D worldDepthTex0;
@@ -278,7 +279,8 @@ vec3 oklab_to_linear(vec3 lab) {
 }
 
 void main() {
-    vec2 fc = gl_FragCoord.xy;
+    // Usar vNdc * screenRes en vez de gl_FragCoord.xy evita fallos del flip Y de fb=0 en drivers AMD
+    vec2 fc = (vNdc * 0.5 + 0.5) * screenRes;
     int maxX = max(int(dynRes.x) - 1, 0);
     int maxY = max(int(dynRes.y) - 1, 0);
     int ps = max(pixelSize, 1);
@@ -351,6 +353,7 @@ void main() {
 
 const char* kVmCompositeFs = R"GLSL(
 #version 330
+in vec2 vNdc;
 uniform sampler2D vmColorTex;
 uniform sampler2D vmDepthTex;
 uniform sampler2D paletteLut;
@@ -417,7 +420,7 @@ vec3 oklab_to_linear(vec3 lab) {
 }
 
 void main() {
-    vec2 fc = gl_FragCoord.xy;
+    vec2 fc = (vNdc * 0.5 + 0.5) * screenRes;
     int maxX = max(int(vmRes.x) - 1, 0);
     int maxY = max(int(vmRes.y) - 1, 0);
     int ps = max(pixelSize, 1);

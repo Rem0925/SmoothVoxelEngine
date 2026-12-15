@@ -481,7 +481,7 @@ int main(int argc, char** argv) {
         SetConfigFlags(FLAG_WINDOW_HIDDEN);
         InitWindow(1280, 720, "Smooth Voxel Engine PixelArt Capture");
     } else {
-        InitWindow(1280, 720, "Smooth Voxel Engine C++");
+        InitWindow(1280, 720, "Smooth Voxel");
     }
     if (const unsigned char* gl_renderer = glGetString(GL_RENDERER)) {
         const unsigned char* gl_version = glGetString(GL_VERSION);
@@ -2048,6 +2048,60 @@ int main(int argc, char** argv) {
                 cap_ui.creative_scroll_offset = 0;
                 render_with_ui(tab_files[t], cam0);
             }
+
+            // Secuencia 7: Captura de menús completos con la nueva UI Pixel Art + Pixelify Sans
+            {
+                MenuMain::load_panorama();
+                MenuWorlds::scan_worlds();
+                MenuManager cap_menu;
+                auto save_menu_rt = [&](const char* fname, std::function<void()> draw_fn) {
+                    BeginTextureMode(final_rt);
+                    ClearBackground(Color{ 14, 18, 28, 255 });
+                    draw_fn();
+                    EndTextureMode();
+                    Image mi = LoadImageFromTexture(final_rt.texture);
+                    ImageFlipVertical(&mi);
+                    std::string full = cli_capture_pixelart_dir + "/" + fname;
+                    ExportImage(mi, full.c_str());
+                    UnloadImage(mi);
+                };
+
+                save_menu_rt("ui_main_menu.png", [&]() {
+                    MenuMain::draw_panorama_background();
+                    cap_menu.state = MENU_MAIN;
+                    cap_menu.draw();
+                });
+                save_menu_rt("ui_options_graphics.png", [&]() {
+                    MenuMain::draw_panorama_background();
+                    cap_menu.state = MENU_OPTIONS;
+                    cap_menu.draw();
+                });
+                save_menu_rt("ui_worlds.png", [&]() {
+                    MenuMain::draw_panorama_background();
+                    cap_menu.state = MENU_WORLD_SELECT;
+                    cap_menu.draw();
+                });
+                save_menu_rt("ui_world_create.png", [&]() {
+                    MenuMain::draw_panorama_background();
+                    cap_menu.state = MENU_WORLD_CREATE;
+                    cap_menu.draw();
+                });
+                // Renderizar mundo pixel art detrás del menú de pausa antes de abrir final_rt
+                BeginTextureMode(scene_rt);
+                ClearBackground(Color{ 140, 200, 255, 255 });
+                rlSetClipPlanes(0.05, static_cast<double>(Config::get_far_clip()));
+                BeginMode3D(cam0);
+                cap_pa.render(cam0, sw_rt, sh_rt);
+                EndMode3D();
+                rlSetClipPlanes(0.01, 1000.0);
+                EndTextureMode();
+                save_menu_rt("ui_pause.png", [&]() {
+                    DrawTextureRec(scene_rt.texture, { 0, 0, (float)sw_rt, -(float)sh_rt }, { 0, 0 }, WHITE);
+                    cap_menu.state = MENU_PAUSED;
+                    cap_menu.draw();
+                });
+                MenuMain::unload_panorama();
+            }
         }
 
         std::cout << "[CapturePixelArt] Saved sequences to " << cli_capture_pixelart_dir << std::endl;
@@ -3438,16 +3492,10 @@ int main(int argc, char** argv) {
                 chat.current_input = "/";
             } else if (IsKeyDown(KEY_F3) && IsKeyPressed(KEY_G)) {
                 gs.show_chunks = !gs.show_chunks;
-                chat.add_message(gs.show_chunks ? "Limites de chunks visibles" : "Limites de chunks ocultos");
-            } else if (IsKeyPressed(KEY_F7)) {
-                Config::PIXEL_ART_ENABLED = !Config::PIXEL_ART_ENABLED;
-                if (Config::PIXEL_ART_ENABLED) pixel_art.invalidate();
-                chat.add_message(Config::PIXEL_ART_ENABLED
-                    ? "Pixel art 3D activado (F7)"
-                    : "Pixel art 3D desactivado (F7)");
+                chat.add_message(gs.show_chunks ? "Límites de chunks visibles" : "Límites de chunks ocultos");
             } else if (IsKeyPressed(KEY_F9)) {
                 gs.show_chunks = !gs.show_chunks;
-                chat.add_message(gs.show_chunks ? "Limites de chunks visibles" : "Limites de chunks ocultos");
+                chat.add_message(gs.show_chunks ? "Límites de chunks visibles" : "Límites de chunks ocultos");
             } else if (IsKeyPressed(KEY_F5)) {
                 gs.camera_mode = (gs.camera_mode + 1) % 3;
             } else if (IsKeyPressed(KEY_F3)) {
@@ -4898,36 +4946,37 @@ int main(int argc, char** argv) {
                     const MobDefinition& mdef = MobRegistry::get(m_ptr->def_idx);
                     std::string title = mdef.name.empty() ? m_ptr->type_id : mdef.name;
                     std::string sub = TextFormat("%d / %d HP%s", m_ptr->health, m_ptr->max_health, mdef.hostile ? "  [Hostil]" : "  [Pasivo]");
-                    int tw1 = MeasureText(title.c_str(), 15);
-                    int tw2 = MeasureText(sub.c_str(), 12);
-                    int box_w = std::max(180, std::max(tw1, tw2) + 28);
-                    int box_h = 46;
+                    int tw1 = KenneyUI::measure_text(title.c_str(), 16.0f, true);
+                    int tw2 = KenneyUI::measure_text(sub.c_str(), 13.0f, false);
+                    int box_w = std::max(188, std::max(tw1, tw2) + 28);
+                    int box_h = 48;
                     int bx = sw_j / 2 - box_w / 2;
                     int by = 12;
-                    Color border = mdef.hostile ? Color{ 215, 78, 78, 220 } : Color{ 85, 200, 120, 220 };
-                    DrawRectangleRounded({ (float)bx, (float)by, (float)box_w, (float)box_h }, 0.25f, 4, Color{ 16, 20, 26, 220 });
-                    DrawRectangleRoundedLines({ (float)bx, (float)by, (float)box_w, (float)box_h }, 0.25f, 4, border);
-                    DrawText(title.c_str(), bx + 12, by + 6, 15, WHITE);
-                    DrawText(sub.c_str(), bx + 12, by + 23, 12, mdef.hostile ? Color{ 255, 155, 145, 255 } : Color{ 160, 235, 180, 255 });
+                    Color border = mdef.hostile ? Color{ 215, 78, 78, 255 } : Color{ 85, 200, 120, 255 };
+                    KenneyUI::draw_pixel_box({ (float)bx, (float)by, (float)box_w, (float)box_h },
+                                             Color{ 24, 29, 38, 236 }, Color{ 14, 18, 28, 255 },
+                                             border, Color{ 16, 20, 28, 255 }, 2, true);
+                    KenneyUI::draw_text_shadow(title.c_str(), (float)(bx + 12), (float)(by + 6), 16.0f, WHITE, true, 1);
+                    KenneyUI::draw_text(sub.c_str(), (float)(bx + 12), (float)(by + 23), 13.0f, mdef.hostile ? Color{ 255, 155, 145, 255 } : Color{ 160, 235, 180, 255 }, false);
                     float hp_pct = std::clamp((float)m_ptr->health / (float)std::max(1, m_ptr->max_health), 0.0f, 1.0f);
-                    DrawRectangle(bx + 12, by + 38, box_w - 24, 4, Color{ 38, 42, 50, 230 });
-                    DrawRectangle(bx + 12, by + 38, static_cast<int>((box_w - 24) * hp_pct), 4, mdef.hostile ? Color{ 235, 75, 75, 255 } : Color{ 85, 220, 120, 255 });
+                    KenneyUI::draw_progress_bar({ (float)(bx + 12), (float)(by + 37), (float)(box_w - 24), 7.0f }, hp_pct, mdef.hostile ? 2 : 0);
                 }
             } else if (plant_aim.hit && Config::BLOCKS.count(plant_aim.plant_id)) {
                 const auto& pb = Config::BLOCKS.at(plant_aim.plant_id);
                 bool is_mush = (plant_aim.plant_id == Config::RED_MUSHROOM || plant_aim.plant_id == Config::BROWN_MUSHROOM);
                 std::string line2 = is_mush ? "Clic Izq / Der: Recolectar" : "Clic Izq: Cortar";
-                int w1 = MeasureText(pb.name.c_str(), 15);
-                int w2 = MeasureText(line2.c_str(), 12);
-                int box_w = std::max(175, 52 + std::max(w1, w2) + 16);
-                int box_h = 42;
+                int w1 = KenneyUI::measure_text(pb.name.c_str(), 16.0f, true);
+                int w2 = KenneyUI::measure_text(line2.c_str(), 13.0f, false);
+                int box_w = std::max(182, 52 + std::max(w1, w2) + 18);
+                int box_h = 44;
                 int bx = sw_j / 2 - box_w / 2;
                 int by = 12;
-                DrawRectangleRounded({ (float)bx, (float)by, (float)box_w, (float)box_h }, 0.25f, 4, Color{ 16, 20, 26, 220 });
-                DrawRectangleRoundedLines({ (float)bx, (float)by, (float)box_w, (float)box_h }, 0.25f, 4, Color{ 125, 210, 130, 210 });
-                ui.draw_block_icon(plant_aim.plant_id, bx + 10, by + 7, 28);
-                DrawText(pb.name.c_str(), bx + 46, by + 6, 15, WHITE);
-                DrawText(line2.c_str(), bx + 46, by + 23, 12, Color{ 165, 240, 175, 255 });
+                KenneyUI::draw_pixel_box({ (float)bx, (float)by, (float)box_w, (float)box_h },
+                                         Color{ 24, 29, 38, 236 }, Color{ 14, 18, 28, 255 },
+                                         Color{ 118, 206, 134, 255 }, Color{ 16, 20, 28, 255 }, 2, true);
+                ui.draw_block_icon(plant_aim.plant_id, bx + 10, by + 8, 28);
+                KenneyUI::draw_text_shadow(pb.name.c_str(), (float)(bx + 46), (float)(by + 6), 16.0f, WHITE, true, 1);
+                KenneyUI::draw_text(line2.c_str(), (float)(bx + 46), (float)(by + 24), 13.0f, Color{ 165, 240, 175, 255 }, false);
             } else if (ray_hit_valid) {
                 int lbx = (int)std::round(target_solid.x);
                 int lby = (int)std::round(target_solid.y);
@@ -4995,24 +5044,24 @@ int main(int argc, char** argv) {
                         }
                     }
 
-                    int w1 = MeasureText(lb.name.c_str(), 15);
-                    int w2 = MeasureText(line2.c_str(), 12);
-                    int w3 = line3.empty() ? 0 : MeasureText(line3.c_str(), 11);
-                    int box_w = std::max(185, 52 + std::max({ w1, w2, w3 }) + 16);
-                    int box_h = line3.empty() ? 42 : (furnace_pct >= 0.0f ? 62 : 56);
+                    int w1 = KenneyUI::measure_text(lb.name.c_str(), 16.0f, true);
+                    int w2 = KenneyUI::measure_text(line2.c_str(), 13.0f, false);
+                    int w3 = line3.empty() ? 0 : KenneyUI::measure_text(line3.c_str(), 12.0f, false);
+                    int box_w = std::max(192, 52 + std::max({ w1, w2, w3 }) + 18);
+                    int box_h = line3.empty() ? 44 : (furnace_pct >= 0.0f ? 64 : 58);
                     int bx = sw_j / 2 - box_w / 2;
                     int by = 12;
 
-                    DrawRectangleRounded({ (float)bx, (float)by, (float)box_w, (float)box_h }, 0.25f, 4, Color{ 16, 20, 26, 220 });
-                    DrawRectangleRoundedLines({ (float)bx, (float)by, (float)box_w, (float)box_h }, 0.25f, 4, Color{ 85, 110, 145, 210 });
-                    ui.draw_block_icon(look_id, bx + 10, by + 7, 28);
-                    DrawText(lb.name.c_str(), bx + 46, by + 6, 15, WHITE);
-                    DrawText(line2.c_str(), bx + 46, by + 23, 12, can_harvest ? Color{ 130, 235, 150, 255 } : Color{ 255, 140, 110, 255 });
+                    KenneyUI::draw_pixel_box({ (float)bx, (float)by, (float)box_w, (float)box_h },
+                                             Color{ 24, 29, 38, 236 }, Color{ 14, 18, 28, 255 },
+                                             Color{ 86, 106, 132, 255 }, Color{ 16, 20, 28, 255 }, 2, true);
+                    ui.draw_block_icon(look_id, bx + 10, by + 8, 28);
+                    KenneyUI::draw_text_shadow(lb.name.c_str(), (float)(bx + 46), (float)(by + 6), 16.0f, WHITE, true, 1);
+                    KenneyUI::draw_text(line2.c_str(), (float)(bx + 46), (float)(by + 24), 13.0f, can_harvest ? Color{ 130, 235, 150, 255 } : Color{ 255, 140, 110, 255 }, false);
                     if (!line3.empty()) {
-                        DrawText(line3.c_str(), bx + 12, by + 39, 11, Color{ 255, 215, 125, 255 });
+                        KenneyUI::draw_text(line3.c_str(), (float)(bx + 12), (float)(by + 40), 12.0f, Color{ 255, 215, 125, 255 }, false);
                         if (furnace_pct >= 0.0f) {
-                            DrawRectangle(bx + 12, by + 54, box_w - 24, 4, Color{ 38, 42, 50, 230 });
-                            DrawRectangle(bx + 12, by + 54, static_cast<int>((box_w - 24) * furnace_pct), 4, Color{ 255, 185, 50, 255 });
+                            KenneyUI::draw_progress_bar({ (float)(bx + 12), (float)(by + 53), (float)(box_w - 24), 7.0f }, furnace_pct, 1);
                         }
                     }
                 }
@@ -5108,40 +5157,38 @@ int main(int argc, char** argv) {
             DrawRectangle(0, 0, GetScreenWidth(), GetScreenHeight(), Color{ 10, 12, 22, a });
             const char* sleep_msg = "Descansando hasta el amanecer...";
             int sw_s = GetScreenWidth(), sh_s = GetScreenHeight();
-            int tw_s = MeasureText(sleep_msg, 22);
-            DrawText(sleep_msg, sw_s / 2 - tw_s / 2, sh_s / 2 - 14, 22, Color{ 255, 244, 214, a });
+            int tw_s = KenneyUI::measure_text(sleep_msg, 24.0f, true);
+            KenneyUI::draw_text_shadow(sleep_msg, (float)(sw_s / 2 - tw_s / 2), (float)(sh_s / 2 - 14), 24.0f, Color{ 255, 244, 214, a }, true, 2);
         }
 
         // Pantalla de Game Over si el jugador ha muerto
         if (gs.is_dead) {
             int sw = GetScreenWidth();
             int sh = GetScreenHeight();
-            DrawRectangle(0, 0, sw, sh, Color{ 110, 0, 0, 190 });
+            DrawRectangle(0, 0, sw, sh, Color{ 96, 12, 16, 195 });
 
             const char* dead_title = "¡HAS MUERTO!";
-            int title_fs = 44;
-            int tw = MeasureText(dead_title, title_fs);
-            DrawText(dead_title, sw / 2 - tw / 2 + 2, sh / 2 - 98, title_fs, BLACK);
-            DrawText(dead_title, sw / 2 - tw / 2, sh / 2 - 100, title_fs, Color{ 255, 60, 60, 255 });
+            float title_fs = 52.0f;
+            int tw = KenneyUI::measure_text(dead_title, title_fs, true);
+            KenneyUI::draw_text_shadow(dead_title, (float)(sw / 2 - tw / 2), (float)(sh / 2 - 104), title_fs, Color{ 255, 86, 86, 255 }, true, 4);
 
             if (!gs.death_reason.empty()) {
-                int rtw = MeasureText(gs.death_reason.c_str(), 18);
-                DrawText(gs.death_reason.c_str(), sw / 2 - rtw / 2, sh / 2 - 40, 18, Color{ 220, 220, 220, 255 });
+                int rtw = KenneyUI::measure_text(gs.death_reason.c_str(), 19.0f, false);
+                KenneyUI::draw_text_shadow(gs.death_reason.c_str(), (float)(sw / 2 - rtw / 2), (float)(sh / 2 - 38), 19.0f, Color{ 235, 238, 245, 255 }, false, 2);
             }
 
-            int bw = 220;
-            int bh = 48;
+            int bw = 240;
+            int bh = 50;
             int bx = sw / 2 - bw / 2;
-            int by = sh / 2 + 25;
+            int by = sh / 2 + 24;
             Vector2 m = GetMousePosition();
             bool hover = (m.x >= bx && m.x <= bx + bw && m.y >= by && m.y <= by + bh);
 
-            DrawRectangle(bx, by, bw, bh, hover ? Color{ 70, 85, 105, 255 } : Color{ 35, 42, 54, 255 });
-            DrawRectangleLines(bx, by, bw, bh, hover ? GOLD : Color{ 110, 130, 160, 255 });
+            KenneyUI::draw_button({ (float)bx, (float)by, (float)bw, (float)bh }, hover, true, false, false);
 
             const char* respawn_txt = "Reaparecer";
-            int r_tw = MeasureText(respawn_txt, 20);
-            DrawText(respawn_txt, bx + (bw - r_tw) / 2, by + 14, 20, WHITE);
+            int r_tw = KenneyUI::measure_text(respawn_txt, 20.0f, true);
+            KenneyUI::draw_text_shadow(respawn_txt, (float)(bx + (bw - r_tw) / 2), (float)(by + 14), 20.0f, WHITE, true, 2);
 
             if (hover && IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
                 // Asegurar inventario vacío al reaparecer (los drops quedan en el sitio de muerte)

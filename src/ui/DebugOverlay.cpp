@@ -5,6 +5,7 @@
 #include "generation/Biome.hpp"
 #include "ui/UI.hpp"
 #include "ui/Chat.hpp"
+#include "ui/KenneyUI.hpp"
 #include <raylib.h>
 #include <raymath.h>
 #include <cmath>
@@ -52,7 +53,7 @@ void DrawDebugOverlay(const DebugOverlayParams& p) {
 
     int feet_y = (int)std::floor(p.camera.position.y - Config::PLAYER_EYE_HEIGHT);
     std::vector<std::pair<std::string, Color>> lines;
-    lines.push_back({ TextFormat("SmoothVoxelEngine C++ | %d FPS | 20 TPS", fps), fps_color });
+    lines.push_back({ TextFormat("Smooth Voxel v1.0 | %d FPS | 20 TPS", fps), fps_color });
     if (p.gpu_info_line && p.gpu_info_line[0] != '\0') {
         lines.push_back({ p.gpu_info_line, Color{150, 220, 255, 255} });
     }
@@ -96,12 +97,12 @@ void DrawDebugOverlay(const DebugOverlayParams& p) {
     }
 
     int cur_y = 10;
-    int font_size = 14;
+    float font_size = 14.0f;
     int line_h = 20;
     for (const auto& [txt, col] : lines) {
-        int tw = MeasureText(txt.c_str(), font_size);
-        DrawRectangle(8, cur_y - 2, tw + 10, line_h, Fade(Color{14, 18, 24, 255}, 0.75f));
-        DrawText(txt.c_str(), 12, cur_y, font_size, col);
+        int tw = KenneyUI::measure_text(txt.c_str(), font_size, false);
+        DrawRectangle(8, cur_y - 2, tw + 12, line_h, Color{ 14, 18, 28, 198 });
+        KenneyUI::draw_text_shadow(txt.c_str(), 14.0f, (float)(cur_y + 1), font_size, col, false, 1);
         cur_y += line_h + 2;
     }
 }

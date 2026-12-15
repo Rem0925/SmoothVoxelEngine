@@ -5,33 +5,25 @@
 
 namespace {
 
-struct Button {
-    const char* text;
-    int x, y, w, h;
-    bool hovered;
-};
-
-const int BTN_W = 240;
-const int BTN_H = 42;
-const int BTN_GAP = 12;
-
-bool draw_button(Button& btn) {
+bool draw_pause_btn(const char* text, int x, int y, int w, int h, bool primary = false) {
     Vector2 mouse = GetMousePosition();
-    btn.hovered = CheckCollisionPointRec(mouse, { (float)btn.x, (float)btn.y, (float)btn.w, (float)btn.h });
+    Rectangle rect = { (float)x, (float)y, (float)w, (float)h };
+    bool hover = CheckCollisionPointRec(mouse, rect);
 
-    MenuTheme::draw_button({ (float)btn.x, (float)btn.y, (float)btn.w, (float)btn.h }, btn.hovered);
+    Color bg = primary ? MenuTheme::col_btn_active : Color{ 0, 0, 0, 0 };
+    Color ln = primary ? MenuTheme::col_btn_active_line : Color{ 0, 0, 0, 0 };
+    MenuTheme::draw_button(rect, hover, bg, ln);
 
-    int tw = MeasureText(btn.text, 20);
-    int tx = btn.x + (btn.w - tw) / 2;
-    int ty = btn.y + (btn.h - 20) / 2;
-    DrawText(btn.text, tx, ty, 20, WHITE);
-
-    return btn.hovered && IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
+    float fs = primary ? 20.0f : 18.0f;
+    int tw = KenneyUI::measure_text(text, fs, true);
+    KenneyUI::draw_text_shadow(text, (float)(x + (w - tw) / 2), (float)(y + (h - (int)fs) / 2 - 1), fs, WHITE, true, 2);
+    return hover && IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
 }
 
 } // namespace
 
 void MenuPause::update(MenuManager& manager) {
+    (void)manager;
 }
 
 void MenuPause::draw(MenuManager& manager) {
@@ -40,28 +32,39 @@ void MenuPause::draw(MenuManager& manager) {
 
     MenuTheme::draw_overlay(sw, sh);
 
-    int panel_w = 340;
-    int panel_h = 340;
+    int panel_w = 390;
+    int panel_h = 286;
     int px = (sw - panel_w) / 2;
     int py = (sh - panel_h) / 2;
 
     MenuTheme::draw_panel(px, py, panel_w, panel_h);
+    KenneyUI::draw_banner({ (float)(px + 10), (float)(py + 10), (float)(panel_w - 20), 40.0f }, Color{ 76, 138, 110, 255 });
 
-    const char* title = "Juego en Pausa";
-    int title_w = MeasureText(title, 26);
-    DrawText(title, px + (panel_w - title_w) / 2, py + 24, 26, MenuTheme::col_title);
+    const char* title = "PAUSA";
+    int tw = KenneyUI::measure_text(title, 24.0f, true);
+    KenneyUI::draw_text_shadow(title, (float)(px + (panel_w - tw) / 2), (float)(py + 19), 24.0f, WHITE, true, 2);
 
-    int btn_w = 270;
-    int btn_x = px + (panel_w - btn_w) / 2;
-    int start_y = py + 76;
+    int bw = panel_w - 56;
+    int bh = 46;
+    int bx = px + 28;
+    int by = py + 74;
 
-    Button btn_resume  = { "Reanudar",            btn_x, start_y,                          btn_w, BTN_H };
-    Button btn_options = { "Opciones",            btn_x, start_y + BTN_H + BTN_GAP,        btn_w, BTN_H };
-    Button btn_menu    = { "Guardar y al Menu",   btn_x, start_y + (BTN_H + BTN_GAP) * 2,  btn_w, BTN_H };
-    Button btn_quit    = { "Salir al Escritorio", btn_x, start_y + (BTN_H + BTN_GAP) * 3,  btn_w, BTN_H };
+    if (draw_pause_btn("Reanudar", bx, by, bw, bh, true)) {
+        manager.close();
+        return;
+    }
 
-    if (draw_button(btn_resume))  { manager.close(); return; }
-    if (draw_button(btn_options)) { manager.state = MENU_OPTIONS; return; }
-    if (draw_button(btn_menu))    { manager.wants_return_to_main_menu = true; return; }
-    if (draw_button(btn_quit))    { manager.wants_quit = true; return; }
+    if (draw_pause_btn("Opciones", bx, by + 62, bw, bh, false)) {
+        manager.state = MENU_OPTIONS;
+        return;
+    }
+
+    if (draw_pause_btn("Guardar y Salir al Menú", bx, by + 124, bw, bh, false)) {
+        manager.wants_return_to_main_menu = true;
+        return;
+    }
+
+    const char* hint = "Pulsa ESC para volver al juego";
+    int hw = KenneyUI::measure_text(hint, 14.0f, false);
+    KenneyUI::draw_text(hint, (float)(px + (panel_w - hw) / 2), (float)(py + panel_h - 26), 14.0f, MenuTheme::col_desc, false);
 }

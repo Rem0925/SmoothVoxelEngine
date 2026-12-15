@@ -1,4 +1,5 @@
 #include "ui/Chat.hpp"
+#include "ui/KenneyUI.hpp"
 
 void Chat::tick(float dt) {
     for (auto& msg : history) {
@@ -68,17 +69,19 @@ void Chat::draw() {
     int chat_y = screen_h - 40; // Just above hotbar
 
     if (is_open) {
-        DrawRectangle(chat_x, chat_y - 10, 400, 30, Fade(BLACK, 0.5f));
-        DrawText(("> " + current_input + "_").c_str(), chat_x + 5, chat_y - 5, 20, WHITE);
+        KenneyUI::draw_pixel_input({ (float)chat_x, (float)(chat_y - 12), 420.0f, 32.0f }, true);
+        KenneyUI::draw_text_shadow(("> " + current_input + "_").c_str(), (float)(chat_x + 8), (float)(chat_y - 5), 18.0f, WHITE, false, 1);
     }
 
     // Draw history
-    int hist_y = chat_y - 40;
+    int hist_y = chat_y - 42;
     for (int i = (int)history.size() - 1; i >= 0; --i) {
         if (is_open || history[i].time_visible > 0) {
             float alpha = is_open ? 1.0f : std::min(1.0f, history[i].time_visible);
-            DrawText(history[i].text.c_str(), chat_x + 5, hist_y, 20, Fade(WHITE, alpha));
-            hist_y -= 25;
+            int tw = KenneyUI::measure_text(history[i].text.c_str(), 17.0f, false);
+            DrawRectangle(chat_x, hist_y - 2, tw + 14, 22, Color{ 14, 18, 28, (unsigned char)(145.0f * alpha) });
+            KenneyUI::draw_text_shadow(history[i].text.c_str(), (float)(chat_x + 6), (float)hist_y, 17.0f, Fade(WHITE, alpha), false, 1);
+            hist_y -= 24;
             if (hist_y < 100) break; // Limit height
         }
     }
