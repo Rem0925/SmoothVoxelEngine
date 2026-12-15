@@ -2746,7 +2746,33 @@ bool MobSystem::run_ai_spawn_self_test() {
         return false;
     }
 
-    std::cout << "[VERIFY-MOBS] AI spawn, water avoidance, and tree detour self-test PASSED! (zombie cleared tree to x="
+    // --- Verificacion de que colocar/romper pasto o setas no deforma pesos de Marching Cubes ---
+    set_vox(2, 40, 2, Config::GRASS, 0.35f, 0);
+    set_vox(2, 41, 2, Config::AIR, -0.18f, 0);
+    world.set_block(2, 41, 2, Config::RED_MUSHROOM, 0);
+    if (std::abs(world.get_density(2, 41, 2) - (-0.18f)) > 1e-4f) {
+        std::cerr << "[VERIFY-MOBS] FAIL: placing mushroom changed MC density to " << world.get_density(2, 41, 2) << "\n";
+        return false;
+    }
+    world.set_block(2, 41, 2, Config::AIR, 0);
+    if (std::abs(world.get_density(2, 41, 2) - (-0.18f)) > 1e-4f) {
+        std::cerr << "[VERIFY-MOBS] FAIL: breaking placed mushroom changed MC density to " << world.get_density(2, 41, 2) << "\n";
+        return false;
+    }
+    world.set_block(2, 41, 2, Config::TALL_GRASS, 0);
+    world.set_block(2, 41, 2, Config::AIR, 0x80);
+    if (std::abs(world.get_density(2, 41, 2) - (-0.18f)) > 1e-4f) {
+        std::cerr << "[VERIFY-MOBS] FAIL: breaking tall grass with 0x80 changed MC density to " << world.get_density(2, 41, 2) << "\n";
+        return false;
+    }
+    world.set_block(2, 40, 2, Config::AIR, 0x80);
+    if (world.get_block(2, 40, 2) != Config::GRASS || std::abs(world.get_density(2, 40, 2) - 0.35f) > 1e-4f) {
+        std::cerr << "[VERIFY-MOBS] FAIL: 0x80 plant clear carved solid terrain voxel (block="
+                  << (int)world.get_block(2, 40, 2) << ", d=" << world.get_density(2, 40, 2) << ")\n";
+        return false;
+    }
+
+    std::cout << "[VERIFY-MOBS] AI spawn, water avoidance, tree detour, and plant MC density self-test PASSED! (zombie cleared tree to x="
               << ms.mobs.front().pos.x << ")\n";
     return true;
 }

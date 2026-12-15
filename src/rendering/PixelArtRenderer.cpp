@@ -1492,7 +1492,7 @@ void PixelArtRenderer::draw_viewmodel_overlay(int screen_w, int screen_h) {
         rlDisableTexture();
 
         glDepthFunc(GL_LEQUAL);
-        rlEnableDepthTest();
+        rlDisableDepthTest();
         rlEnableDepthMask();
         rlEnableBackfaceCulling();
     } else {

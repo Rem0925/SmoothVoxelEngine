@@ -1938,6 +1938,26 @@ int main(int argc, char** argv) {
             cap_ui.is_open = false;
             render_with_ui("creative_hud_egg.png", cam0);
 
+            // Verificar HUD 2D con Pixel Art activo y Postprocesado DESACTIVADO (mismo depth buffer 3D + 2D)
+            {
+                BeginTextureMode(scene_rt);
+                ClearBackground(Color{ 140, 200, 255, 255 });
+                rlSetClipPlanes(0.05, static_cast<double>(Config::get_far_clip()));
+                BeginMode3D(cam0);
+                cap_pa.render(cam0, sw_rt, sh_rt);
+                EndMode3D();
+                rlSetClipPlanes(0.01, 1000.0);
+                cap_pa.draw_viewmodel_overlay(sw_rt, sh_rt);
+                cap_ui.draw();
+                cap_ui.draw_survival_hud(20, 20, 10.0f, 10.0f, false, 0.0f, 100.0f, 100.0f, false, 0.0f);
+                EndTextureMode();
+                Image np_img = LoadImageFromTexture(scene_rt.texture);
+                ImageFlipVertical(&np_img);
+                std::string np_full = cli_capture_pixelart_dir + "/pixelart_nopost_ui.png";
+                ExportImage(np_img, np_full.c_str());
+                UnloadImage(np_img);
+            }
+
             cap_ui.is_open = true;
             cap_ui.mode = UI_MODE_INVENTORY;
             cap_ui.creative_catalog_open = false;
@@ -3034,8 +3054,11 @@ int main(int argc, char** argv) {
                         gs.hammer_flatten_y = (int)target_solid.y;
                     }
 
-                    // Iniciar o continuar minado al presionar o mantener click (con cooldown estilo Minecraft)
-                    if (!attacked_mob && !aiming_at_mob && IsMouseButtonDown(MOUSE_LEFT_BUTTON) && !gs.is_mining && (IsMouseButtonPressed(MOUSE_LEFT_BUTTON) || gs.mining_cooldown <= 0)) {
+                    // Iniciar minado: en Creativo requiere un clic nuevo por bloque (evita romper de mas al mantener); en Supervivencia permite mantener click
+                    bool start_mining_input = gs.creative_mode
+                        ? IsMouseButtonPressed(MOUSE_LEFT_BUTTON)
+                        : (IsMouseButtonDown(MOUSE_LEFT_BUTTON) && (IsMouseButtonPressed(MOUSE_LEFT_BUTTON) || gs.mining_cooldown <= 0));
+                    if (!attacked_mob && !aiming_at_mob && !gs.is_mining && start_mining_input) {
                         int mb_x = (int)target_solid.x;
                         int mb_y = (is_hammer_flatten && gs.hammer_flatten_locked) ? gs.hammer_flatten_y : (int)target_solid.y;
                         int mb_z = (int)target_solid.z;
@@ -3077,7 +3100,7 @@ int main(int argc, char** argv) {
                     }
 
                     // Cancelar minado si apunta a otro bloque (comparar coordenadas enteras)
-                    if (gs.is_mining) {
+                    if (gs.is_mining && !gs.creative_mode) {
                         int bx = (int)target_solid.x;
                         int by = (is_hammer_flatten && gs.hammer_flatten_locked) ? gs.hammer_flatten_y : (int)target_solid.y;
                         int bz = (int)target_solid.z;
@@ -3089,10 +3112,12 @@ int main(int argc, char** argv) {
                         }
                     }
 
-                    // Reset al soltar click
+                    // Reset al soltar click (en Creativo se completa el unico bloque clicado en el siguiente tick)
                     if (IsMouseButtonReleased(MOUSE_LEFT_BUTTON)) {
-                        gs.mining_progress = 0.0f;
-                        gs.is_mining = false;
+                        if (!gs.creative_mode) {
+                            gs.mining_progress = 0.0f;
+                            gs.is_mining = false;
+                        }
                         gs.mining_cooldown = 0;
                         gs.hammer_flatten_locked = false;
                     }
@@ -3924,7 +3949,7 @@ int main(int argc, char** argv) {
             }
 
             // 4. Daño de minado exacto por tick (fórmula y multiplicadores de Minecraft)
-            if (gs.is_mining && IsMouseButtonDown(MOUSE_LEFT_BUTTON) && ui.selected_slot == 0) {
+            if (gs.is_mining && (IsMouseButtonDown(MOUSE_LEFT_BUTTON) || gs.creative_mode) && ui.selected_slot == 0) {
                 ToolSlot* tool = ui.get_active_tool();
                 bool is_hammer_flat_tick = (tool && tool->type == TOOL_HAMMER && ui.hammer_mode == 0 && gs.hammer_flatten_locked);
                 int mb_x = (int)gs.mining_block.x;

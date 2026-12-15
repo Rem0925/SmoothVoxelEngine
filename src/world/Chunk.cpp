@@ -1142,14 +1142,36 @@ void Chunk::generate_thread() {
         if (!pending_edits.empty()) {
             for (const auto& e : pending_edits) {
                 int i = get_idx(e.x, e.y, e.z);
-                voxels[i].block = e.type;
-                voxels[i].rotation = e.rotation;
-                if (e.type == Config::AIR || Config::is_fluid_block(e.type)) {
-                    if (voxels[i].density >= Config::ISO_SURFACE) voxels[i].density = -1.0f;
+                uint8_t prev_b = voxels[i].block;
+                if (e.type == Config::AIR && (e.rotation & 0x80) != 0) {
+                    if (voxels[i].density >= Config::ISO_SURFACE) {
+                        voxels[i].rotation |= 0x80;
+                    } else {
+                        voxels[i].block = Config::AIR;
+                        voxels[i].rotation = e.rotation;
+                    }
+                } else if (e.type == Config::AIR && (Config::is_plant_block(prev_b) || prev_b == Config::TORCH)) {
+                    voxels[i].block = Config::AIR;
+                    voxels[i].rotation = e.rotation;
+                } else if (Config::is_plant_block(e.type) || e.type == Config::TORCH) {
+                    voxels[i].block = e.type;
+                    voxels[i].rotation = e.rotation;
                 } else {
-                    voxels[i].density = 1.0f;
+                    voxels[i].block = e.type;
+                    voxels[i].rotation = e.rotation;
+                    if (e.type == Config::AIR) {
+                        voxels[i].density = -1.0f;
+                    } else if (Config::is_fluid_block(e.type)) {
+                        if (voxels[i].density >= Config::ISO_SURFACE) voxels[i].density = -1.0f;
+                    } else {
+                        bool is_terrain = true;
+                        if (Config::BLOCKS.find(e.type) != Config::BLOCKS.end()) {
+                            is_terrain = (Config::BLOCKS.at(e.type).shape == Config::SHAPE_TERRAIN);
+                        }
+                        voxels[i].density = is_terrain ? 1.0f : -1.0f;
+                    }
+                    voxels[i].water = Config::is_fluid_block(e.type) ? 8 : 0;
                 }
-                voxels[i].water = Config::is_fluid_block(e.type) ? 8 : 0;
             }
             pending_edits.clear();
             needs_save = true;
@@ -1378,11 +1400,13 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
             int ly = std::clamp((int)std::floor(center.y), 0, GRID_Y - 1);
             int lz = std::clamp((int)std::floor(center.z) - cz * CHUNK_SIZE, 0, CHUNK_SIZE);
             
-            int ly_air = (voxels_ptr[get_idx(lx, ly, lz)].density < Config::ISO_SURFACE)
-                ? ly
-                : std::min(ly + 1, GRID_Y - 1);
+            int ly_air = ly;
+            int ly_limit = std::min(ly + 2, GRID_Y - 1);
+            while (ly_air < ly_limit && voxels_ptr[get_idx(lx, ly_air, lz)].density >= Config::ISO_SURFACE) {
+                ++ly_air;
+            }
             const Config::VoxelData& v_air = voxels_ptr[get_idx(lx, ly_air, lz)];
-            if ((v_air.block == Config::AIR && (v_air.rotation & 0x80) != 0) ||
+            if ((v_air.rotation & 0x80) != 0 ||
                 (v_air.block != Config::AIR && v_air.density < Config::ISO_SURFACE)) {
                 continue;
             }
@@ -3935,34 +3959,51 @@ void Chunk::set_block(int x, int y, int z, uint8_t type, uint8_t rotation) {
         return;
     }
     int i = get_idx(x, y, z);
-    voxels[i].block = type;
-    voxels[i].rotation = rotation;
-    
-    if (type == AIR) {
-        if ((rotation & 0x80) != 0) {
+    uint8_t prev_block = voxels[i].block;
+
+    if (type == AIR && (rotation & 0x80) != 0) {
+        // Romper pasto/setas/plantas: nunca alterar pesos/densidad de Marching Cubes ni borrar terreno solido
+        if (voxels[i].density >= Config::ISO_SURFACE) {
+            voxels[i].rotation |= 0x80;
+        } else {
+            voxels[i].block = AIR;
+            voxels[i].rotation = rotation;
+            voxels[i].water = 0;
+        }
+    } else if (type == AIR && (Config::is_plant_block(prev_block) || prev_block == Config::TORCH)) {
+        // Romper una planta o antorcha colocada manualmente sin tocar los pesos de Marching Cubes
+        voxels[i].block = AIR;
+        voxels[i].rotation = rotation;
+        voxels[i].water = 0;
+    } else if (Config::is_plant_block(type) || type == Config::TORCH) {
+        // Colocar pasto/setas/antorcha sin sobrescribir la densidad negativa de Marching Cubes
+        voxels[i].block = type;
+        voxels[i].rotation = rotation;
+        voxels[i].water = 0;
+    } else {
+        voxels[i].block = type;
+        voxels[i].rotation = rotation;
+
+        if (type == AIR) {
+            voxels[i].density = -1.0f;
+        } else if (Config::is_fluid_block(type)) {
             if (voxels[i].density >= Config::ISO_SURFACE) {
                 voxels[i].density = -1.0f;
             }
         } else {
-            voxels[i].density = -1.0f;
+            bool is_terrain = true;
+            if (Config::BLOCKS.find(type) != Config::BLOCKS.end()) {
+                is_terrain = (Config::BLOCKS.at(type).shape == Config::SHAPE_TERRAIN);
+            }
+            if (is_terrain) {
+                voxels[i].density = 1.0f;
+            } else {
+                voxels[i].density = -1.0f;
+            }
         }
-    } else if (Config::is_fluid_block(type)) {
-        if (voxels[i].density >= Config::ISO_SURFACE) {
-            voxels[i].density = -1.0f;
-        }
-    } else {
-        bool is_terrain = true;
-        if (Config::BLOCKS.find(type) != Config::BLOCKS.end()) {
-            is_terrain = (Config::BLOCKS.at(type).shape == Config::SHAPE_TERRAIN);
-        }
-        if (is_terrain) {
-            voxels[i].density = 1.0f;
-        } else {
-            voxels[i].density = -1.0f;
-        }
+
+        voxels[i].water = Config::is_fluid_block(type) ? 8 : 0;
     }
-    
-    voxels[i].water = Config::is_fluid_block(type) ? 8 : 0;
     
     int sub_y = std::clamp(y / Config::SUBCHUNK_SIZE, 0, Config::NUM_SUBCHUNKS - 1);
     uint8_t sub_mask = (1 << sub_y);
