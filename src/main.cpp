@@ -663,20 +663,20 @@ int main(int argc, char** argv) {
 
     if (cli_capture_panorama) {
         db = nullptr;
-        Config::WORLD_SEED = Config::DEFAULT_WORLD_SEED;
+        Config::WORLD_SEED = 774201;
         reseed_global_noise(Config::WORLD_SEED);
-        Config::set_render_distance(12);
+        Config::set_render_distance(20);
 
         World pano_world(mat_solid, mat_plants, mat_water);
         pano_world.mat_water_depth = mat_water_depth;
         g_world = &pano_world;
 
-        Vector3 pano_pos = { -528.0f, 66.0f, -92.0f };
+        Vector3 pano_pos = { 42.0f, 50.0f, 36.0f };
         int pcx = static_cast<int>(std::floor(pano_pos.x / Config::CHUNK_SIZE));
         int pcz = static_cast<int>(std::floor(pano_pos.z / Config::CHUNK_SIZE));
 
         // Esperar a que todos los chunks alrededor de la camara esten generados, mallados y cargados en VRAM
-        const int check_r = 12;
+        const int check_r = 20;
         const int check_r2 = check_r * check_r;
         int waited_iters = 0;
         for (; waited_iters < 1200; ++waited_iters) {
@@ -697,10 +697,47 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(15));
         }
 
-        // Asegurar posicion segura sobre la superficie si el terreno fuera alto en el punto elegido
+        // Buscar un punto despejado (sin hojas ni troncos cerca) y a altura estilo Minecraft (+4.5 sobre el suelo)
+        auto is_pano_spot_clear = [&](float px, float py, float pz) -> bool {
+            int ix = static_cast<int>(std::round(px));
+            int iy = static_cast<int>(std::round(py));
+            int iz = static_cast<int>(std::round(pz));
+            for (int dx = -5; dx <= 5; ++dx) {
+                for (int dz = -5; dz <= 5; ++dz) {
+                    for (int dy = -2; dy <= 6; ++dy) {
+                        uint8_t b = pano_world.get_block(ix + dx, std::clamp(iy + dy, 0, Config::GRID_Y - 1), iz + dz);
+                        if (b == Config::LEAVES || b == Config::WOOD || b == Config::BIRCH_WOOD ||
+                            Config::is_fluid_block(b)) {
+                            return false;
+                        }
+                        if (dx >= -2 && dx <= 2 && dz >= -2 && dz <= 2 && dy >= 0 &&
+                            pano_world.sample_density_trilinear(px + dx, py + dy, pz + dz) >= Config::ISO_SURFACE) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            return true;
+        };
+
         float surf_y = pano_world.get_spawn_surface_y(pano_pos.x, pano_pos.z);
-        if (pano_pos.y < surf_y + 12.0f) {
-            pano_pos.y = surf_y + 14.0f;
+        pano_pos.y = std::max(surf_y + 4.5f, Config::WATER_LEVEL + 4.5f);
+        if (!is_pano_spot_clear(pano_pos.x, pano_pos.y, pano_pos.z)) {
+            bool found_clear = false;
+            for (int rad = 12; rad <= 120 && !found_clear; rad += 12) {
+                for (int k = 0; k < 16 && !found_clear; ++k) {
+                    float ang = static_cast<float>(k) * (6.2831853f / 16.0f);
+                    float cx = 42.0f + std::cos(ang) * static_cast<float>(rad);
+                    float cz = 36.0f + std::sin(ang) * static_cast<float>(rad);
+                    float sy = pano_world.get_spawn_surface_y(cx, cz);
+                    if (sy <= Config::WATER_LEVEL + 1.0f) continue;
+                    float cy = sy + 4.5f;
+                    if (is_pano_spot_clear(cx, cy, cz)) {
+                        pano_pos = { cx, cy, cz };
+                        found_clear = true;
+                    }
+                }
+            }
         }
 
         std::cout << "[Panorama] Chunks in RAM: " << pano_world.chunk_count()
@@ -750,8 +787,13 @@ int main(int argc, char** argv) {
 
         ensure_scene_rt(1024, 1024);
         RenderTexture2D rt = LoadRenderTexture(1024, 1024);
-        SetTextureFilter(rt.texture, TEXTURE_FILTER_BILINEAR);
+        SetTextureFilter(rt.texture, TEXTURE_FILTER_POINT);
         bool use_pano_post = (scene_rt.id != 0 && scene_rt.depth.id != 0 && postProcessShader.id != 0);
+
+        PixelArtRenderer pano_pa;
+        pano_pa.init(Config::PIXEL_ART_PROBE_RES);
+        Vector3 pano_sun_dir = Vector3Normalize({ std::cos(day_time), std::sin(day_time), 0.0f });
+        pano_pa.set_sun_dir(pano_sun_dir);
 
         const Vector3 dirs[6] = {
             {  0.0f,  0.0f,  1.0f }, // 0: +Z
@@ -782,7 +824,28 @@ int main(int argc, char** argv) {
         if (terrainPlantsRainLoc >= 0) SetShaderValue(pano_world.mat_plants.shader, terrainPlantsRainLoc, &zero_rain, SHADER_UNIFORM_FLOAT);
         if (waterRainLoc >= 0) SetShaderValue(pano_world.mat_water.shader, waterRainLoc, &zero_rain, SHADER_UNIFORM_FLOAT);
 
-        Vector3 pano_sun_dir = Vector3Normalize({ std::cos(day_time), std::sin(day_time), 0.0f });
+        // Warmup cubemap Pixel Art 3D desde pano_pos
+        {
+            Camera3D warm_cam = { 0 };
+            warm_cam.position = pano_pos;
+            warm_cam.target = Vector3Add(pano_pos, dirs[0]);
+            warm_cam.up = ups[0];
+            warm_cam.fovy = 90.0f;
+            warm_cam.projection = CAMERA_PERSPECTIVE;
+            auto pano_probe_cb = [&](const Camera3D& probe_cam, float probe_aspect) {
+                SetShaderValue(pano_world.mat_solid.shader, camPosLocSolid, &probe_cam.position, SHADER_UNIFORM_VEC3);
+                SetShaderValue(pano_world.mat_plants.shader, camPosLocPlants, &probe_cam.position, SHADER_UNIFORM_VEC3);
+                SetShaderValue(pano_world.mat_water.shader, camPosLocWater, &probe_cam.position, SHADER_UNIFORM_VEC3);
+                DrawCelestialScene(probe_cam, day_time, light_intensity, tex_sun, tex_moon, tex_clouds,
+                                   sky_side, sky_top, sky_bottom, skyboxShader, skyboxSunDirLoc, skyboxViewRotLoc, skyboxCamPosLoc,
+                                   pano_world.mat_solid, terrainSolidSunDirLoc, pano_world.mat_plants, terrainPlantsSunDirLoc,
+                                   pano_world.mat_water, waterSunDirLoc);
+                pano_world.draw(probe_cam, false, true, probe_aspect);
+            };
+            for (int w = 0; w < 2; ++w) {
+                pano_pa.update(warm_cam, 0, pano_world.chunk_count(), 0, 1.0f, pano_probe_cb, sky_color);
+            }
+        }
 
         for (int face = 0; face < 6; ++face) {
             Camera3D face_cam = { 0 };
@@ -796,11 +859,15 @@ int main(int argc, char** argv) {
             ClearBackground(sky_color);
             rlSetClipPlanes(0.05, static_cast<double>(Config::get_far_clip()));
             BeginMode3D(face_cam);
-            DrawCelestialScene(face_cam, day_time, light_intensity, tex_sun, tex_moon, tex_clouds,
-                               sky_side, sky_top, sky_bottom, skyboxShader, skyboxSunDirLoc, skyboxViewRotLoc, skyboxCamPosLoc,
-                               pano_world.mat_solid, terrainSolidSunDirLoc, pano_world.mat_plants, terrainPlantsSunDirLoc,
-                               pano_world.mat_water, waterSunDirLoc);
-            pano_world.draw(face_cam, false, true);
+            if (pano_pa.ready()) {
+                pano_pa.render(face_cam, 1024, 1024);
+            } else {
+                DrawCelestialScene(face_cam, day_time, light_intensity, tex_sun, tex_moon, tex_clouds,
+                                   sky_side, sky_top, sky_bottom, skyboxShader, skyboxSunDirLoc, skyboxViewRotLoc, skyboxCamPosLoc,
+                                   pano_world.mat_solid, terrainSolidSunDirLoc, pano_world.mat_plants, terrainPlantsSunDirLoc,
+                                   pano_world.mat_water, waterSunDirLoc);
+                pano_world.draw(face_cam, false, true);
+            }
             EndMode3D();
             EndTextureMode();
 
@@ -852,13 +919,18 @@ int main(int argc, char** argv) {
                 if (ppSunVisLoc >= 0) SetShaderValue(postProcessShader, ppSunVisLoc, &sun_vis, SHADER_UNIFORM_FLOAT);
                 if (ppRainLoc >= 0) SetShaderValue(postProcessShader, ppRainLoc, &zero_rain, SHADER_UNIFORM_FLOAT);
                 if (ppVignetteLoc >= 0) SetShaderValue(postProcessShader, ppVignetteLoc, &vig_off, SHADER_UNIFORM_FLOAT);
-                int pixel_art_mode_flag = 0;
-                int zero_lut = 0;
+                int pixel_art_mode_flag = pano_pa.ready() ? 1 : 0;
+                int has_lut = (pixel_art_mode_flag && pano_pa.palette_texture().id != 0) ? 1 : 0;
+                float eff_ty = std::max(1.0f, static_cast<float>(Config::PIXEL_ART_PROBE_RES) * std::tan(face_cam.fovy * 0.5f * DEG2RAD));
+                float px_scale = pixel_art_mode_flag ? std::max(1.0f, 1024.0f / eff_ty) : 1.0f;
                 if (ppPixelArtLoc >= 0) SetShaderValue(postProcessShader, ppPixelArtLoc, &pixel_art_mode_flag, SHADER_UNIFORM_INT);
-                if (ppHasPaletteLutLoc >= 0) SetShaderValue(postProcessShader, ppHasPaletteLutLoc, &zero_lut, SHADER_UNIFORM_INT);
+                if (ppPixelScaleLoc >= 0) SetShaderValue(postProcessShader, ppPixelScaleLoc, &px_scale, SHADER_UNIFORM_FLOAT);
+                if (ppHasPaletteLutLoc >= 0) SetShaderValue(postProcessShader, ppHasPaletteLutLoc, &has_lut, SHADER_UNIFORM_INT);
+                SetTextureFilter(scene_rt.texture, pixel_art_mode_flag ? TEXTURE_FILTER_POINT : TEXTURE_FILTER_BILINEAR);
 
                 BeginShaderMode(postProcessShader);
                 if (ppDepthTexLoc >= 0) SetShaderValueTexture(postProcessShader, ppDepthTexLoc, scene_rt.depth);
+                if (has_lut && ppPaletteLutLoc >= 0) SetShaderValueTexture(postProcessShader, ppPaletteLutLoc, pano_pa.palette_texture());
                 DrawTexturePro(
                     scene_rt.texture,
                     Rectangle{ 0.0f, 0.0f, static_cast<float>(scene_rt.texture.width), -static_cast<float>(scene_rt.texture.height) },
@@ -885,6 +957,7 @@ int main(int argc, char** argv) {
 
         UnloadRenderTexture(rt);
         unload_scene_rt();
+        pano_pa.shutdown();
         pano_world.stop_simulation();
         global_thread_pool.clear_queue();
         global_thread_pool.wait_idle();
