@@ -5,21 +5,6 @@ Este documento describe la arquitectura real y actualizada de **SmoothVoxelEngin
 
 ---
 
-## REGLA OBLIGATORIA DE GIT (RAMA DE TRABAJO)
-
-Este proyecto se desarrolla en una rama exclusiva para la version de pixel art 3D:
-
-- Remoto: `https://github.com/Rem0925/SmoothVoxelEngine.git`
-- Rama de trabajo: **`pixel-art-3d`**
-- Esta rama parte de `main` y contiene la integracion de texel splatting (pixel art 3D) sobre SmoothVoxelEngine.
-- **Todo** cambio, commit y push debe hacerse unicamente en `pixel-art-3d`.
-- **Prohibido** hacer push, force-push, merge, rebase o commits directos a `main`, `Pruebas` o cualquier otra rama.
-- **Prohibido** abrir o fusionar Pull Requests hacia `main` sin autorizacion explicita del usuario.
-- **Prohibido** usar `git push --all`, `git push --mirror` o cualquier comando que publique otras ramas.
-- Antes de cualquier operacion de escritura en Git, verificar la rama actual con `git branch --show-current`. Si no es `pixel-art-3d`, detenerse y avisar al usuario.
-
----
-
 ## Estructura del Proyecto
 
 ```
@@ -147,7 +132,7 @@ Nota de shaders/assets: el ejecutable lee desde su directorio de trabajo (`build
 *   **Fixed Timestep + Render Libre:** Simulacion de fisicas, hornos, minado, drops y ciclo dia/noche a **20 TPS** con sub-pasos fisicos deterministas de `25ms` e interpolacion por frame (`partial_ticks`).
 *   **Distancia de Renderizado Dinamica (`2..24` chunks):** Configurable desde Opciones (persistido en `settings.json`) o chat (`/rd <N>`), con culling por frustum, pre-pase Z de fluidos y ordenamiento front-to-back.
 *   **Menu Principal y Selector de Mundos (`MenuMain`, `MenuWorlds`, `MenuManager`):**
-    *   Al iniciar, la aplicacion abre en `MENU_MAIN` con un panorama 3D rotatorio real de 360° (`assets/panorama/panorama_0..5.png`, regenerable con `--capture-panorama`), titulo flotante estilo Minecraft y botones *Un Jugador*, *Opciones...* (que contiene *Paquetes de Recursos*) y *Salir del Juego*.
+    *   Al iniciar, la aplicacion abre en `MENU_MAIN` con un panorama 3D rotatorio real de 360° (`assets/panorama/panorama_0..5.png`, regenerable con `--capture-panorama`), titulo flotante estilo Minecraft y botones *Un Jugador*, *Opciones...* y *Salir del Juego*.
     *   `worlds/<carpeta>/world.json` almacena `name`, `seed` y `last_played`; los mundos antiguos sin `world.json` (ej. `worlds/world1`) conservan `DEFAULT_WORLD_SEED = 414432`.
     *   La pantalla *Crear Nuevo Mundo* acepta semilla numerica, textual (hash FNV-1a estilo Minecraft) o aleatoria.
     *   `Config::WORLD_SEED` es mutable en tiempo de ejecucion y `reseed_global_noise(seed)` reinicializa `PerlinNoise3D g_perlin_gen` al abrir cada mundo.

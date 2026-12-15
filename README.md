@@ -11,6 +11,7 @@ Motor voxel híbrido escrito en **C++17** con **raylib**, **OpenGL 3.3 Core** y 
 - **Vértices empaquetados (28B) y Batching:** Un único VAO/VBO/EBO por pase (`solid`, `plants`, `trans`, `water`) con deduplicación e indexado `uint16_t`.
 - **Oclusión por Sub-Chunks (`16×16×16`):** Grafo de visibilidad BFS 3D que descarta sub-chunks ocultos bajo tierra sin afectar la iluminación ni los fluidos.
 - **Iluminación Voxel Dual:** Propagación BFS de luz solar (4 bits) y luz de bloques/antorchas/lava (4 bits), ciclo dinámico de día/noche y bruma por bioma.
+- **Modo Pixel Art 3D (`PixelArtRenderer`):** Renderizado por *texel splatting* con cubemap de ojo, siluetas limpias, sombras en mobs, highlight pixelado, nubes nocturnas visibles y cuantización OKLab sobre una **paleta unificada de 128 colores**.
 - **Shaders personalizados:**
   - `terrain_solid.fs` / `terrain.fs`: Sombreado plano estilizado, cutout de vegetación con movimiento de viento y tintes mezclados por bioma.
   - `water.fs` / `water.vs`: Agua estilo *toon* con espuma en orillas (SDF), cáusticas Voronoi y oscurecimiento en cuevas; lava emisiva con corteza basáltica y grietas incandescentes.
@@ -21,10 +22,10 @@ Motor voxel híbrido escrito en **C++17** con **raylib**, **OpenGL 3.3 Core** y 
 
 ### Supervivencia, Mobs y Combate
 - **Mobs 3D low-poly orgánicos:**
-  - **Hostiles:** `Zombie` (*Caminante Musgoso*, arde al sol) y `Slime` (*Gota Gelatinosa* translúcida en tamaños `3 / 2 / 1` que se divide al morir), con rango de detección con histéresis y spawning nocturno/en cuevas.
-  - **Fauna pasiva diurna:** `Ciervo`, `Oveja` y `Jabalí` en manadas naturales con huida al recibir daño y drops (`Carne Cruda` cocinable a `Carne Asada`, `Lana`, `Cuero`, `Bola de Slime`).
-- **Combate estilo Minecraft 1.9+:** Cooldown específico por herramienta/arma con barra indicadora bajo la mira, descenso del *viewmodel*, daño escalado, golpes críticos en caída, *knockback*, audios dedicados de golpe/muerte y animación de caída lateral al morir.
-- **Herramientas, Crafteo y Menús:** Picos, hachas, palas, espadas y **Martillo** (modos *Aplanar* y *Densidad*), recetas data-driven en `assets/data/`, soporte para **Resource Packs**, menú principal con panorama real 360° y selector de mundos con semilla configurable.
+  - **Hostiles:** `Zombie` (*Caminante Musgoso*, arde al sol), `Esqueleto` (arquero a distancia con flechas balísticas) y `Slime` (*Gota Gelatinosa* translúcida en tamaños `3 / 2 / 1` que se divide al morir), con rango de detección con histéresis, spawning nocturno/en cuevas únicamente sobre bloques sólidos opacos, evasión de agua y rodeo automático de árboles.
+  - **Fauna pasiva diurna:** `Ciervo`, `Oveja`, `Vaca` y `Jabalí` en manadas naturales con huida al recibir daño, evasión de agua y drops (`Carne Cruda` cocinable a `Carne Asada`, `Lana`, `Cuero`, `Bola de Slime`).
+- **Modo Creativo estilo Minecraft Bedrock:** Vuelo con doble espacio, invulnerabilidad, clonación de bloques/mobs con clic central, rotura por clic individual, catálogo lateral independiente (`Bloques`, `Items`, `Herram.`, `Mobs`) con huevos generadores `128×128` y limpieza total del inventario mediante doble clic en la papelera vacía.
+- **Herramientas, Crafteo y Menús:** Picos, hachas, palas, espadas, arco y **Martillo** (modos *Aplanar* y *Densidad*), recetas data-driven en `assets/data/`, texturas integradas en `assets/textures/` (`TextureAtlasManager`), menú principal con panorama real 360° y selector de mundos con semilla configurable y selección de modo (*Supervivencia* / *Creativo*).
 
 ---
 
@@ -56,7 +57,9 @@ cd build
 - `--verify-gpu-mc --backend=dx12|vulkan|gl`: Verifica paridad 1:1 CPU vs GPU Compute Marching Cubes.
 - `--gpu-info` / `--gpu-test`: Muestra adaptadores detectados y prueba compute básica de WebGPU.
 - `--cpu-meshing`: Fuerza mallado en CPU.
+- `--verify-mobs` / `--verify-trees`: Ejecuta las pruebas de definiciones/IA de mobs (agua, árboles, spawn, pesos MC) y continuidad de árboles/densidad.
 - `--capture-panorama`: Captura las 6 caras del panorama 360° en `assets/panorama/`.
+- `--capture-pixelart`: Captura secuencias de comparación estándar vs. Pixel Art 3D.
 
 ---
 
@@ -75,8 +78,9 @@ cd build
 - **ESC**: Menú de pausa
 
 ### Comandos de chat
-- `/time set <day|night|sunrise|sunset>`
+- `/gamemode <creative|survival|1|0>` | `/creative` | `/survival` | `/fly`
+- `/time set <day|night|sunrise|sunset>` | `/weather <clear|rain|toggle>`
 - `/tp <x> <y> <z>`
 - `/give <block_id> [cant]` | `/give item <id> [cant]` | `/give tool <tipo> <tier>`
-- `/summon <zombie|slime [1-3]|deer|sheep|boar>` | `/killmobs`
+- `/summon <zombie|skeleton|slime [1-3]|deer|sheep|cow|boar>` | `/killmobs`
 - `/rd <2-24>` | `/spectator` | `/chunks` | `/help`
