@@ -135,3 +135,161 @@ void save_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, flo
         std::cerr << "[SaveSystem] Error writing player.json atomically" << std::endl;
     }
 }
+
+namespace {
+
+struct ContainerSnapshot {
+    bool is_furnace = false;
+    int x = 0, y = 0, z = 0;
+    std::string json_str;
+};
+
+json serialize_inv_slot(const InventorySlot& s) {
+    json sj;
+    sj["id"] = s.id;
+    sj["count"] = s.count;
+    sj["name"] = s.name;
+    return sj;
+}
+
+void deserialize_inv_slot(const json& sj, InventorySlot& s) {
+    s.id = sj.value("id", (uint8_t)Config::AIR);
+    s.count = sj.value("count", 0);
+    s.name = sj.value("name", "");
+}
+
+std::vector<ContainerSnapshot> collect_container_snapshots(const UI& ui) {
+    std::vector<ContainerSnapshot> rows;
+    rows.reserve(ui.world_chests.size() + ui.world_furnaces.size());
+    for (const auto& [pos, cd] : ui.world_chests) {
+        json j;
+        j["slots"] = json::array();
+        for (const auto& cs : cd.slots) {
+            json sj;
+            sj["is_tool"] = cs.is_tool;
+            if (cs.is_tool) {
+                sj["tool_type"] = (int)cs.tool.type;
+                sj["tool_tier"] = (int)cs.tool.tier;
+                sj["dur_cur"] = cs.tool.durability_current;
+                sj["dur_max"] = cs.tool.durability_max;
+                sj["active"] = cs.tool.active;
+            } else {
+                sj["id"] = cs.item.id;
+                sj["count"] = cs.item.count;
+                sj["name"] = cs.item.name;
+            }
+            j["slots"].push_back(sj);
+        }
+        auto [cx, cy, cz] = pos;
+        rows.push_back({ false, cx, cy, cz, j.dump() });
+    }
+    for (const auto& [pos, fd] : ui.world_furnaces) {
+        json j;
+        j["input"] = serialize_inv_slot(fd.input);
+        j["fuel"] = serialize_inv_slot(fd.fuel);
+        j["output"] = serialize_inv_slot(fd.output);
+        j["burn_ticks"] = fd.burn_ticks;
+        j["max_burn_ticks"] = fd.max_burn_ticks;
+        j["cook_ticks"] = fd.cook_ticks;
+        auto [fx, fy, fz] = pos;
+        rows.push_back({ true, fx, fy, fz, j.dump() });
+    }
+    return rows;
+}
+
+void write_container_snapshots_sync(const std::vector<ContainerSnapshot>& rows) {
+    if (!db || rows.empty()) return;
+    bool use_tx = (rows.size() > 1);
+    if (use_tx) sqlite3_exec(db, "SAVEPOINT container_batch;", 0, 0, 0);
+    for (const auto& r : rows) {
+        const char* sql = r.is_furnace
+            ? "INSERT OR REPLACE INTO furnaces (x, y, z, data) VALUES (?, ?, ?, ?)"
+            : "INSERT OR REPLACE INTO chests (x, y, z, data) VALUES (?, ?, ?, ?)";
+        sqlite3_stmt* stmt = nullptr;
+        if (sqlite3_prepare_v2(db, sql, -1, &stmt, 0) == SQLITE_OK) {
+            sqlite3_bind_int(stmt, 1, r.x);
+            sqlite3_bind_int(stmt, 2, r.y);
+            sqlite3_bind_int(stmt, 3, r.z);
+            sqlite3_bind_text(stmt, 4, r.json_str.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_step(stmt);
+            sqlite3_finalize(stmt);
+        }
+    }
+    if (use_tx) sqlite3_exec(db, "RELEASE SAVEPOINT container_batch;", 0, 0, 0);
+}
+
+} // namespace
+
+void save_containers_to_db(const UI& ui) {
+    write_container_snapshots_sync(collect_container_snapshots(ui));
+}
+
+void enqueue_containers_autosave(const UI& ui) {
+    auto rows = collect_container_snapshots(ui);
+    if (rows.empty()) return;
+    DatabaseIO::get().enqueue([rows = std::move(rows)]() {
+        write_container_snapshots_sync(rows);
+    });
+}
+
+void load_containers_from_db(UI& ui) {
+    if (!db) return;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, "SELECT x, y, z, data FROM chests", -1, &stmt, 0) == SQLITE_OK) {
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            int cx = sqlite3_column_int(stmt, 0);
+            int cy = sqlite3_column_int(stmt, 1);
+            int cz = sqlite3_column_int(stmt, 2);
+            const char* data_str = (const char*)sqlite3_column_text(stmt, 3);
+            if (data_str) {
+                try {
+                    auto j = json::parse(data_str);
+                    ChestData cd;
+                    if (j.contains("slots") && j["slots"].is_array()) {
+                        int idx = 0;
+                        for (const auto& sj : j["slots"]) {
+                            if (idx >= 27) break;
+                            bool is_tool = sj.value("is_tool", false);
+                            cd.slots[idx].is_tool = is_tool;
+                            if (is_tool) {
+                                cd.slots[idx].tool.type = (Config::ToolType)sj.value("tool_type", 0);
+                                cd.slots[idx].tool.tier = (Config::ToolTier)sj.value("tool_tier", 0);
+                                cd.slots[idx].tool.durability_current = sj.value("dur_cur", 100);
+                                cd.slots[idx].tool.durability_max = sj.value("dur_max", 100);
+                                cd.slots[idx].tool.active = sj.value("active", true);
+                            } else {
+                                deserialize_inv_slot(sj, cd.slots[idx].item);
+                            }
+                            idx++;
+                        }
+                    }
+                    ui.world_chests[std::make_tuple(cx, cy, cz)] = cd;
+                } catch (...) {}
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+
+    if (sqlite3_prepare_v2(db, "SELECT x, y, z, data FROM furnaces", -1, &stmt, 0) == SQLITE_OK) {
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            int fx = sqlite3_column_int(stmt, 0);
+            int fy = sqlite3_column_int(stmt, 1);
+            int fz = sqlite3_column_int(stmt, 2);
+            const char* data_str = (const char*)sqlite3_column_text(stmt, 3);
+            if (data_str) {
+                try {
+                    auto j = json::parse(data_str);
+                    FurnaceData fd;
+                    if (j.contains("input")) deserialize_inv_slot(j["input"], fd.input);
+                    if (j.contains("fuel")) deserialize_inv_slot(j["fuel"], fd.fuel);
+                    if (j.contains("output")) deserialize_inv_slot(j["output"], fd.output);
+                    fd.burn_ticks = j.value("burn_ticks", 0);
+                    fd.max_burn_ticks = j.value("max_burn_ticks", 0);
+                    fd.cook_ticks = j.value("cook_ticks", 0);
+                    ui.world_furnaces[std::make_tuple(fx, fy, fz)] = fd;
+                } catch (...) {}
+            }
+        }
+        sqlite3_finalize(stmt);
+    }
+}

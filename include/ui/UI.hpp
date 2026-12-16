@@ -167,7 +167,6 @@ public:
     void draw_tool_icon(Config::ToolType type, Config::ToolTier tier, int x, int y, int size);
     void draw_item_icon(uint8_t item_id, int x, int y, int size);
     void draw_mob_egg_icon(int mob_def_idx, int x, int y, int size);
-    static void get_mob_egg_colors(const std::string& mob_id, Color& out_shell, Color& out_spots);
 
 private:
     void draw_hotbar();

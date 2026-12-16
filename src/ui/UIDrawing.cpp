@@ -111,34 +111,6 @@ void UI::draw_tool_icon(Config::ToolType type, Config::ToolTier tier, int x, int
     }
 }
 
-void UI::get_mob_egg_colors(const std::string& mob_id, Color& out_shell, Color& out_spots) {
-    if (mob_id == "zombie") {
-        out_shell = Color{ 68, 152, 74, 255 };
-        out_spots = Color{ 98, 72, 48, 255 };
-    } else if (mob_id == "skeleton") {
-        out_shell = Color{ 218, 214, 198, 255 };
-        out_spots = Color{ 78, 78, 74, 255 };
-    } else if (mob_id == "slime") {
-        out_shell = Color{ 82, 196, 78, 255 };
-        out_spots = Color{ 152, 236, 134, 255 };
-    } else if (mob_id == "sheep") {
-        out_shell = Color{ 232, 228, 218, 255 };
-        out_spots = Color{ 222, 168, 168, 255 };
-    } else if (mob_id == "cow") {
-        out_shell = Color{ 92, 62, 42, 255 };
-        out_spots = Color{ 226, 224, 218, 255 };
-    } else if (mob_id == "boar") {
-        out_shell = Color{ 156, 94, 72, 255 };
-        out_spots = Color{ 84, 52, 42, 255 };
-    } else if (mob_id == "deer") {
-        out_shell = Color{ 166, 114, 62, 255 };
-        out_spots = Color{ 236, 218, 178, 255 };
-    } else {
-        out_shell = Color{ 156, 172, 196, 255 };
-        out_spots = Color{ 88, 108, 136, 255 };
-    }
-}
-
 void UI::draw_mob_egg_icon(int mob_def_idx, int x, int y, int size) {
     const auto& defs = MobRegistry::all();
     if (mob_def_idx < 0 || mob_def_idx >= (int)defs.size()) return;
