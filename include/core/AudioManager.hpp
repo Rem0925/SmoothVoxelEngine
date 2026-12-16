@@ -139,8 +139,8 @@ private:
     bool bg_fading_out = false;
 
     int pick_next_music_track();
-    void load_sound(SoundType type, const std::string& filepath);
-    void load_sound_prefer(SoundType type, const std::string& preferred_path, const std::string& fallback_path);
+    void load_sound(SoundType type, const std::string& filepath, bool warn_if_missing = true);
+    void load_sound_prefer(SoundType type, const std::string& preferred_path, const std::string& fallback_path, bool warn_if_missing = true);
     void generate_procedural_bow_sounds();
     MaterialCategory get_block_material(uint8_t block_id) const;
 };

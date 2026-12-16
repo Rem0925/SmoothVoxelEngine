@@ -4,7 +4,7 @@
 class Camera3D;
 class UI;
 
-void load_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, float& day_time, int& health,
+bool load_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, float& day_time, int& health,
                       bool* has_bed_spawn = nullptr, float* bed_x = nullptr, float* bed_y = nullptr, float* bed_z = nullptr,
                       bool* creative_mode = nullptr, bool* is_flying = nullptr);
 void save_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, float day_time, int health,

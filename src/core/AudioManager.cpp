@@ -97,7 +97,7 @@ void AudioManager::generate_procedural_bow_sounds() {
     }
 }
 
-void AudioManager::load_sound(SoundType type, const std::string& filepath) {
+void AudioManager::load_sound(SoundType type, const std::string& filepath, bool warn_if_missing) {
     if (std::filesystem::exists(filepath)) {
         Sound base = LoadSound(filepath.c_str());
         if (base.frameCount > 0) {
@@ -111,10 +111,12 @@ void AudioManager::load_sound(SoundType type, const std::string& filepath) {
             return;
         }
     }
-    std::cout << "[Audio] Aviso: No se pudo cargar el audio: " << filepath << std::endl;
+    if (warn_if_missing) {
+        std::cout << "[Audio] Aviso: No se pudo cargar el audio: " << filepath << std::endl;
+    }
 }
 
-void AudioManager::load_sound_prefer(SoundType type, const std::string& preferred_path, const std::string& fallback_path) {
+void AudioManager::load_sound_prefer(SoundType type, const std::string& preferred_path, const std::string& fallback_path, bool warn_if_missing) {
     if (std::filesystem::exists(preferred_path)) {
         Sound base = LoadSound(preferred_path.c_str());
         if (base.frameCount > 0) {
@@ -128,7 +130,7 @@ void AudioManager::load_sound_prefer(SoundType type, const std::string& preferre
             return;
         }
     }
-    load_sound(type, fallback_path);
+    load_sound(type, fallback_path, warn_if_missing);
 }
 
 void AudioManager::init() {
@@ -180,9 +182,9 @@ void AudioManager::init() {
     load_sound_prefer(SoundType::UI_CLOSE, "assets/audio/ui_close.ogg", "assets/audio/ui_close.wav");
     load_sound(SoundType::UI_CRAFT, "assets/audio/ui_craft.wav");
 
-    load_sound_prefer(SoundType::BOW_DRAW,  "assets/audio/bow_draw.ogg",  "assets/audio/bow_draw.wav");
-    load_sound_prefer(SoundType::BOW_SHOOT, "assets/audio/bow_shoot.ogg", "assets/audio/bow_shoot.wav");
-    load_sound_prefer(SoundType::ARROW_HIT, "assets/audio/arrow_hit.ogg", "assets/audio/arrow_hit.wav");
+    load_sound_prefer(SoundType::BOW_DRAW,  "assets/audio/bow_draw.ogg",  "assets/audio/bow_draw.wav", false);
+    load_sound_prefer(SoundType::BOW_SHOOT, "assets/audio/bow_shoot.ogg", "assets/audio/bow_shoot.wav", false);
+    load_sound_prefer(SoundType::ARROW_HIT, "assets/audio/arrow_hit.ogg", "assets/audio/arrow_hit.wav", false);
     generate_procedural_bow_sounds();
 
     const char* rain_path = std::filesystem::exists("assets/audio/rain_loop.ogg")

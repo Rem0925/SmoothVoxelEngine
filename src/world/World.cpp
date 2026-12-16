@@ -663,7 +663,7 @@ void World::save_all() {
         }
     }
     for (auto& chunk : snapshot) {
-        if (chunk->needs_save || chunk->is_dirty) {
+        if (chunk->needs_save.load(std::memory_order_acquire)) {
             chunk->save_to_disk();
         }
     }

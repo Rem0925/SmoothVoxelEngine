@@ -4074,33 +4074,18 @@ void Chunk::rebuild_mesh(bool water_only, uint8_t sub_mask) {
 }
 
 void Chunk::save_to_disk() {
+    if (generating.load(std::memory_order_acquire)) return;
+    if (!needs_save.exchange(false, std::memory_order_acq_rel)) return;
     int cap_cx = cx;
     int cap_cz = cz;
-    std::shared_ptr<Chunk> holder = shared_from_this();
-    
-    DatabaseIO::get().mark_chunk_saved(cap_cx, cap_cz);
-    global_thread_pool.enqueue([holder, cap_cx, cap_cz]() {
-        int total_blocks = (Config::CHUNK_SIZE + 1) * Config::GRID_Y * (Config::CHUNK_SIZE + 1);
-        std::vector<uint8_t> buffer;
-        {
-            std::lock_guard<std::mutex> lock(holder->chunk_mutex);
-            buffer = ChunkCodec::compress(holder->voxels.data(), static_cast<size_t>(total_blocks));
-        }
-        
-        DatabaseIO::get().enqueue([cap_cx, cap_cz, buffer = std::move(buffer)]() {
-            if (db) {
-                sqlite3_stmt* stmt;
-                const char* sql = "INSERT OR REPLACE INTO chunks (cx, cz, chunk_data) VALUES (?, ?, ?)";
-                if (sqlite3_prepare_v2(db, sql, -1, &stmt, 0) == SQLITE_OK) {
-                    sqlite3_bind_int(stmt, 1, cap_cx);
-                    sqlite3_bind_int(stmt, 2, cap_cz);
-                    sqlite3_bind_blob(stmt, 3, buffer.data(), static_cast<int>(buffer.size()), SQLITE_TRANSIENT);
-                    sqlite3_step(stmt);
-                    sqlite3_finalize(stmt);
-                }
-            }
-        });
-    });
+    int total_blocks = (Config::CHUNK_SIZE + 1) * Config::GRID_Y * (Config::CHUNK_SIZE + 1);
+    std::vector<uint8_t> buffer;
+    {
+        std::lock_guard<std::mutex> lock(chunk_mutex);
+        if (voxels.size() < static_cast<size_t>(total_blocks)) return;
+        buffer = ChunkCodec::compress(voxels.data(), static_cast<size_t>(total_blocks));
+    }
+    DatabaseIO::get().save_chunk_blob(cap_cx, cap_cz, std::move(buffer));
 }
 
 

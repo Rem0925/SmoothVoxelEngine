@@ -3,6 +3,7 @@
 #include "rendering/CozyParticles.hpp"
 #include "data/MobRegistry.hpp"
 #include "ui/MenuOptions.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <sstream>
 
@@ -35,11 +36,14 @@ namespace CommandHandler {
         }
         else if (cmd.find("/give ") == 0) {
             std::string arg = cmd.substr(6);
+            auto clamp_count = [](int c) { return std::clamp(c, 1, 999); };
             // /give bow [arrows] — dar arco (y flechas opcionales)
             if (arg == "bow" || arg.find("bow ") == 0 || arg == "arco" || arg.find("arco ") == 0) {
                 int arrow_cnt = 16;
                 if (arg.find(' ') != std::string::npos) {
-                    sscanf(arg.c_str(), "%*s %d", &arrow_cnt);
+                    if (sscanf(arg.c_str(), "%*s %d", &arrow_cnt) == 1) {
+                        arrow_cnt = std::clamp(arrow_cnt, 0, 999);
+                    }
                 }
                 ui.add_tool(Config::TOOL_BOW, Config::TIER_WOOD);
                 if (arrow_cnt > 0) ui.add_item(Config::ITEM_ARROW, arrow_cnt);
@@ -49,15 +53,17 @@ namespace CommandHandler {
             else if (arg == "arrow" || arg.find("arrow ") == 0 || arg == "flecha" || arg.find("flecha ") == 0) {
                 int cnt = 16;
                 if (arg.find(' ') != std::string::npos) sscanf(arg.c_str(), "%*s %d", &cnt);
-                ui.add_item(Config::ITEM_ARROW, std::max(1, cnt));
-                chat.add_message("Flechas anadidas x" + std::to_string(std::max(1, cnt)));
+                cnt = clamp_count(cnt);
+                ui.add_item(Config::ITEM_ARROW, cnt);
+                chat.add_message("Flechas anadidas x" + std::to_string(cnt));
             }
             // /give bone [cantidad]
             else if (arg == "bone" || arg.find("bone ") == 0 || arg == "hueso" || arg.find("hueso ") == 0) {
                 int cnt = 4;
                 if (arg.find(' ') != std::string::npos) sscanf(arg.c_str(), "%*s %d", &cnt);
-                ui.add_item(Config::ITEM_BONE, std::max(1, cnt));
-                chat.add_message("Huesos anadidos x" + std::to_string(std::max(1, cnt)));
+                cnt = clamp_count(cnt);
+                ui.add_item(Config::ITEM_BONE, cnt);
+                chat.add_message("Huesos anadidos x" + std::to_string(cnt));
             }
             // /give tool <type> <tier> — dar herramienta
             else if (arg.find("tool ") == 0) {
@@ -75,9 +81,12 @@ namespace CommandHandler {
             }
             // /give item <id> [cantidad] — dar item (stick=0, coal=1, planks=2, etc.)
             else if (arg.find("item ") == 0) {
-                int item_id = 0, count = 1;
-                sscanf(arg.c_str(), "item %d %d", &item_id, &count);
-                if (item_id >= 0 && item_id < (int)Config::ITEM_COUNT) {
+                int item_id = -1, count = 1;
+                int n = sscanf(arg.c_str(), "item %d %d", &item_id, &count);
+                if (n < 1) {
+                    chat.add_message("Uso: /give item <id> [cant]");
+                } else if (item_id >= 0 && item_id < (int)Config::ITEM_COUNT) {
+                    count = clamp_count(count);
                     ui.add_item((uint8_t)item_id, count);
                     chat.add_message("Item anadido x" + std::to_string(count));
                 } else {
@@ -86,11 +95,16 @@ namespace CommandHandler {
             }
             // /give <block_id> [cantidad] — dar bloque
             else {
-                int block_id = 0, count = 1;
+                int block_id = -1, count = 1;
                 int n = sscanf(arg.c_str(), "%d %d", &block_id, &count);
                 if (n >= 1) {
-                    ui.add_resource((uint8_t)block_id, count);
-                    chat.add_message("Bloque " + std::to_string(block_id) + " anadido x" + std::to_string(count));
+                    if (block_id > 0 && block_id <= 255 && Config::BLOCKS.count((uint8_t)block_id)) {
+                        count = clamp_count(count);
+                        ui.add_resource((uint8_t)block_id, count);
+                        chat.add_message("Bloque " + std::to_string(block_id) + " anadido x" + std::to_string(count));
+                    } else {
+                        chat.add_message("ID de bloque invalido: " + std::to_string(block_id));
+                    }
                 } else {
                     chat.add_message("Uso: /give <id> [cant] | /give item <id> [cant] | /give tool <tipo> <tier>");
                 }
@@ -165,15 +179,15 @@ namespace CommandHandler {
                 if (AudioManager::get().skip_music_track()) {
                     chat.add_message("Cambiando a la siguiente pista ambiental...");
                 } else {
-                    chat.add_message("No hay pistas cargadas en assets/audio/music/.");
+                    chat.add_message("No hay pistas de musica disponibles.");
                 }
             } else if (arg == "rescan") {
                 AudioManager::get().rescan_music_tracks();
-                chat.add_message("Pistas detectadas en assets/audio/music/: " + std::to_string(AudioManager::get().get_music_track_count()));
+                chat.add_message("Pistas de musica detectadas: " + std::to_string(AudioManager::get().get_music_track_count()));
             } else {
                 std::string cur = AudioManager::get().get_current_track_name();
                 chat.add_message(cur.empty()
-                    ? ("Pistas en assets/audio/music/: " + std::to_string(AudioManager::get().get_music_track_count()) + " (uso: /music <skip|rescan>)")
+                    ? ("Pistas de musica disponibles: " + std::to_string(AudioManager::get().get_music_track_count()) + " (uso: /music <skip|rescan>)")
                     : ("Reproduciendo: " + cur));
             }
         }
@@ -209,13 +223,14 @@ namespace CommandHandler {
             }
         }
         else if (cmd == "/reloadmobs") {
+            MobRegistry::unload_textures();
             bool ok = MobRegistry::load_all("assets/data/mobs");
             MobRegistry::load_textures();
             if (mobs) mobs->on_definitions_reloaded();
             if (ok) {
-                chat.add_message("Mobs recargados desde assets/data/mobs (" + std::to_string(MobRegistry::all().size()) + " definiciones).");
+                chat.add_message("Mobs recargados (" + std::to_string(MobRegistry::all().size()) + " definiciones).");
             } else {
-                chat.add_message("Error al recargar assets/data/mobs.");
+                chat.add_message("Error al recargar definiciones de mobs.");
             }
         }
         else if (cmd == "/killmobs") {

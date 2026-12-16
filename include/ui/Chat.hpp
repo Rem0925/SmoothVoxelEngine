@@ -23,6 +23,7 @@ public:
     void add_message(const std::string& msg);
     void clear();
     
+    void enqueue_command(const std::string& cmd) { pending_command = cmd; }
     std::string get_pending_command(); 
 private:
     std::string pending_command = "";

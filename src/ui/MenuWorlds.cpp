@@ -3,6 +3,7 @@
 #include "ui/MenuTheme.hpp"
 #include "core/Config.hpp"
 #include "core/json.hpp"
+#include "data/DatabaseIO.hpp"
 #include <raylib.h>
 #include <filesystem>
 #include <fstream>
@@ -190,10 +191,7 @@ bool MenuWorlds::write_world_metadata(const std::string& world_dir, const std::s
             j["default_creative"] = default_creative;
         }
 
-        std::ofstream ofs(meta_path);
-        if (!ofs.is_open()) return false;
-        ofs << j.dump(2) << std::endl;
-        return true;
+        return DatabaseIO::atomic_write_file(meta_path, j.dump(2) + "\n");
     } catch (...) {
         return false;
     }

@@ -86,6 +86,7 @@ int main(int argc, char** argv) {
     bool cli_verify_codec = false;
     bool cli_verify_mobs = false;
     bool cli_verify_trees = false;
+    bool cli_verify_save = false;
     bool cli_capture_panorama = false;
     std::string cli_panorama_dir = "assets/panorama";
     bool cli_panorama_custom_dir = false;
@@ -111,6 +112,8 @@ int main(int argc, char** argv) {
             cli_verify_mobs = true;
         } else if (arg == "--verify-trees") {
             cli_verify_trees = true;
+        } else if (arg == "--verify-save") {
+            cli_verify_save = true;
         } else if (arg == "--capture-panorama") {
             cli_capture_panorama = true;
         } else if (arg.rfind("--capture-panorama=", 0) == 0) {
@@ -140,6 +143,210 @@ int main(int argc, char** argv) {
 
     if (cli_verify_codec) {
         return ChunkCodec::run_self_test() ? 0 : 1;
+    }
+    if (cli_verify_save) {
+        BlockRegistry::load_all("assets/data");
+        namespace fs = std::filesystem;
+        fs::path tmp_dir = fs::temp_directory_path() / "sve_verify_save_test";
+        std::error_code ec;
+        fs::remove_all(tmp_dir, ec);
+        fs::create_directories(tmp_dir, ec);
+
+        bool ok = true;
+        auto check = [&](bool cond, const char* label) {
+            if (!cond) {
+                std::cerr << "[VERIFY-SAVE] FAIL: " << label << std::endl;
+                ok = false;
+            }
+        };
+
+        // 1. Escritura atomica (creacion + sobreescritura sin dejar .tmp)
+        std::string atomic_path = (tmp_dir / "atomic.json").string();
+        check(DatabaseIO::atomic_write_file(atomic_path, "{\"v\":1}\n"), "atomic_write create");
+        check(DatabaseIO::atomic_write_file(atomic_path, "{\"v\":2}\n"), "atomic_write overwrite");
+        check(!fs::exists(atomic_path + ".tmp"), "atomic_write no leftover .tmp");
+        {
+            std::ifstream ifs(atomic_path);
+            json aj;
+            ifs >> aj;
+            check(aj.value("v", 0) == 2, "atomic_write content == 2");
+        }
+
+        // 2. world.json preserva default_creative al reabrir
+        std::string wdir = tmp_dir.string();
+        check(MenuWorlds::write_world_metadata(wdir, "Mundo Creativo", 12345, 0, true), "write_world_metadata creative");
+        {
+            std::string read_name = "Mundo Creativo";
+            bool preserved_creative = false;
+            {
+                std::ifstream ifs(wdir + "/world.json");
+                json mj;
+                ifs >> mj;
+                read_name = mj.value("name", read_name);
+                preserved_creative = mj.value("default_creative", false);
+            }
+            check(preserved_creative, "world.json read default_creative=true");
+            check(MenuWorlds::write_world_metadata(wdir, read_name, 12345, 0, preserved_creative),
+                  "write_world_metadata reopen");
+        }
+        {
+            std::ifstream ifs(wdir + "/world.json");
+            json mj;
+            ifs >> mj;
+            check(mj.value("default_creative", false), "world.json still creative after reopen");
+        }
+
+        // 3. player.json guarda Y >= 85 (120.5), creativo y slots sin teletransportar al recargar
+        UI ui_save(Texture2D{}, Texture2D{});
+        ui_save.slots[1] = { Config::STONE, "Piedra", 42 };
+        ui_save.storage[3] = { Config::DIRT, "Tierra", 16 };
+        Camera3D cam_save{};
+        cam_save.position = { 12.5f, 120.5f, -7.25f };
+        cam_save.target   = { 12.5f, 120.5f, -6.25f };
+        cam_save.up       = { 0.0f, 1.0f, 0.0f };
+        save_player_data(wdir, cam_save, ui_save, 3.25f, 17, true, 1.5f, 92.0f, -2.5f, true, true);
+
+        UI ui_load(Texture2D{}, Texture2D{});
+        Camera3D cam_load{};
+        float dt_load = 0.0f;
+        int hp_load = 0;
+        bool has_bed = false, cre_load = false, fly_load = false;
+        float bx = 0.0f, by = 0.0f, bz = 0.0f;
+        bool loaded_player = load_player_data(wdir, cam_load, ui_load, dt_load, hp_load,
+                                              &has_bed, &bx, &by, &bz, &cre_load, &fly_load);
+        check(loaded_player, "load_player_data returned true");
+        check(std::abs(cam_load.position.y - 120.5f) < 1e-4f, "player Y=120.5 preserved");
+        check(cre_load && fly_load, "player creative & flying preserved");
+        check(hp_load == 17 && has_bed && std::abs(by - 92.0f) < 1e-4f, "player health & bed preserved");
+        check(ui_load.slots[1].id == Config::STONE && ui_load.slots[1].count == 42, "player hotbar preserved");
+        check(ui_load.storage[3].id == Config::DIRT && ui_load.storage[3].count == 16, "player storage preserved");
+
+        // 4. SQLite WAL + busy_timeout + cache en vuelo de DatabaseIO + Chunk::save_to_disk (Bedrock)
+        std::string db_path = wdir + "/chunks.db";
+        int open_rc = sqlite3_open_v2(db_path.c_str(), &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr);
+        check(open_rc == SQLITE_OK && db != nullptr, "sqlite3_open_v2");
+        if (db) {
+            sqlite3_busy_timeout(db, 3000);
+            sqlite3_exec(db, "PRAGMA journal_mode=WAL;", 0, 0, 0);
+            sqlite3_exec(db, "PRAGMA synchronous=NORMAL;", 0, 0, 0);
+            sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS chunks (cx INTEGER, cz INTEGER, chunk_data BLOB, PRIMARY KEY(cx, cz))", 0, 0, 0);
+            sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS chests (x INTEGER, y INTEGER, z INTEGER, data TEXT, PRIMARY KEY(x, y, z))", 0, 0, 0);
+            DatabaseIO::get().init_world_index(db_path, db);
+
+            const int total_blocks = (Config::CHUNK_SIZE + 1) * Config::GRID_Y * (Config::CHUNK_SIZE + 1);
+            auto ch = std::make_shared<Chunk>(3, -2);
+            ch->generating = false;
+            ch->is_dirty = true;
+            ch->needs_save = false;
+            ch->save_to_disk(); // chunk intacto (solo is_dirty) NO debe guardarse (estilo Bedrock)
+            check(!DatabaseIO::get().has_saved_chunk(3, -2), "untouched chunk not saved");
+
+            // Editar chunk y guardar: debe limpiar needs_save y ser legible AL INSTANTE antes de wait_idle()
+            ch->set_block(4, 60, 5, Config::DIAMOND_ORE, 0);
+            check(ch->needs_save.load(), "set_block sets needs_save");
+            ch->save_to_disk();
+            check(!ch->needs_save.load(), "save_to_disk clears needs_save");
+
+            std::vector<Config::VoxelData> immediate_read(total_blocks);
+            bool loaded_inflight = DatabaseIO::get().load_chunk_voxels(3, -2, immediate_read.data(), total_blocks);
+            check(loaded_inflight, "in-flight load_chunk_voxels succeeds immediately");
+            check(immediate_read[ch->get_idx(4, 60, 5)].block == Config::DIAMOND_ORE, "in-flight voxel v1 matches");
+
+            // Segunda edicion mientras puede seguir en cola + wait_idle() -> lectura desde SQLite
+            ch->set_block(4, 60, 5, Config::GOLD_ORE, 0);
+            ch->save_to_disk();
+            DatabaseIO::get().wait_idle();
+
+            std::vector<Config::VoxelData> disk_read(total_blocks);
+            bool loaded_disk = DatabaseIO::get().load_chunk_voxels(3, -2, disk_read.data(), total_blocks);
+            check(loaded_disk, "SQLite load_chunk_voxels after wait_idle succeeds");
+            check(disk_read[ch->get_idx(4, 60, 5)].block == Config::GOLD_ORE, "SQLite voxel v2 matches");
+
+            // 5. Transaccion SAVEPOINT para multiples cofres
+            sqlite3_exec(db, "SAVEPOINT container_batch;", 0, 0, 0);
+            for (int c = 0; c < 5; ++c) {
+                sqlite3_stmt* st = nullptr;
+                if (sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO chests (x, y, z, data) VALUES (?, ?, ?, ?)", -1, &st, 0) == SQLITE_OK) {
+                    sqlite3_bind_int(st, 1, c);
+                    sqlite3_bind_int(st, 2, 64);
+                    sqlite3_bind_int(st, 3, 0);
+                    sqlite3_bind_text(st, 4, "{\"slots\":[]}", -1, SQLITE_TRANSIENT);
+                    sqlite3_step(st);
+                    sqlite3_finalize(st);
+                }
+            }
+            sqlite3_exec(db, "RELEASE SAVEPOINT container_batch;", 0, 0, 0);
+            sqlite3_stmt* cnt_st = nullptr;
+            int chest_rows = 0;
+            if (sqlite3_prepare_v2(db, "SELECT COUNT(*) FROM chests", -1, &cnt_st, 0) == SQLITE_OK) {
+                if (sqlite3_step(cnt_st) == SQLITE_ROW) chest_rows = sqlite3_column_int(cnt_st, 0);
+                sqlite3_finalize(cnt_st);
+            }
+            check(chest_rows == 5, "SAVEPOINT container batch wrote 5 chests");
+
+            DatabaseIO::get().close_reader();
+            sqlite3_close(db);
+            db = nullptr;
+        }
+
+        // 6. Validacion de /give (IDs invalidos, cantidades negativas o excesivas)
+        {
+            Chat test_chat;
+            UI test_ui(Texture2D{}, Texture2D{});
+            Camera3D test_cam{};
+            float dt_cmd = 0.0f, vy_cmd = 0.0f;
+            bool spec = false, cre = false, fly = false, chunks_vis = false;
+            auto run_cmd = [&](const std::string& c) {
+                test_chat.enqueue_command(c);
+                CommandHandler::process(test_chat, dt_cmd, test_cam, spec, cre, fly, vy_cmd, test_ui, chunks_vis, nullptr, nullptr);
+            };
+            auto count_id = [&](uint8_t id) {
+                int total = 0;
+                for (size_t i = 1; i < test_ui.slots.size(); ++i)
+                    if (test_ui.slots[i].id == id && test_ui.slots[i].count > 0) total += test_ui.slots[i].count;
+                for (const auto& s : test_ui.storage)
+                    if (s.id == id && s.count > 0) total += s.count;
+                return total;
+            };
+            run_cmd("/give 999 5");
+            run_cmd("/give 0 5");
+            run_cmd("/give item abc");
+            run_cmd("/give item 250 5");
+            int any_added = 0;
+            for (size_t i = 1; i < test_ui.slots.size(); ++i) any_added += test_ui.slots[i].count;
+            for (const auto& s : test_ui.storage) any_added += s.count;
+            check(any_added == 0, "/give rejects invalid block/item IDs and non-numeric item");
+
+            run_cmd("/give " + std::to_string((int)Config::STONE) + " -10");
+            check(count_id(Config::STONE) == 1, "/give clamps negative block count to 1");
+
+            run_cmd("/give " + std::to_string((int)Config::DIRT) + " 50000");
+            check(count_id(Config::DIRT) == 999, "/give clamps huge block count to 999");
+
+            auto count_item = [&](uint8_t item_id) {
+                if (!Config::ITEMS.count(item_id)) return 0;
+                const std::string& iname = Config::ITEMS.at(item_id).name;
+                int total = 0;
+                for (size_t i = 1; i < test_ui.slots.size(); ++i)
+                    if (test_ui.slots[i].id == 254 && test_ui.slots[i].name == iname && test_ui.slots[i].count > 0) total += test_ui.slots[i].count;
+                for (const auto& s : test_ui.storage)
+                    if (s.id == 254 && s.name == iname && s.count > 0) total += s.count;
+                return total;
+            };
+            run_cmd("/give item 0 -5");
+            check(count_item(0) == 1, "/give item clamps negative count to 1");
+
+            run_cmd("/give arrow 5000");
+            check(count_item(Config::ITEM_ARROW) == 999, "/give arrow clamps huge count to 999");
+        }
+
+        // 7. AudioManager init sin avisos falsos para sonidos procedurales del arco
+        AudioManager::get().init();
+        AudioManager::get().cleanup();
+
+        fs::remove_all(tmp_dir, ec);
+        std::cout << "[VERIFY-SAVE] Status: " << (ok ? "PASS" : "FAIL") << std::endl;
+        return ok ? 0 : 1;
     }
     if (cli_verify_mobs) {
         BlockRegistry::load_all("assets/data");
@@ -2467,7 +2674,9 @@ int main(int argc, char** argv) {
     };
 
     auto write_container_snapshots_sync = [](const std::vector<ContainerSnapshot>& rows) {
-        if (!db) return;
+        if (!db || rows.empty()) return;
+        bool use_tx = (rows.size() > 1);
+        if (use_tx) sqlite3_exec(db, "SAVEPOINT container_batch;", 0, 0, 0);
         for (const auto& r : rows) {
             const char* sql = r.is_furnace
                 ? "INSERT OR REPLACE INTO furnaces (x, y, z, data) VALUES (?, ?, ?, ?)"
@@ -2482,6 +2691,7 @@ int main(int argc, char** argv) {
                 sqlite3_finalize(stmt);
             }
         }
+        if (use_tx) sqlite3_exec(db, "RELEASE SAVEPOINT container_batch;", 0, 0, 0);
     };
 
     auto save_containers_to_db = [&]() {
@@ -2565,8 +2775,8 @@ int main(int argc, char** argv) {
                              gs.creative_mode, gs.is_flying);
             active_world_ptr->stop_simulation();
             global_thread_pool.clear_queue();
-            active_world_ptr->save_all();
             global_thread_pool.wait_idle();
+            active_world_ptr->save_all();
             DatabaseIO::get().wait_idle();
             save_containers_to_db();
             DatabaseIO::get().close_reader();
@@ -2595,6 +2805,7 @@ int main(int argc, char** argv) {
         std::filesystem::create_directories(save_dir);
 
         std::string display_name = std::filesystem::path(save_dir).filename().string();
+        bool default_creative = menu.selected_world_creative;
         std::string meta_path = save_dir + "/world.json";
         if (std::filesystem::exists(meta_path)) {
             std::ifstream ifs(meta_path);
@@ -2603,21 +2814,29 @@ int main(int argc, char** argv) {
                     json mj;
                     ifs >> mj;
                     display_name = mj.value("name", display_name);
+                    default_creative = mj.value("default_creative", default_creative);
                 } catch (...) {}
             }
         }
-        MenuWorlds::write_world_metadata(save_dir, display_name, world_seed);
+        MenuWorlds::write_world_metadata(save_dir, display_name, world_seed, 0, default_creative);
 
         Config::WORLD_SEED = world_seed;
         reseed_global_noise(world_seed);
 
         if (sqlite3_open_v2((save_dir + "/chunks.db").c_str(), &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr) == SQLITE_OK) {
+            sqlite3_busy_timeout(db, 3000);
             sqlite3_exec(db, "PRAGMA journal_mode=WAL;", 0, 0, 0);
             sqlite3_exec(db, "PRAGMA synchronous=NORMAL;", 0, 0, 0);
             sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS chunks (cx INTEGER, cz INTEGER, chunk_data BLOB, PRIMARY KEY(cx, cz))", 0, 0, 0);
             sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS chests (x INTEGER, y INTEGER, z INTEGER, data TEXT, PRIMARY KEY(x, y, z))", 0, 0, 0);
             sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS furnaces (x INTEGER, y INTEGER, z INTEGER, data TEXT, PRIMARY KEY(x, y, z))", 0, 0, 0);
             DatabaseIO::get().init_world_index(save_dir + "/chunks.db", db);
+        } else {
+            std::cerr << "[World] Error opening chunks.db: " << (db ? sqlite3_errmsg(db) : "out of memory") << std::endl;
+            if (db) {
+                sqlite3_close(db);
+                db = nullptr;
+            }
         }
 
         ui.reset_for_world();
@@ -2636,19 +2855,18 @@ int main(int argc, char** argv) {
         camera.position = { 0.0f, 100.0f, 0.0f };
         camera.target = { 0.0f, 100.0f, 1.0f };
         camera.up = { 0.0f, 1.0f, 0.0f };
-        bool has_player_file = std::filesystem::exists(save_dir + "/player.json");
-        load_player_data(save_dir, camera, ui, gs.day_time, gs.health,
-                         &gs.has_bed_spawn, &gs.bed_spawn_x, &gs.bed_spawn_y, &gs.bed_spawn_z,
-                         &gs.creative_mode, &gs.is_flying);
+        bool has_player_file = load_player_data(save_dir, camera, ui, gs.day_time, gs.health,
+                                                &gs.has_bed_spawn, &gs.bed_spawn_x, &gs.bed_spawn_y, &gs.bed_spawn_z,
+                                                &gs.creative_mode, &gs.is_flying);
         if (!has_player_file) {
-            gs.creative_mode = menu.selected_world_creative;
+            gs.creative_mode = default_creative;
             gs.is_flying = false;
         }
         ui.creative_mode = gs.creative_mode;
         gs.body_yaw = gs.prev_body_yaw = std::atan2(camera.target.x - camera.position.x, camera.target.z - camera.position.z) * RAD2DEG;
 
         active_world_ptr->update(camera.position);
-        if (camera.position.y >= 85.0f) {
+        if (!has_player_file) {
             float surface_y = active_world_ptr->get_spawn_surface_y(camera.position.x, camera.position.z);
             camera.position.y = surface_y + Config::PLAYER_EYE_HEIGHT;
             camera.target.y = camera.position.y;

@@ -4,6 +4,7 @@
 #include "core/Config.hpp"
 #include "core/AudioManager.hpp"
 #include "core/json.hpp"
+#include "data/DatabaseIO.hpp"
 #include <raylib.h>
 #include <algorithm>
 #include <cmath>
@@ -239,10 +240,7 @@ void MenuOptions::save_settings() {
     j["sfx_volume"]          = AudioManager::get().get_sfx_volume();
     j["music_volume"]        = AudioManager::get().get_music_volume();
 
-    try {
-        std::ofstream f(SETTINGS_FILE);
-        f << j.dump(2);
-    } catch (...) {}
+    DatabaseIO::atomic_write_file(SETTINGS_FILE, j.dump(2) + "\n");
 }
 
 void MenuOptions::update(MenuManager& manager) {
@@ -463,14 +461,14 @@ void MenuOptions::draw(MenuManager& manager) {
         const KeyItem left_col[] = {
             { "W A S D",   "Moverse" },
             { "ESPACIO",   "Saltar / Nadar" },
-            { "CTRL",      "Correr (Sprint)" },
-            { "SHIFT",     "Agacharse" },
+            { "SHIFT",     "Correr (Sprint)" },
+            { "CTRL",      "Agacharse" },
             { "CLIC IZQ",  "Picar / Atacar" },
             { "CLIC DER",  "Colocar / Usar" },
             { "C",         "Acercar vista (Zoom)" }
         };
         const KeyItem right_col[] = {
-            { "E / I",     "Abrir Inventario" },
+            { "E",         "Abrir Inventario" },
             { "1-9 / 0",   "Barra Rápida" },
             { "Q",         "Soltar Objeto" },
             { "F5",        "Cambiar Cámara" },

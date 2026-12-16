@@ -5,8 +5,8 @@
 using namespace Config;
 
 UI::UI(Texture2D sheet, Texture2D items_sheet) : spritesheet(sheet), spritesheet_items(items_sheet) {
-    SetTextureFilter(spritesheet, TEXTURE_FILTER_POINT);
-    SetTextureFilter(spritesheet_items, TEXTURE_FILTER_POINT);
+    if (spritesheet.id > 0) SetTextureFilter(spritesheet, TEXTURE_FILTER_POINT);
+    if (spritesheet_items.id > 0) SetTextureFilter(spritesheet_items, TEXTURE_FILTER_POINT);
     slots.resize(10);
     slots[0] = { AIR, "Mano", -1 };
     storage.resize(27); // 9x3 standard Minecraft storage
