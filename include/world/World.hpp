@@ -88,6 +88,7 @@ public:
         }
         return nullptr;
     }
+    void get_neighbors_3x3(int cx, int cz, std::shared_ptr<Chunk> out[3][3]);
 
     const auto& get_chunks() const { return chunks; }
     size_t chunk_count() const { return chunks.size(); }
@@ -114,6 +115,39 @@ private:
     };
     std::vector<LeafDecayEntry> leaf_decay_queue_;
     std::unordered_set<uint64_t> leaf_decay_set_;
+
+    struct VisChunk {
+        Chunk* c;
+        float dist_sq;
+        float dx_abs;
+        float dz_abs;
+        float x0, x1, z0, z1;
+        int gx, gz;
+        uint8_t sub_mask;
+    };
+    struct BfsNode {
+        int16_t gx, gz;
+        uint8_t sy;
+        uint8_t entry_face;     // 255 = raiz
+        uint8_t horiz_dir_mask; // bit0=-X, bit1=+X, bit2=-Z, bit3=+Z
+    };
+    struct WaterDrawItem {
+        Chunk* c;
+        uint8_t sub_mask;
+    };
+
+    // Buffers reutilizables para evitar asignaciones heap en cada frame
+    std::vector<std::shared_ptr<Chunk>> update_dirty_list_;
+    std::vector<std::shared_ptr<Chunk>> update_upload_candidates_;
+    std::vector<std::shared_ptr<Chunk>> update_fluid_scan_list_;
+
+    std::vector<std::shared_ptr<Chunk>> draw_snapshot_refs_;
+    std::vector<Chunk*> draw_grid_chunks_;
+    std::vector<VisChunk> draw_visible_;
+    std::vector<uint8_t> draw_vis_sub_mask_;
+    std::vector<uint8_t> draw_entered_faces_;
+    std::vector<BfsNode> draw_bfs_queue_;
+    std::vector<WaterDrawItem> draw_water_chunks_;
 
     bool has_log_support(int wx, int wy, int wz, int max_dist = 7);
     void schedule_leaf_decay(int wx, int wy, int wz, float min_delay, float max_delay);

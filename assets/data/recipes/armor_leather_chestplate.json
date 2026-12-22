@@ -1,0 +1,16 @@
+{
+  "name": "Pechera de Cuero",
+  "requires_crafting_table": true,
+  "result": {
+    "type": "item",
+    "id": 20,
+    "count": 1
+  },
+  "ingredients": [
+    {
+      "type": "item",
+      "id": 15,
+      "count": 8
+    }
+  ]
+}

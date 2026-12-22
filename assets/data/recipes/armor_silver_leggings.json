@@ -1,0 +1,16 @@
+{
+  "name": "Grebas de Plata",
+  "requires_crafting_table": true,
+  "result": {
+    "type": "item",
+    "id": 29,
+    "count": 1
+  },
+  "ingredients": [
+    {
+      "type": "item",
+      "id": 5,
+      "count": 7
+    }
+  ]
+}

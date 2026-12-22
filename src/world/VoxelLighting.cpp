@@ -1,6 +1,7 @@
 #include "world/VoxelLighting.hpp"
 #include <queue>
 #include <cmath>
+#include <cstring>
 #include <algorithm>
 
 namespace VoxelLighting {
@@ -17,7 +18,8 @@ void compute_chunk_lighting(const LightCache& cache, uint8_t* out_light_grid) {
     const int PAD = 15;
     const int p_size = Config::CHUNK_SIZE + 1 + 2 * PAD; // 47
     const int total_cells = p_size * Config::GRID_Y * p_size;
-    std::vector<uint8_t> p_grid(total_cells, 0);
+    thread_local std::vector<uint8_t> p_grid;
+    p_grid.assign(total_cells, 0);
 
     uint8_t filter_lut[256];
     uint8_t emit_lut[256];
@@ -63,11 +65,13 @@ void compute_chunk_lighting(const LightCache& cache, uint8_t* out_light_grid) {
         return (d >= Config::ISO_SURFACE) ? 15 : 0;
     };
 
-    std::vector<LightNode> sun_queue;
-    sun_queue.reserve(8192);
+    thread_local std::vector<LightNode> sun_queue;
+    sun_queue.clear();
+    if (sun_queue.capacity() == 0) sun_queue.reserve(8192);
     size_t sun_head = 0;
-    std::vector<LightNode> block_queue;
-    block_queue.reserve(1024);
+    thread_local std::vector<LightNode> block_queue;
+    block_queue.clear();
+    if (block_queue.capacity() == 0) block_queue.reserve(1024);
     size_t block_head = 0;
 
     // 1. Barrido vertical de luz solar directa
@@ -196,15 +200,15 @@ void compute_chunk_lighting(const LightCache& cache, uint8_t* out_light_grid) {
         }
     }
 
-    // 5. Copiar resultado central al chunk
-    int c_size = Config::CHUNK_SIZE + 1;
-    for (int z = 0; z < c_size; ++z) {
-        for (int x = 0; x < c_size; ++x) {
-            for (int y = 0; y < Config::GRID_Y; ++y) {
-                int p_idx = get_idx(x + PAD, y, z + PAD);
-                int out_idx = y * (c_size * c_size) + z * c_size + x;
-                out_light_grid[out_idx] = p_grid[p_idx];
-            }
+    // 5. Copiar resultado central al chunk por filas contiguas en X
+    const int c_size = Config::CHUNK_SIZE + 1;
+    const int c_slice = c_size * c_size;
+    for (int y = 0; y < Config::GRID_Y; ++y) {
+        const int out_y_base = y * c_slice;
+        for (int z = 0; z < c_size; ++z) {
+            std::memcpy(&out_light_grid[out_y_base + z * c_size],
+                        &p_grid[get_idx(PAD, y, z + PAD)],
+                        static_cast<size_t>(c_size));
         }
     }
 }

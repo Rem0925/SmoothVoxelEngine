@@ -54,6 +54,86 @@ namespace Config {
     inline constexpr int PIXEL_ART_PROBE_RES = 320;
     inline bool PIXEL_ART_ENABLED = true;
 
+    struct KeyBindings {
+        int move_forward  = KEY_W;
+        int move_back     = KEY_S;
+        int move_left     = KEY_A;
+        int move_right    = KEY_D;
+        int jump          = KEY_SPACE;
+        int sprint        = KEY_LEFT_SHIFT;
+        int crouch        = KEY_LEFT_CONTROL;
+        int inventory     = KEY_E;
+        int drop_item     = KEY_Q;
+        int zoom          = KEY_Z;
+        int camera_mode   = KEY_F5;
+        int chat          = KEY_T;
+        int debug_overlay = KEY_F3;
+        int chunk_borders = KEY_F9;
+        int hammer_mode   = KEY_R;
+    };
+    inline KeyBindings KEYS;
+
+    inline const char* get_key_name(int key) {
+        if (key >= KEY_A && key <= KEY_Z) {
+            static char buf[26][2] = {};
+            int idx = key - KEY_A;
+            buf[idx][0] = static_cast<char>('A' + idx);
+            buf[idx][1] = '\0';
+            return buf[idx];
+        }
+        if (key >= KEY_ZERO && key <= KEY_NINE) {
+            static char buf[10][2] = {};
+            int idx = key - KEY_ZERO;
+            buf[idx][0] = static_cast<char>('0' + idx);
+            buf[idx][1] = '\0';
+            return buf[idx];
+        }
+        if (key >= KEY_F1 && key <= KEY_F12) {
+            static char buf[12][4] = {};
+            int idx = key - KEY_F1;
+            int n = idx + 1;
+            buf[idx][0] = 'F';
+            if (n < 10) {
+                buf[idx][1] = static_cast<char>('0' + n);
+                buf[idx][2] = '\0';
+            } else {
+                buf[idx][1] = '1';
+                buf[idx][2] = static_cast<char>('0' + (n - 10));
+                buf[idx][3] = '\0';
+            }
+            return buf[idx];
+        }
+        switch (key) {
+            case KEY_SPACE:         return "ESPACIO";
+            case KEY_LEFT_SHIFT:    return "SHIFT";
+            case KEY_RIGHT_SHIFT:   return "R-SHIFT";
+            case KEY_LEFT_CONTROL:  return "CTRL";
+            case KEY_RIGHT_CONTROL: return "R-CTRL";
+            case KEY_LEFT_ALT:      return "ALT";
+            case KEY_RIGHT_ALT:     return "R-ALT";
+            case KEY_TAB:           return "TAB";
+            case KEY_CAPS_LOCK:     return "BLOQ MAY";
+            case KEY_ENTER:         return "ENTER";
+            case KEY_BACKSPACE:     return "BACKSP";
+            case KEY_UP:            return "ARRIBA";
+            case KEY_DOWN:          return "ABAJO";
+            case KEY_LEFT:          return "IZQ";
+            case KEY_RIGHT:         return "DER";
+            case KEY_COMMA:         return ",";
+            case KEY_PERIOD:        return ".";
+            case KEY_MINUS:         return "-";
+            case KEY_EQUAL:         return "=";
+            case KEY_SLASH:         return "/";
+            case KEY_SEMICOLON:     return ";";
+            case KEY_APOSTROPHE:    return "'";
+            case KEY_GRAVE:         return "`";
+            case KEY_LEFT_BRACKET:  return "[";
+            case KEY_RIGHT_BRACKET: return "]";
+            case KEY_BACKSLASH:     return "\\";
+            default:                return TextFormat("K%d", key);
+        }
+    }
+
     inline float get_fog_end() {
         return static_cast<float>(RENDER_DISTANCE * CHUNK_SIZE);
     }
@@ -120,6 +200,27 @@ namespace Config {
         ITEM_SLIMEBALL = 16,
         ITEM_BONE = 17,
         ITEM_ARROW = 18,
+        // Armaduras (19..38)
+        ITEM_LEATHER_HELMET = 19,
+        ITEM_LEATHER_CHESTPLATE = 20,
+        ITEM_LEATHER_LEGGINGS = 21,
+        ITEM_LEATHER_BOOTS = 22,
+        ITEM_IRON_HELMET = 23,
+        ITEM_IRON_CHESTPLATE = 24,
+        ITEM_IRON_LEGGINGS = 25,
+        ITEM_IRON_BOOTS = 26,
+        ITEM_SILVER_HELMET = 27,
+        ITEM_SILVER_CHESTPLATE = 28,
+        ITEM_SILVER_LEGGINGS = 29,
+        ITEM_SILVER_BOOTS = 30,
+        ITEM_GOLD_HELMET = 31,
+        ITEM_GOLD_CHESTPLATE = 32,
+        ITEM_GOLD_LEGGINGS = 33,
+        ITEM_GOLD_BOOTS = 34,
+        ITEM_DIAMOND_HELMET = 35,
+        ITEM_DIAMOND_CHESTPLATE = 36,
+        ITEM_DIAMOND_LEGGINGS = 37,
+        ITEM_DIAMOND_BOOTS = 38,
         ITEM_COUNT
     };
 
@@ -234,6 +335,78 @@ namespace Config {
         TIER_DIAMOND,
         TIER_COUNT
     };
+
+    // ===================== ARMADURAS =====================
+
+    enum ArmorSlotType : uint8_t {
+        ARMOR_HELMET = 0,
+        ARMOR_CHESTPLATE = 1,
+        ARMOR_LEGGINGS = 2,
+        ARMOR_BOOTS = 3,
+        ARMOR_SLOT_COUNT = 4
+    };
+
+    enum ArmorTier : uint8_t {
+        ARMOR_LEATHER = 0,
+        ARMOR_IRON = 1,
+        ARMOR_SILVER = 2,
+        ARMOR_GOLD = 3,
+        ARMOR_DIAMOND = 4,
+        ARMOR_TIER_COUNT = 5
+    };
+
+    struct ArmorInfo {
+        uint8_t item_id;
+        ArmorSlotType slot;
+        ArmorTier tier;
+        int defense;
+        int durability;
+    };
+
+    inline constexpr std::array<ArmorInfo, 20> ARMOR_INFOS = {{
+        { ITEM_LEATHER_HELMET,     ARMOR_HELMET,     ARMOR_LEATHER, 1,  55 },
+        { ITEM_LEATHER_CHESTPLATE, ARMOR_CHESTPLATE, ARMOR_LEATHER, 3,  80 },
+        { ITEM_LEATHER_LEGGINGS,   ARMOR_LEGGINGS,   ARMOR_LEATHER, 2,  75 },
+        { ITEM_LEATHER_BOOTS,      ARMOR_BOOTS,      ARMOR_LEATHER, 1,  65 },
+
+        { ITEM_IRON_HELMET,        ARMOR_HELMET,     ARMOR_IRON,    2, 165 },
+        { ITEM_IRON_CHESTPLATE,    ARMOR_CHESTPLATE, ARMOR_IRON,    6, 240 },
+        { ITEM_IRON_LEGGINGS,      ARMOR_LEGGINGS,   ARMOR_IRON,    5, 225 },
+        { ITEM_IRON_BOOTS,         ARMOR_BOOTS,      ARMOR_IRON,    2, 195 },
+
+        { ITEM_SILVER_HELMET,      ARMOR_HELMET,     ARMOR_SILVER,  2, 190 },
+        { ITEM_SILVER_CHESTPLATE,  ARMOR_CHESTPLATE, ARMOR_SILVER,  6, 275 },
+        { ITEM_SILVER_LEGGINGS,    ARMOR_LEGGINGS,   ARMOR_SILVER,  5, 255 },
+        { ITEM_SILVER_BOOTS,       ARMOR_BOOTS,      ARMOR_SILVER,  3, 220 },
+
+        { ITEM_GOLD_HELMET,        ARMOR_HELMET,     ARMOR_GOLD,    2,  77 },
+        { ITEM_GOLD_CHESTPLATE,    ARMOR_CHESTPLATE, ARMOR_GOLD,    5, 112 },
+        { ITEM_GOLD_LEGGINGS,      ARMOR_LEGGINGS,   ARMOR_GOLD,    3, 105 },
+        { ITEM_GOLD_BOOTS,         ARMOR_BOOTS,      ARMOR_GOLD,    1,  91 },
+
+        { ITEM_DIAMOND_HELMET,     ARMOR_HELMET,     ARMOR_DIAMOND, 3, 363 },
+        { ITEM_DIAMOND_CHESTPLATE, ARMOR_CHESTPLATE, ARMOR_DIAMOND, 8, 528 },
+        { ITEM_DIAMOND_LEGGINGS,   ARMOR_LEGGINGS,   ARMOR_DIAMOND, 6, 495 },
+        { ITEM_DIAMOND_BOOTS,      ARMOR_BOOTS,      ARMOR_DIAMOND, 3, 429 },
+    }};
+
+    inline const ArmorInfo* get_armor_info_by_item(uint8_t item_id) {
+        for (const auto& info : ARMOR_INFOS) {
+            if (info.item_id == item_id) return &info;
+        }
+        return nullptr;
+    }
+
+    inline const ArmorInfo* get_armor_info(ArmorSlotType slot, ArmorTier tier) {
+        for (const auto& info : ARMOR_INFOS) {
+            if (info.slot == slot && info.tier == tier) return &info;
+        }
+        return nullptr;
+    }
+
+    inline bool is_armor_item(uint8_t item_id) {
+        return get_armor_info_by_item(item_id) != nullptr;
+    }
 
     // ===================== ATLAS DE TEXTURAS =====================
     inline int TILES_ATLAS_COLS = 9;

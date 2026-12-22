@@ -125,7 +125,7 @@ namespace CommandHandler {
             creative_mode = false;
             is_flying = false;
             ui.creative_mode = false;
-            ui.creative_catalog_open = false;
+            ui.inventory_tab = 0;
             player_vel_y = 0.0f;
             chat.add_message("Modo Supervivencia activado");
         }

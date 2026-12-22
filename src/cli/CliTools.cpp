@@ -100,6 +100,11 @@ CliOptions parse_args(int argc, char** argv) {
         } else if (arg.rfind("--capture-pixelart=", 0) == 0) {
             opts.capture_pixelart = true;
             opts.capture_pixelart_dir = arg.substr(19);
+        } else if (arg == "--capture-armor") {
+            opts.capture_armor = true;
+        } else if (arg.rfind("--capture-armor=", 0) == 0) {
+            opts.capture_armor = true;
+            opts.capture_armor_dir = arg.substr(16);
         } else if (arg.rfind("--backend=", 0) == 0) {
             opts.backend_pref = GpuContext::parse_backend_pref(arg.substr(10));
         }
@@ -201,26 +206,46 @@ int run_headless(const CliOptions& opts, GpuContext& gpu_ctx, bool& gpu_ok) {
         UI ui_save(Texture2D{}, Texture2D{});
         ui_save.slots[1] = { Config::STONE, "Piedra", 42 };
         ui_save.storage[3] = { Config::DIRT, "Tierra", 16 };
+        // Verificar armaduras: equipar casco de cuero (+1) + pechera de diamante (+8) = 9 def
+        // y guardar botas de hierro con durabilidad custom (120) en storage
+        ui_save.armor_slots[Config::ARMOR_HELMET] = { true, Config::ARMOR_HELMET, Config::ARMOR_LEATHER, 55, 55 };
+        ui_save.armor_slots[Config::ARMOR_CHESTPLATE] = { true, Config::ARMOR_CHESTPLATE, Config::ARMOR_DIAMOND, 528, 528 };
+        check(ui_save.get_total_armor_defense() == 9, "armor defense total == 9 (leather helmet + diamond chestplate)");
+        auto broken_test = ui_save.damage_equipped_armor(8);
+        check(broken_test.empty(), "armor did not break on 8 raw dmg");
+        check(ui_save.armor_slots[Config::ARMOR_HELMET].durability_current == 53, "leather helmet wear -2");
+        check(ui_save.armor_slots[Config::ARMOR_CHESTPLATE].durability_current == 526, "diamond chestplate wear -2");
+        ui_save.storage[4] = { 254, "Botas de Hierro", 1, 120 };
         Camera3D cam_save{};
         cam_save.position = { 12.5f, 120.5f, -7.25f };
         cam_save.target   = { 12.5f, 120.5f, -6.25f };
         cam_save.up       = { 0.0f, 1.0f, 0.0f };
-        save_player_data(wdir, cam_save, ui_save, 3.25f, 17, true, 1.5f, 92.0f, -2.5f, true, true);
+        save_player_data(wdir, cam_save, ui_save, 3.25f, 17, true, 1.5f, 92.0f, -2.5f, true, true, 7);
 
         UI ui_load(Texture2D{}, Texture2D{});
         Camera3D cam_load{};
         float dt_load = 0.0f;
         int hp_load = 0;
+        int day_load = 0;
         bool has_bed = false, cre_load = false, fly_load = false;
         float bx = 0.0f, by = 0.0f, bz = 0.0f;
         bool loaded_player = load_player_data(wdir, cam_load, ui_load, dt_load, hp_load,
-                                              &has_bed, &bx, &by, &bz, &cre_load, &fly_load);
+                                              &has_bed, &bx, &by, &bz, &cre_load, &fly_load, &day_load);
         check(loaded_player, "load_player_data returned true");
+        check(day_load == 7, "player day_count=7 preserved");
         check(std::abs(cam_load.position.y - 120.5f) < 1e-4f, "player Y=120.5 preserved");
         check(cre_load && fly_load, "player creative & flying preserved");
         check(hp_load == 17 && has_bed && std::abs(by - 92.0f) < 1e-4f, "player health & bed preserved");
         check(ui_load.slots[1].id == Config::STONE && ui_load.slots[1].count == 42, "player hotbar preserved");
         check(ui_load.storage[3].id == Config::DIRT && ui_load.storage[3].count == 16, "player storage preserved");
+        check(ui_load.armor_slots[Config::ARMOR_HELMET].equipped &&
+              ui_load.armor_slots[Config::ARMOR_HELMET].tier == Config::ARMOR_LEATHER &&
+              ui_load.armor_slots[Config::ARMOR_HELMET].durability_current == 53, "armor helmet round-trip");
+        check(ui_load.armor_slots[Config::ARMOR_CHESTPLATE].equipped &&
+              ui_load.armor_slots[Config::ARMOR_CHESTPLATE].tier == Config::ARMOR_DIAMOND &&
+              ui_load.armor_slots[Config::ARMOR_CHESTPLATE].durability_current == 526, "armor chestplate round-trip");
+        check(ui_load.get_total_armor_defense() == 9, "reloaded armor defense == 9");
+        check(ui_load.storage[4].id == 254 && ui_load.storage[4].durability == 120, "unequipped armor durability round-trip");
 
         // 4. SQLite WAL + busy_timeout + cache en vuelo de DatabaseIO + Chunk::save_to_disk (Bedrock)
         std::string db_path = wdir + "/chunks.db";
@@ -232,6 +257,7 @@ int run_headless(const CliOptions& opts, GpuContext& gpu_ctx, bool& gpu_ok) {
             sqlite3_exec(db, "PRAGMA synchronous=NORMAL;", 0, 0, 0);
             sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS chunks (cx INTEGER, cz INTEGER, chunk_data BLOB, PRIMARY KEY(cx, cz))", 0, 0, 0);
             sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS chests (x INTEGER, y INTEGER, z INTEGER, data TEXT, PRIMARY KEY(x, y, z))", 0, 0, 0);
+            sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS mobs (id INTEGER PRIMARY KEY, data TEXT)", 0, 0, 0);
             DatabaseIO::get().init_world_index(db_path, db);
 
             const int total_blocks = (Config::CHUNK_SIZE + 1) * Config::GRID_Y * (Config::CHUNK_SIZE + 1);
@@ -284,6 +310,31 @@ int run_headless(const CliOptions& opts, GpuContext& gpu_ctx, bool& gpu_ok) {
                 sqlite3_finalize(cnt_st);
             }
             check(chest_rows == 5, "SAVEPOINT container batch wrote 5 chests");
+
+            // 5b. Persistencia de mobs en SQLite (guardar, recargar y vaciar)
+            MobRegistry::load_all("assets/data/mobs");
+            MobSystem mobs_save;
+            check(mobs_save.restore_mob("cow", { 10.5f, 64.0f, -4.25f }, 45.0f, 8, 1), "restore_mob cow");
+            check(mobs_save.restore_mob("slime", { -3.0f, 62.5f, 7.0f }, -90.0f, 5, 2), "restore_mob slime");
+            save_mobs_to_db(mobs_save);
+
+            MobSystem mobs_load;
+            load_mobs_from_db(mobs_load);
+            check(mobs_load.mobs.size() == 2, "load_mobs_from_db restored 2 mobs");
+            if (mobs_load.mobs.size() == 2) {
+                const auto& m0 = mobs_load.mobs[0];
+                const auto& m1 = mobs_load.mobs[1];
+                check(m0.type_id == "cow" && std::abs(m0.pos.x - 10.5f) < 1e-3f && std::abs(m0.yaw - 45.0f) < 1e-3f && m0.health == 8,
+                      "restored cow matches pos/yaw/hp");
+                check(m1.type_id == "slime" && m1.slime_size == 2 && std::abs(m1.yaw + 90.0f) < 1e-3f && m1.health == 5,
+                      "restored slime matches size/yaw/hp");
+            }
+
+            mobs_save.clear();
+            save_mobs_to_db(mobs_save);
+            MobSystem mobs_empty;
+            load_mobs_from_db(mobs_empty);
+            check(mobs_empty.mobs.empty(), "empty save_mobs_to_db clears mobs table");
 
             DatabaseIO::get().close_reader();
             sqlite3_close(db);
@@ -344,6 +395,68 @@ int run_headless(const CliOptions& opts, GpuContext& gpu_ctx, bool& gpu_ok) {
         // 7. AudioManager init sin avisos falsos para sonidos procedurales del arco
         AudioManager::get().init();
         AudioManager::get().cleanup();
+
+        // 8. Fluido natural (mark_save=false) en chunk intacto no debe marcar needs_save (Bedrock puro)
+        {
+            auto nat_ch = std::make_shared<Chunk>(99, -99);
+            nat_ch->generating = false;
+            nat_ch->needs_save = false;
+            nat_ch->set_fluid_node(5, 40, 5, 6, Config::WATER, false);
+            check(!nat_ch->needs_save.load(), "natural fluid settle leaves untouched chunk unsaved");
+            nat_ch->set_fluid_node(6, 40, 5, 8, Config::WATER, true);
+            check(nat_ch->needs_save.load(), "user fluid edit marks chunk dirty for save");
+        }
+
+        // 9. Reconstruccion parcial de sub-chunks: cero cache en intacto + paridad exacta con rebuild 0xFF
+        {
+            Config::WORLD_SEED = Config::DEFAULT_WORLD_SEED;
+            reseed_global_noise(Config::WORLD_SEED);
+            auto part_ch = std::make_shared<Chunk>(0, 0);
+            part_ch->start_generation();
+            global_thread_pool.wait_idle();
+            check(part_ch->cached_solid_vertex_count() == 0, "untouched chunk keeps zero subchunk cache");
+
+            // Primera edicion llena el cache completo
+            part_ch->set_block(8, 50, 8, Config::PLANKS_CUBE, 0);
+            part_ch->rebuild_mesh(false);
+            global_thread_pool.wait_idle();
+            check(part_ch->cached_solid_vertex_count() > 0, "edited chunk populates subchunk cache");
+
+            // Segunda edicion solo en sub-chunk 3 (y=50) -> rebuild parcial
+            part_ch->set_block(9, 50, 8, Config::COBBLESTONE, 0);
+            part_ch->rebuild_mesh(false);
+            global_thread_pool.wait_idle();
+
+            // Comparar contra reconstruccion completa 0xFF sobre copia identica
+            auto ref_ch = std::make_shared<Chunk>(0, 0);
+            ref_ch->generating = false;
+            ref_ch->voxels = part_ch->voxels;
+            ref_ch->rebuild_mesh(false, 0xFF);
+            global_thread_pool.wait_idle();
+
+            auto ranges_eq = [](const std::array<SubChunkRange, Config::NUM_SUBCHUNKS>& a,
+                                const std::array<SubChunkRange, Config::NUM_SUBCHUNKS>& b) {
+                for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
+                    if (a[s].first != b[s].first || a[s].count != b[s].count) return false;
+                }
+                return true;
+            };
+            check(part_ch->next_gpu_solid.verts.size() == ref_ch->next_gpu_solid.verts.size(),
+                  "partial rebuild solid vert count matches full 0xFF");
+            check(part_ch->next_gpu_solid.indices.size() == ref_ch->next_gpu_solid.indices.size(),
+                  "partial rebuild solid index count matches full 0xFF");
+            check(ranges_eq(part_ch->next_gpu_solid.sub_ranges, ref_ch->next_gpu_solid.sub_ranges),
+                  "partial rebuild solid sub_ranges match full 0xFF");
+            check(part_ch->next_gpu_water.verts.size() == ref_ch->next_gpu_water.verts.size(),
+                  "partial rebuild water vert count matches full 0xFF");
+            check(ranges_eq(part_ch->next_gpu_water.sub_ranges, ref_ch->next_gpu_water.sub_ranges),
+                  "partial rebuild water sub_ranges match full 0xFF");
+        }
+
+        // 10. Nombres de teclas para rebind (sin sobrescribir build/settings.json)
+        check(std::string(Config::get_key_name(KEY_W)) == "W", "get_key_name W");
+        check(std::string(Config::get_key_name(KEY_LEFT_SHIFT)) == "SHIFT", "get_key_name SHIFT");
+        check(std::string(Config::get_key_name(KEY_F9)) == "F9", "get_key_name F9");
 
         fs::remove_all(tmp_dir, ec);
         std::cout << "[VERIFY-SAVE] Status: " << (ok ? "PASS" : "FAIL") << std::endl;
@@ -682,7 +795,7 @@ int run_headless(const CliOptions& opts, GpuContext& gpu_ctx, bool& gpu_ok) {
 }
 
 int run_captures(const CliOptions& opts, const CaptureContext& ctx) {
-    if (!opts.capture_panorama && !opts.capture_mobs && !opts.capture_pixelart) return -1;
+    if (!opts.capture_panorama && !opts.capture_mobs && !opts.capture_pixelart && !opts.capture_armor) return -1;
 
     TextureAtlasManager& texture_atlas = ctx.texture_atlas;
     Texture2D spritesheet = texture_atlas.get_tiles_atlas();
@@ -2110,10 +2223,10 @@ int run_captures(const CliOptions& opts, const CaptureContext& ctx) {
 
             cap_ui.is_open = true;
             cap_ui.mode = UI_MODE_INVENTORY;
-            cap_ui.creative_catalog_open = false;
+            cap_ui.inventory_tab = 0;
             render_with_ui("creative_inv_closed.png", cam0);
 
-            cap_ui.creative_catalog_open = true;
+            cap_ui.inventory_tab = 2;
             const char* tab_files[4] = {
                 "creative_tab0_blocks.png",
                 "creative_tab1_items.png",
@@ -2203,6 +2316,237 @@ int run_captures(const CliOptions& opts, const CaptureContext& ctx) {
         return 0;
     }
 
+
+    if (opts.capture_armor) {
+        std::filesystem::create_directories(opts.capture_armor_dir);
+        db = nullptr;
+        const int sw_rt = GetScreenWidth();
+        const int sh_rt = GetScreenHeight();
+        RenderTexture2D final_rt = LoadRenderTexture(sw_rt, sh_rt);
+        SetTextureFilter(final_rt.texture, TEXTURE_FILTER_POINT);
+
+        auto save_rt = [&](RenderTexture2D& target_rt, const char* fname) {
+            Image img = LoadImageFromTexture(target_rt.texture);
+            ImageFlipVertical(&img);
+            std::string full = opts.capture_armor_dir + "/" + fname;
+            ExportImage(img, full.c_str());
+            UnloadImage(img);
+            std::cout << "[CaptureArmor] Saved " << full << std::endl;
+        };
+
+        auto equip_full_tier = [](UI& u, Config::ArmorTier t) {
+            for (int a = 0; a < (int)Config::ARMOR_SLOT_COUNT; ++a) {
+                auto st = static_cast<Config::ArmorSlotType>(a);
+                if (const auto* info = Config::get_armor_info(st, t)) {
+                    u.armor_slots[a] = { true, st, t, (int)(info->durability * 0.85f), info->durability };
+                }
+            }
+        };
+
+        // 1 & 2. Lineup 3D de las 5 armaduras esculpidas en Blender (frente 3/4 y espalda/perfil)
+        auto draw_armor_lineup = [&](Camera3D cam, const char* fname) {
+            BeginTextureMode(final_rt);
+            ClearBackground(Color{ 146, 200, 232, 255 });
+            BeginMode3D(cam);
+                // Suelo verde plano iluminado estilo pixel art
+                rlSetTexture(0);
+                rlBegin(RL_QUADS);
+                    rlColor4ub(94, 178, 86, 255);
+                    rlVertex3f(-12.0f, 0.0f, -10.0f);
+                    rlVertex3f(-12.0f, 0.0f,  10.0f);
+                    rlVertex3f( 12.0f, 0.0f,  10.0f);
+                    rlVertex3f( 12.0f, 0.0f, -10.0f);
+                rlEnd();
+                static const Config::ToolTier kWeaponTier[5] = {
+                    Config::TIER_WOOD, Config::TIER_IRON, Config::TIER_SILVER, Config::TIER_GOLD, Config::TIER_DIAMOND
+                };
+                for (int t = 0; t < 5; ++t) {
+                    float px = (t - 2) * 1.45f;
+                    // Sombra circular/cuadrada bajo cada personaje
+                    rlDisableDepthMask();
+                    rlBegin(RL_QUADS);
+                        rlColor4ub(36, 78, 36, 170);
+                        rlVertex3f(px - 0.42f, 0.008f, -0.42f);
+                        rlVertex3f(px - 0.42f, 0.008f,  0.42f);
+                        rlVertex3f(px + 0.42f, 0.008f,  0.42f);
+                        rlVertex3f(px + 0.42f, 0.008f, -0.42f);
+                    rlEnd();
+                    rlEnableDepthMask();
+
+                    UI u(spritesheet, spritesheet_items);
+                    equip_full_tier(u, static_cast<Config::ArmorTier>(t));
+                    u.add_tool(Config::TOOL_SWORD, kWeaponTier[t]);
+                    u.selected_slot = 0;
+                    u.selected_tool_idx = 0;
+
+                    ThirdPersonPlayerParams tp{};
+                    tp.feet_pos = { px, 0.0f, 0.0f };
+                    tp.body_yaw_deg = 12.0f;
+                    tp.head_yaw_deg = 0.0f;
+                    tp.head_pitch_deg = 0.0f;
+                    tp.walk_phase = 0.0f;
+                    tp.walk_amount = 0.0f;
+                    tp.light = 1.0f;
+                    tp.is_grounded = true;
+                    ViewmodelState vm{};
+                    DrawThirdPersonPlayer(tp, vm, u, spritesheet, spritesheet_items);
+                }
+            EndMode3D();
+            // Etiquetas debajo de cada tier
+            static const char* kLabels[5] = { "Cuero", "Hierro", "Plata", "Oro", "Diamante" };
+            for (int t = 0; t < 5; ++t) {
+                float px = (t - 2) * 1.45f;
+                Vector2 sp = GetWorldToScreenEx({ px, -0.18f, 0.0f }, cam, sw_rt, sh_rt);
+                if (sp.x > 0 && sp.x < sw_rt && sp.y > 0 && sp.y < sh_rt) {
+                    int tw = KenneyUI::measure_text(kLabels[t], 18.0f, true);
+                    KenneyUI::draw_text_shadow(kLabels[t], sp.x - tw * 0.5f, sp.y - 10.0f, 18.0f, WHITE, true, 2);
+                }
+            }
+            EndTextureMode();
+            save_rt(final_rt, fname);
+        };
+
+        Camera3D cam_front{};
+        cam_front.position = { 0.4f, 1.55f, 6.2f };
+        cam_front.target   = { 0.0f, 0.88f, 0.0f };
+        cam_front.up       = { 0.0f, 1.0f, 0.0f };
+        cam_front.fovy     = 34.0f;
+        cam_front.projection = CAMERA_PERSPECTIVE;
+        draw_armor_lineup(cam_front, "armor_3d_lineup.png");
+
+        Camera3D cam_back{};
+        cam_back.position = { -1.1f, 1.85f, -7.2f };
+        cam_back.target   = { 0.0f, 0.90f, 0.0f };
+        cam_back.up       = { 0.0f, 1.0f, 0.0f };
+        cam_back.fovy     = 36.0f;
+        cam_back.projection = CAMERA_PERSPECTIVE;
+        draw_armor_lineup(cam_back, "armor_3d_back_closeup.png");
+
+        // 3, 4, 5. Capturas de las 3 pestañas uniformes del inventario (476x432) + HUD en juego
+        UI cap_ui(spritesheet, spritesheet_items);
+        cap_ui.creative_mode = false;
+        cap_ui.is_open = true;
+        cap_ui.mode = UI_MODE_INVENTORY;
+        cap_ui.add_tool(Config::TOOL_SWORD, Config::TIER_DIAMOND, 1400);
+        cap_ui.add_tool(Config::TOOL_PICKAXE, Config::TIER_IRON, 190);
+        cap_ui.add_resource(Config::GRASS, 16);
+        cap_ui.add_resource(Config::DIRT, 12);
+        cap_ui.add_resource(Config::WOOD, 24);
+        cap_ui.add_resource(Config::DIAMOND_ORE, 8);
+        cap_ui.add_resource(Config::PLANKS_CUBE, 32);
+        cap_ui.add_resource(Config::STONE_BRICK, 20);
+        cap_ui.add_resource(Config::GLASS, 16);
+        cap_ui.add_resource(Config::TORCH, 12);
+        cap_ui.add_item(Config::ITEM_IRON_INGOT, 10);
+        cap_ui.add_item(Config::ITEM_GOLD_INGOT, 8);
+        cap_ui.add_item(Config::ITEM_DIAMOND_INGOT, 6);
+        cap_ui.add_item(Config::ITEM_LEATHER, 12);
+        cap_ui.add_item(Config::ITEM_LEATHER_HELMET, 1);
+        cap_ui.add_item(Config::ITEM_GOLD_CHESTPLATE, 1);
+        cap_ui.add_item(Config::ITEM_SILVER_LEGGINGS, 1);
+        cap_ui.add_item(Config::ITEM_IRON_BOOTS, 1);
+        equip_full_tier(cap_ui, Config::ARMOR_DIAMOND);
+        cap_ui.armor_slots[Config::ARMOR_CHESTPLATE].durability_current = 410;
+        cap_ui.armor_slots[Config::ARMOR_BOOTS].durability_current = 180;
+
+        PixelArtRenderer armor_pa;
+        armor_pa.init(Config::PIXEL_ART_PROBE_RES);
+
+        auto render_ui_cap = [&](const char* fname, bool draw_hud_only = false) {
+            if (!draw_hud_only && cap_ui.is_open && cap_ui.mode == UI_MODE_INVENTORY && cap_ui.inventory_tab == 1) {
+                const int panel_w = 476, panel_h = 432;
+                const int ipx = (sw_rt - panel_w) / 2;
+                const int ipy = (sh_rt - panel_h) / 2;
+                Rectangle prev_inner = { (float)(ipx + 72), (float)(ipy + 48), 164.0f, 164.0f };
+                Vector2 fake_mouse = { prev_inner.x + prev_inner.width * 0.72f, prev_inner.y + prev_inner.height * 0.30f };
+                UpdateInventoryPlayerPreview(prev_inner, fake_mouse, cap_ui, spritesheet, spritesheet_items, armor_pa.palette_texture());
+            }
+            BeginTextureMode(final_rt);
+            ClearBackground(Color{ 118, 174, 212, 255 });
+            if (draw_hud_only) {
+                Camera3D hcam{};
+                hcam.position = { 1.4f, 1.85f, 3.6f };
+                hcam.target   = { 0.0f, 0.95f, 0.0f };
+                hcam.up       = { 0.0f, 1.0f, 0.0f };
+                hcam.fovy     = 45.0f;
+                hcam.projection = CAMERA_PERSPECTIVE;
+                BeginMode3D(hcam);
+                    rlSetTexture(0);
+                    rlBegin(RL_QUADS);
+                        rlColor4ub(94, 178, 86, 255);
+                        rlVertex3f(-14.0f, 0.0f, -14.0f);
+                        rlVertex3f(-14.0f, 0.0f,  14.0f);
+                        rlVertex3f( 14.0f, 0.0f,  14.0f);
+                        rlVertex3f( 14.0f, 0.0f, -14.0f);
+                    rlEnd();
+                    ThirdPersonPlayerParams tp{};
+                    tp.feet_pos = { 0.0f, 0.0f, 0.0f };
+                    tp.body_yaw_deg = 16.0f;
+                    tp.light = 1.0f;
+                    tp.is_grounded = true;
+                    ViewmodelState vm{};
+                    DrawThirdPersonPlayer(tp, vm, cap_ui, spritesheet, spritesheet_items);
+                EndMode3D();
+                cap_ui.is_open = false;
+                cap_ui.draw();
+                cap_ui.draw_survival_hud(16, 20, 10.0f, 10.0f, false, 0.0f, 100.0f, 100.0f, false, 0.0f);
+                cap_ui.is_open = true;
+            } else {
+                // Fondo desenfocado simulado oscuro
+                DrawRectangle(0, 0, sw_rt, sh_rt, Color{ 42, 68, 52, 255 });
+                DrawRectangle(0, 0, sw_rt, sh_rt / 2, Color{ 102, 152, 188, 255 });
+                DrawRectangle(0, 0, sw_rt, sh_rt, Color{ 14, 18, 28, 120 });
+                cap_ui.draw();
+            }
+            EndTextureMode();
+            save_rt(final_rt, fname);
+        };
+
+        cap_ui.inventory_tab = 0;
+        render_ui_cap("armor_ui_tab_inventory.png");
+
+        cap_ui.inventory_tab = 1;
+        render_ui_cap("armor_ui_tab_armor.png");
+
+        // Captura de la pestaña Armadura con las 4 ranuras vacías (siluetas reales + personaje base pixel-art)
+        for (int a = 0; a < (int)Config::ARMOR_SLOT_COUNT; ++a) {
+            cap_ui.armor_slots[a] = { false, static_cast<Config::ArmorSlotType>(a), Config::ARMOR_LEATHER, 0, 0 };
+        }
+        render_ui_cap("armor_ui_tab_armor_empty.png");
+        equip_full_tier(cap_ui, Config::ARMOR_DIAMOND);
+        cap_ui.armor_slots[Config::ARMOR_CHESTPLATE].durability_current = 410;
+        cap_ui.armor_slots[Config::ARMOR_BOOTS].durability_current = 180;
+
+        cap_ui.creative_mode = true;
+        cap_ui.inventory_tab = 2;
+        cap_ui.creative_tab = 0; // Bloques (incluye los 16 bloques naturales pre-horneados)
+        cap_ui.creative_scroll_offset = 0;
+        render_ui_cap("armor_ui_tab_creative_blocks.png");
+
+        cap_ui.creative_tab = 2; // Equipo (Herramientas + 20 Armaduras)
+        cap_ui.creative_scroll_offset = 3; // Mostrar la sección de armaduras
+        render_ui_cap("armor_ui_tab_creative.png");
+
+        cap_ui.creative_mode = false;
+        render_ui_cap("armor_hud_ingame.png", true);
+
+        // Limpieza
+        armor_pa.shutdown();
+        UnloadRenderTexture(final_rt);
+        unload_scene_rt();
+        g_gpu_mc = nullptr;
+        gpu_mc.shutdown();
+        MobRegistry::unload_textures();
+        ReloadPlayerSkinTexture();
+        texture_atlas.cleanup();
+        g_cozy_system.cleanup();
+        KenneyUI::cleanup();
+        AudioManager::get().cleanup();
+        gpu_ctx.shutdown();
+        Chunk::flush_gl_delete_queue(0);
+        CloseWindow();
+        return 0;
+    }
 
     return -1;
 }

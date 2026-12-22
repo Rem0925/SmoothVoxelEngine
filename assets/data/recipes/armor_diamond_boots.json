@@ -1,0 +1,16 @@
+{
+  "name": "Botas de Diamante",
+  "requires_crafting_table": true,
+  "result": {
+    "type": "item",
+    "id": 38,
+    "count": 1
+  },
+  "ingredients": [
+    {
+      "type": "item",
+      "id": 7,
+      "count": 4
+    }
+  ]
+}

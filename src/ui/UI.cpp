@@ -10,6 +10,7 @@ UI::UI(Texture2D sheet, Texture2D items_sheet) : spritesheet(sheet), spritesheet
     slots.resize(10);
     slots[0] = { AIR, "Mano", -1 };
     storage.resize(27); // 9x3 standard Minecraft storage
+    clear_armor_slots();
 }
 
 UI::~UI() {}
@@ -77,7 +78,7 @@ void UI::reset_for_world() {
     is_open = false;
     hammer_mode = 0;
     creative_mode = false;
-    creative_catalog_open = false;
+    inventory_tab = 0;
     last_trash_click_time = -10.0;
     selected_slot = 0;
     selected_tool_idx = -1;
@@ -85,6 +86,7 @@ void UI::reset_for_world() {
     slots[0] = { AIR, "Mano", -1 };
     storage.assign(27, InventorySlot{ AIR, "", 0 });
     tool_inventory.clear();
+    clear_armor_slots();
     trash_slot = ChestSlot();
     world_chests.clear();
     world_furnaces.clear();
@@ -101,7 +103,7 @@ void UI::select_slot(int index) {
 }
 
 void UI::update() {
-    if (IsKeyPressed(KEY_E)) {
+    if (IsKeyPressed(Config::KEYS.inventory)) {
         toggle_inventory();
     }
     if (IsKeyPressed(KEY_ESCAPE) && is_open) {

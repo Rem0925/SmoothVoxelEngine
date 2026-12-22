@@ -1,0 +1,16 @@
+{
+  "name": "Casco de Plata",
+  "requires_crafting_table": true,
+  "result": {
+    "type": "item",
+    "id": 27,
+    "count": 1
+  },
+  "ingredients": [
+    {
+      "type": "item",
+      "id": 5,
+      "count": 5
+    }
+  ]
+}

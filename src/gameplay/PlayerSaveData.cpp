@@ -1,6 +1,7 @@
 #include "gameplay/PlayerSaveData.hpp"
 #include "core/Config.hpp"
 #include "data/DatabaseIO.hpp"
+#include "gameplay/MobSystem.hpp"
 #include "ui/UI.hpp"
 #include <raylib.h>
 #include <fstream>
@@ -11,7 +12,7 @@ using json = nlohmann::json;
 
 bool load_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, float& day_time, int& health,
                       bool* has_bed_spawn, float* bed_x, float* bed_y, float* bed_z,
-                      bool* creative_mode, bool* is_flying) {
+                      bool* creative_mode, bool* is_flying, int* day_count) {
     std::ifstream file(save_dir + "/player.json");
     if (!file.is_open()) return false;
     try {
@@ -25,6 +26,7 @@ bool load_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, flo
             camera.target.z = pj.value("target_z", camera.position.z + 1.0f);
 
             day_time = pj.value("day_time", 1.5f);
+            if (day_count) *day_count = std::max(1, pj.value("day_count", 1));
             health = pj.value("health", 20);
             if (has_bed_spawn) *has_bed_spawn = pj.value("has_bed_spawn", false);
             if (bed_x) *bed_x = pj.value("bed_spawn_x", 0.5f);
@@ -37,9 +39,11 @@ bool load_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, flo
                 std::string k_id = "slot_" + std::to_string(i) + "_id";
                 std::string k_cnt = "slot_" + std::to_string(i) + "_count";
                 std::string k_nm = "slot_" + std::to_string(i) + "_name";
+                std::string k_dur = "slot_" + std::to_string(i) + "_dur";
                 if (pj.contains(k_id)) {
                     ui.slots[i].id = (uint8_t)pj[k_id].get<int>();
                     ui.slots[i].count = pj.value(k_cnt, 0);
+                    ui.slots[i].durability = pj.value(k_dur, -1);
                     if (pj.contains(k_nm)) {
                         ui.slots[i].name = pj[k_nm].get<std::string>();
                     } else if (Config::BLOCKS.count(ui.slots[i].id)) {
@@ -71,13 +75,30 @@ bool load_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, flo
             }
             ui.selected_tool_idx = pj.value("selected_tool", 0);
 
+            ui.clear_armor_slots();
+            for (int a = 0; a < (int)Config::ARMOR_SLOT_COUNT; ++a) {
+                std::string pfx = "armor_" + std::to_string(a) + "_";
+                bool eq = pj.value(pfx + "equipped", false);
+                int tier_i = pj.value(pfx + "tier", 0);
+                int dur_i = pj.value(pfx + "dur", 0);
+                if (eq && tier_i >= 0 && tier_i < (int)Config::ARMOR_TIER_COUNT && dur_i > 0) {
+                    auto slot_t = static_cast<Config::ArmorSlotType>(a);
+                    auto tier_t = static_cast<Config::ArmorTier>(tier_i);
+                    if (const auto* info = Config::get_armor_info(slot_t, tier_t)) {
+                        ui.armor_slots[a] = { true, slot_t, tier_t, std::min(dur_i, info->durability), info->durability };
+                    }
+                }
+            }
+
             for (size_t i = 0; i < ui.storage.size(); i++) {
                 std::string k_id = "storage_" + std::to_string(i) + "_id";
                 std::string k_cnt = "storage_" + std::to_string(i) + "_count";
                 std::string k_nm = "storage_" + std::to_string(i) + "_name";
+                std::string k_dur = "storage_" + std::to_string(i) + "_dur";
                 if (pj.contains(k_id)) {
                     ui.storage[i].id = (uint8_t)pj[k_id].get<int>();
                     ui.storage[i].count = pj.value(k_cnt, 0);
+                    ui.storage[i].durability = pj.value(k_dur, -1);
                     if (pj.contains(k_nm)) {
                         ui.storage[i].name = pj[k_nm].get<std::string>();
                     } else if (Config::BLOCKS.count(ui.storage[i].id)) {
@@ -92,9 +113,9 @@ bool load_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, flo
         }
 }
 
-void save_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, float day_time, int health,
-                      bool has_bed_spawn, float bed_x, float bed_y, float bed_z,
-                      bool creative_mode, bool is_flying) {
+static std::string serialize_player_json(const Camera3D& camera, const UI& ui, float day_time, int health,
+                                        bool has_bed_spawn, float bed_x, float bed_y, float bed_z,
+                                        bool creative_mode, bool is_flying, int day_count) {
     json pj;
     pj["pos_x"] = camera.position.x;
     pj["pos_y"] = camera.position.y;
@@ -103,6 +124,7 @@ void save_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, flo
     pj["target_y"] = camera.target.y;
     pj["target_z"] = camera.target.z;
     pj["day_time"] = day_time;
+    pj["day_count"] = std::max(1, day_count);
     pj["health"] = health;
     pj["has_bed_spawn"] = has_bed_spawn;
     pj["bed_spawn_x"] = bed_x;
@@ -115,6 +137,9 @@ void save_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, flo
         pj["slot_" + std::to_string(i) + "_id"] = (int)ui.slots[i].id;
         pj["slot_" + std::to_string(i) + "_count"] = ui.slots[i].count;
         pj["slot_" + std::to_string(i) + "_name"] = ui.slots[i].name;
+        if (ui.slots[i].durability >= 0) {
+            pj["slot_" + std::to_string(i) + "_dur"] = ui.slots[i].durability;
+        }
     }
 
     pj["tool_count"] = ui.tool_inventory.size();
@@ -125,15 +150,46 @@ void save_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, flo
     }
     pj["selected_tool"] = ui.selected_tool_idx;
 
+    for (int a = 0; a < (int)Config::ARMOR_SLOT_COUNT; ++a) {
+        std::string pfx = "armor_" + std::to_string(a) + "_";
+        pj[pfx + "equipped"] = ui.armor_slots[a].equipped;
+        pj[pfx + "tier"] = (int)ui.armor_slots[a].tier;
+        pj[pfx + "dur"] = ui.armor_slots[a].durability_current;
+    }
+
     for (size_t i = 0; i < ui.storage.size(); i++) {
         pj["storage_" + std::to_string(i) + "_id"] = (int)ui.storage[i].id;
         pj["storage_" + std::to_string(i) + "_count"] = ui.storage[i].count;
         pj["storage_" + std::to_string(i) + "_name"] = ui.storage[i].name;
+        if (ui.storage[i].durability >= 0) {
+            pj["storage_" + std::to_string(i) + "_dur"] = ui.storage[i].durability;
+        }
     }
 
-    if (!DatabaseIO::atomic_write_file(save_dir + "/player.json", pj.dump(2) + "\n")) {
+    return pj.dump(2) + "\n";
+}
+
+void save_player_data(const std::string& save_dir, Camera3D& camera, UI& ui, float day_time, int health,
+                      bool has_bed_spawn, float bed_x, float bed_y, float bed_z,
+                      bool creative_mode, bool is_flying, int day_count) {
+    std::string payload = serialize_player_json(camera, ui, day_time, health,
+                                                has_bed_spawn, bed_x, bed_y, bed_z,
+                                                creative_mode, is_flying, day_count);
+    if (!DatabaseIO::atomic_write_file(save_dir + "/player.json", payload)) {
         std::cerr << "[SaveSystem] Error writing player.json atomically" << std::endl;
     }
+}
+
+void enqueue_player_autosave(const std::string& save_dir, const Camera3D& camera, const UI& ui, float day_time, int health,
+                             bool has_bed_spawn, float bed_x, float bed_y, float bed_z,
+                             bool creative_mode, bool is_flying, int day_count) {
+    std::string payload = serialize_player_json(camera, ui, day_time, health,
+                                                has_bed_spawn, bed_x, bed_y, bed_z,
+                                                creative_mode, is_flying, day_count);
+    std::string path = save_dir + "/player.json";
+    DatabaseIO::get().enqueue([path = std::move(path), payload = std::move(payload)]() {
+        DatabaseIO::atomic_write_file(path, payload);
+    });
 }
 
 namespace {
@@ -149,6 +205,7 @@ json serialize_inv_slot(const InventorySlot& s) {
     sj["id"] = s.id;
     sj["count"] = s.count;
     sj["name"] = s.name;
+    if (s.durability >= 0) sj["dur"] = s.durability;
     return sj;
 }
 
@@ -156,6 +213,7 @@ void deserialize_inv_slot(const json& sj, InventorySlot& s) {
     s.id = sj.value("id", (uint8_t)Config::AIR);
     s.count = sj.value("count", 0);
     s.name = sj.value("name", "");
+    s.durability = sj.value("dur", -1);
 }
 
 std::vector<ContainerSnapshot> collect_container_snapshots(const UI& ui) {
@@ -177,6 +235,7 @@ std::vector<ContainerSnapshot> collect_container_snapshots(const UI& ui) {
                 sj["id"] = cs.item.id;
                 sj["count"] = cs.item.count;
                 sj["name"] = cs.item.name;
+                if (cs.item.durability >= 0) sj["dur"] = cs.item.durability;
             }
             j["slots"].push_back(sj);
         }
@@ -289,6 +348,83 @@ void load_containers_from_db(UI& ui) {
                     ui.world_furnaces[std::make_tuple(fx, fy, fz)] = fd;
                 } catch (...) {}
             }
+        }
+        sqlite3_finalize(stmt);
+    }
+}
+
+namespace {
+
+std::vector<std::string> collect_mob_snapshots(const MobSystem& mobs) {
+    std::vector<std::string> rows;
+    rows.reserve(mobs.mobs.size());
+    for (const auto& m : mobs.mobs) {
+        if (m.is_dying || m.health <= 0) continue;
+        json j;
+        j["type_id"] = m.type_id;
+        j["x"] = m.pos.x;
+        j["y"] = m.pos.y;
+        j["z"] = m.pos.z;
+        j["yaw"] = m.yaw;
+        j["health"] = m.health;
+        j["slime_size"] = m.slime_size;
+        rows.push_back(j.dump());
+    }
+    return rows;
+}
+
+void write_mob_snapshots_sync(const std::vector<std::string>& rows) {
+    if (!db) return;
+    sqlite3_exec(db, "SAVEPOINT mob_batch;", 0, 0, 0);
+    sqlite3_exec(db, "DELETE FROM mobs;", 0, 0, 0);
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, "INSERT INTO mobs (id, data) VALUES (?, ?)", -1, &stmt, 0) == SQLITE_OK) {
+        for (size_t i = 0; i < rows.size(); ++i) {
+            sqlite3_reset(stmt);
+            sqlite3_bind_int(stmt, 1, static_cast<int>(i + 1));
+            sqlite3_bind_text(stmt, 2, rows[i].c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_step(stmt);
+        }
+        sqlite3_finalize(stmt);
+    }
+    sqlite3_exec(db, "RELEASE SAVEPOINT mob_batch;", 0, 0, 0);
+}
+
+} // namespace
+
+void save_mobs_to_db(const MobSystem& mobs) {
+    write_mob_snapshots_sync(collect_mob_snapshots(mobs));
+}
+
+void enqueue_mobs_autosave(const MobSystem& mobs) {
+    auto rows = collect_mob_snapshots(mobs);
+    DatabaseIO::get().enqueue([rows = std::move(rows)]() {
+        write_mob_snapshots_sync(rows);
+    });
+}
+
+void load_mobs_from_db(MobSystem& mobs) {
+    if (!db) return;
+    sqlite3_stmt* stmt = nullptr;
+    if (sqlite3_prepare_v2(db, "SELECT data FROM mobs", -1, &stmt, 0) == SQLITE_OK) {
+        while (sqlite3_step(stmt) == SQLITE_ROW) {
+            const char* data_str = reinterpret_cast<const char*>(sqlite3_column_text(stmt, 0));
+            if (!data_str) continue;
+            try {
+                auto j = json::parse(data_str);
+                std::string type_id = j.value("type_id", std::string{});
+                Vector3 pos = {
+                    j.value("x", 0.0f),
+                    j.value("y", 0.0f),
+                    j.value("z", 0.0f)
+                };
+                float yaw = j.value("yaw", 0.0f);
+                int health = j.value("health", 10);
+                int slime_size = j.value("slime_size", 3);
+                if (!type_id.empty()) {
+                    mobs.restore_mob(type_id, pos, yaw, health, slime_size);
+                }
+            } catch (...) {}
         }
         sqlite3_finalize(stmt);
     }

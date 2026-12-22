@@ -1,0 +1,16 @@
+{
+  "name": "Casco de Cuero",
+  "requires_crafting_table": true,
+  "result": {
+    "type": "item",
+    "id": 19,
+    "count": 1
+  },
+  "ingredients": [
+    {
+      "type": "item",
+      "id": 15,
+      "count": 5
+    }
+  ]
+}

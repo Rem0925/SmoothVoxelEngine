@@ -1,0 +1,16 @@
+{
+  "name": "Casco de Oro",
+  "requires_crafting_table": true,
+  "result": {
+    "type": "item",
+    "id": 31,
+    "count": 1
+  },
+  "ingredients": [
+    {
+      "type": "item",
+      "id": 6,
+      "count": 5
+    }
+  ]
+}

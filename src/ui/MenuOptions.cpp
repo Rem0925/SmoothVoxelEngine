@@ -18,7 +18,47 @@ namespace {
 
 int active_tab = 0; // 0 = Graficos, 1 = Audio, 2 = Controles
 int dragging_slider = -1;
+int rebinding_idx = -1;
 bool applied_window_state = false;
+
+struct BindingDef {
+    const char* json_key;
+    const char* label;
+    int Config::KeyBindings::*member;
+};
+
+constexpr BindingDef kBindings[] = {
+    { "move_forward",  "Avanzar",       &Config::KeyBindings::move_forward },
+    { "move_back",     "Retroceder",    &Config::KeyBindings::move_back },
+    { "move_left",     "Izquierda",     &Config::KeyBindings::move_left },
+    { "move_right",    "Derecha",       &Config::KeyBindings::move_right },
+    { "jump",          "Saltar / Nadar",&Config::KeyBindings::jump },
+    { "sprint",        "Correr",        &Config::KeyBindings::sprint },
+    { "crouch",        "Agacharse",     &Config::KeyBindings::crouch },
+    { "hammer_mode",   "Modo Martillo", &Config::KeyBindings::hammer_mode },
+    { "inventory",     "Inventario",    &Config::KeyBindings::inventory },
+    { "drop_item",     "Soltar Objeto", &Config::KeyBindings::drop_item },
+    { "zoom",          "Zoom",          &Config::KeyBindings::zoom },
+    { "camera_mode",   "Cambiar Cámara",&Config::KeyBindings::camera_mode },
+    { "chat",          "Abrir Chat",    &Config::KeyBindings::chat },
+    { "debug_overlay", "Info (Debug)",  &Config::KeyBindings::debug_overlay },
+    { "chunk_borders", "Bordes Chunks", &Config::KeyBindings::chunk_borders }
+};
+constexpr int kBindingCount = sizeof(kBindings) / sizeof(kBindings[0]);
+
+int poll_rebind_key() {
+    static constexpr int kModKeys[] = {
+        KEY_LEFT_SHIFT, KEY_RIGHT_SHIFT,
+        KEY_LEFT_CONTROL, KEY_RIGHT_CONTROL,
+        KEY_LEFT_ALT, KEY_RIGHT_ALT
+    };
+    for (int mk : kModKeys) {
+        if (IsKeyPressed(mk)) return mk;
+    }
+    int k = GetKeyPressed();
+    if (k > 0 && k != KEY_ESCAPE) return k;
+    return 0;
+}
 
 const int FPS_PRESETS[] = { 0, 30, 60, 90, 120, 144, 165, 240 };
 constexpr int FPS_PRESET_COUNT = sizeof(FPS_PRESETS) / sizeof(FPS_PRESETS[0]);
@@ -144,18 +184,29 @@ bool draw_slider_int(int id, const char* label, const char* value_str,
     return moved;
 }
 
-void draw_control_row(int x, int y, int w, const char* key_txt, const char* desc_txt) {
-    int badge_w = 124;
+bool draw_rebind_row(int x, int y, int w, const char* key_txt, const char* desc_txt, bool listening) {
+    int badge_w = 114;
     int badge_h = 26;
-    KenneyUI::draw_pixel_box(
-        { (float)x, (float)y, (float)badge_w, (float)badge_h },
-        Color{ 36, 44, 56, 255 }, MenuTheme::col_ink,
-        Color{ 76, 92, 114, 255 }, Color{ 20, 25, 34, 255 }, 2, false
-    );
-    int kw = KenneyUI::measure_text(key_txt, 14.0f, true);
-    KenneyUI::draw_text_shadow(key_txt, (float)(x + (badge_w - kw) / 2), (float)(y + 6), 14.0f, Color{ 246, 218, 118, 255 }, true, 1);
-    KenneyUI::draw_text_shadow(desc_txt, (float)(x + badge_w + 12), (float)(y + 6), 15.0f, Color{ 232, 238, 246, 255 }, false, 1);
+    Rectangle r = { (float)x, (float)y, (float)badge_w, (float)badge_h };
+    Vector2 mouse = GetMousePosition();
+    bool hover = CheckCollisionPointRec(mouse, r);
+
+    Color bg = listening ? Color{ 104, 78, 22, 255 } : (hover ? Color{ 56, 68, 86, 255 } : Color{ 36, 44, 56, 255 });
+    Color hi = listening ? Color{ 246, 212, 92, 255 } : (hover ? Color{ 112, 134, 162, 255 } : Color{ 76, 92, 114, 255 });
+    Color lo = listening ? Color{ 58, 42, 10, 255 } : Color{ 20, 25, 34, 255 };
+    KenneyUI::draw_pixel_box(r, bg, MenuTheme::col_ink, hi, lo, 2, false);
+
+    const char* show_txt = listening ? "Pulsa..." : key_txt;
+    int kw = KenneyUI::measure_text(show_txt, 13.0f, true);
+    Color txt_col = listening ? Color{ 255, 240, 160, 255 } : Color{ 246, 218, 118, 255 };
+    KenneyUI::draw_text_shadow(show_txt, (float)(x + (badge_w - kw) / 2), (float)(y + 6), 13.0f, txt_col, true, 1);
+    KenneyUI::draw_text_shadow(desc_txt, (float)(x + badge_w + 10), (float)(y + 6), 15.0f, Color{ 232, 238, 246, 255 }, false, 1);
     (void)w;
+    if (hover && IsMouseButtonPressed(MOUSE_LEFT_BUTTON)) {
+        AudioManager::get().play(SoundType::UI_CLICK, 0.45f, 0.05f);
+        return true;
+    }
+    return false;
 }
 
 } // namespace
@@ -216,6 +267,17 @@ void MenuOptions::load_settings() {
         if (j.contains("music_volume") && j["music_volume"].is_number()) {
             AudioManager::get().set_music_volume(j["music_volume"].get<float>());
         }
+        if (j.contains("keys") && j["keys"].is_object()) {
+            const auto& kj = j["keys"];
+            for (const auto& b : kBindings) {
+                if (kj.contains(b.json_key) && kj[b.json_key].is_number_integer()) {
+                    int kv = kj[b.json_key].get<int>();
+                    if (kv > 0 && kv != KEY_ESCAPE) {
+                        Config::KEYS.*(b.member) = kv;
+                    }
+                }
+            }
+        }
     } catch (...) {
         // Usar valores por defecto si el JSON estuviese corrupto
     }
@@ -239,8 +301,21 @@ void MenuOptions::save_settings() {
     j["master_volume"]       = AudioManager::get().get_master_volume();
     j["sfx_volume"]          = AudioManager::get().get_sfx_volume();
     j["music_volume"]        = AudioManager::get().get_music_volume();
+    json kj = json::object();
+    for (const auto& b : kBindings) {
+        kj[b.json_key] = Config::KEYS.*(b.member);
+    }
+    j["keys"] = kj;
 
     DatabaseIO::atomic_write_file(SETTINGS_FILE, j.dump(2) + "\n");
+}
+
+bool MenuOptions::is_rebinding() {
+    return rebinding_idx >= 0;
+}
+
+void MenuOptions::cancel_rebind() {
+    rebinding_idx = -1;
 }
 
 void MenuOptions::update(MenuManager& manager) {
@@ -280,14 +355,17 @@ void MenuOptions::draw(MenuManager& manager) {
     if (draw_small_btn("Gráficos", tab_x0, tab_y, tab_w, tab_h, active_tab == 0, 17.0f)) {
         active_tab = 0;
         dragging_slider = -1;
+        rebinding_idx = -1;
     }
     if (draw_small_btn("Audio", tab_x0 + tab_w + tab_gap, tab_y, tab_w, tab_h, active_tab == 1, 17.0f)) {
         active_tab = 1;
         dragging_slider = -1;
+        rebinding_idx = -1;
     }
     if (draw_small_btn("Controles", tab_x0 + (tab_w + tab_gap) * 2, tab_y, tab_w, tab_h, active_tab == 2, 17.0f)) {
         active_tab = 2;
         dragging_slider = -1;
+        rebinding_idx = -1;
     }
 
     int cx = px + 26;
@@ -442,50 +520,64 @@ void MenuOptions::draw(MenuManager& manager) {
         }
     } else {
         // ---- Tarjeta Sensibilidad ----
-        int card1_h = 104;
+        int card1_h = 98;
         draw_section_card(cx, cy, cw, card1_h, "RATÓN Y CÁMARA");
         float sens_pct = (Config::MOUSE_SENSITIVITY - 0.04f) / (0.45f - 0.04f);
         if (draw_slider_float(20, "Sensibilidad del Ratón",
                               TextFormat("%d%%", (int)std::round(sens_pct * 200.0f)),
-                              cx + 18, cy + 40, cw - 36, Config::MOUSE_SENSITIVITY, 0.04f, 0.45f,
+                              cx + 18, cy + 37, cw - 36, Config::MOUSE_SENSITIVITY, 0.04f, 0.45f,
                               "Preciso", "Rápido")) {
             changed = true;
         }
 
-        // ---- Tarjeta Referencia de Teclas ----
-        int card2_y = cy + card1_h + 14;
-        int card2_h = 276;
-        draw_section_card(cx, card2_y, cw, card2_h, "CONTROLES");
+        // ---- Tarjeta Asignación de Teclas ----
+        int card2_y = cy + card1_h + 12;
+        int card2_h = 318;
+        draw_section_card(cx, card2_y, cw, card2_h, "TECLAS (CLIC PARA CAMBIAR, ESC CANCELA)");
 
-        struct KeyItem { const char* k; const char* d; };
-        const KeyItem left_col[] = {
-            { "W A S D",   "Moverse" },
-            { "ESPACIO",   "Saltar / Nadar" },
-            { "SHIFT",     "Correr (Sprint)" },
-            { "CTRL",      "Agacharse" },
-            { "CLIC IZQ",  "Picar / Atacar" },
-            { "CLIC DER",  "Colocar / Usar" },
-            { "C",         "Acercar vista (Zoom)" }
-        };
-        const KeyItem right_col[] = {
-            { "E",         "Abrir Inventario" },
-            { "1-9 / 0",   "Barra Rápida" },
-            { "Q",         "Soltar Objeto" },
-            { "F5",        "Cambiar Cámara" },
-            { "T",         "Abrir Chat" },
-            { "F3 / F9",   "Información / Chunks" },
-            { "ESC",       "Pausa / Volver" }
-        };
+        if (draw_small_btn("Restablecer", cx + cw - 124, card2_y + 4, 112, 22, false, 12.0f)) {
+            Config::KEYS = Config::KeyBindings{};
+            rebinding_idx = -1;
+            changed = true;
+        }
+
+        if (rebinding_idx >= 0 && rebinding_idx < kBindingCount) {
+            int new_key = poll_rebind_key();
+            if (new_key > 0) {
+                int old_key = Config::KEYS.*(kBindings[rebinding_idx].member);
+                for (int i = 0; i < kBindingCount; ++i) {
+                    if (i != rebinding_idx && Config::KEYS.*(kBindings[i].member) == new_key) {
+                        Config::KEYS.*(kBindings[i].member) = old_key;
+                        break;
+                    }
+                }
+                Config::KEYS.*(kBindings[rebinding_idx].member) = new_key;
+                rebinding_idx = -1;
+                changed = true;
+            }
+        }
 
         int col_gap = 20;
         int col_w = (cw - 28 - col_gap) / 2;
         int lx = cx + 14;
         int rx = lx + col_w + col_gap;
-        int ry = card2_y + 42;
-        int row_step = 32;
-        for (int i = 0; i < 7; ++i) {
-            draw_control_row(lx, ry + i * row_step, col_w, left_col[i].k, left_col[i].d);
-            draw_control_row(rx, ry + i * row_step, col_w, right_col[i].k, right_col[i].d);
+        int ry = card2_y + 39;
+        int row_step = 33;
+        int clicked_idx = -1;
+        for (int i = 0; i < kBindingCount; ++i) {
+            int col = i / 8;
+            int row = i % 8;
+            int rx_pos = (col == 0) ? lx : rx;
+            int ry_pos = ry + row * row_step;
+            const char* kname = Config::get_key_name(Config::KEYS.*(kBindings[i].member));
+            if (draw_rebind_row(rx_pos, ry_pos, col_w, kname, kBindings[i].label, rebinding_idx == i)) {
+                clicked_idx = i;
+            }
+        }
+        if (clicked_idx >= 0) {
+            rebinding_idx = (rebinding_idx == clicked_idx) ? -1 : clicked_idx;
+            // Descartar pulsaciones pendientes antes de capturar la nueva tecla
+            while (GetKeyPressed() > 0) {}
         }
     }
 
@@ -501,6 +593,7 @@ void MenuOptions::draw(MenuManager& manager) {
     if (draw_small_btn("Listo", back_x, back_y, back_w, back_h, true, 18.0f)) {
         save_settings();
         dragging_slider = -1;
+        rebinding_idx = -1;
         manager.go_back();
     }
 }

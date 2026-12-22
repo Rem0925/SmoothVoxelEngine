@@ -67,9 +67,16 @@ void World::update(Vector3 player_pos) {
         cached_load_radius = load_radius;
     }
 
-    std::vector<std::shared_ptr<Chunk>> dirty_list;
-    std::vector<std::shared_ptr<Chunk>> upload_candidates;
-    std::vector<std::shared_ptr<Chunk>> fluid_scan_list;
+    update_dirty_list_.clear();
+    update_upload_candidates_.clear();
+    update_fluid_scan_list_.clear();
+    std::vector<std::shared_ptr<Chunk>> unload_to_save;
+    struct UpdateBufGuard {
+        std::vector<std::shared_ptr<Chunk>>& a;
+        std::vector<std::shared_ptr<Chunk>>& b;
+        std::vector<std::shared_ptr<Chunk>>& c;
+        ~UpdateBufGuard() { a.clear(); b.clear(); c.clear(); }
+    } update_guard{ update_dirty_list_, update_upload_candidates_, update_fluid_scan_list_ };
 
     const int sim_r = Config::get_simulation_distance();
     const int sim_r2 = sim_r * sim_r;
@@ -101,8 +108,8 @@ void World::update(Vector3 player_pos) {
                         continue;
                     }
                     it->second->cancelled.store(true, std::memory_order_relaxed);
-                    if (it->second->needs_save) {
-                        it->second->save_to_disk();
+                    if (it->second->needs_save.load(std::memory_order_acquire)) {
+                        unload_to_save.push_back(it->second);
                     }
                     it = chunks.erase(it);
                     unloaded_this_pass++;
@@ -145,10 +152,10 @@ void World::update(Vector3 player_pos) {
             const auto& ch = pair.second;
             if (!ch) continue;
             if (ch->is_dirty.load(std::memory_order_relaxed)) {
-                dirty_list.push_back(ch);
+                update_dirty_list_.push_back(ch);
             }
             if (ch->needs_upload.load(std::memory_order_relaxed)) {
-                upload_candidates.push_back(ch);
+                update_upload_candidates_.push_back(ch);
             }
 
             // Agua siempre simulada cerca del jugador: registrar el agua de los chunks que entran al radio
@@ -157,11 +164,11 @@ void World::update(Vector3 player_pos) {
             int fd2 = fdx * fdx + fdz * fdz;
             bool scanned = ch->fluid_scanned.load(std::memory_order_relaxed);
             if (!scanned) {
-                if (fd2 <= sim_r2 && fluid_scan_list.size() < 8 &&
+                if (fd2 <= sim_r2 && update_fluid_scan_list_.size() < 8 &&
                     ch->is_ready.load(std::memory_order_relaxed) &&
                     chunk_settled(ch->cx + 1, ch->cz) && chunk_settled(ch->cx - 1, ch->cz) &&
                     chunk_settled(ch->cx, ch->cz + 1) && chunk_settled(ch->cx, ch->cz - 1)) {
-                    fluid_scan_list.push_back(ch);
+                    update_fluid_scan_list_.push_back(ch);
                 }
             } else if (fd2 > sim_release_r2) {
                 ch->fluid_scanned.store(false, std::memory_order_relaxed);
@@ -169,20 +176,25 @@ void World::update(Vector3 player_pos) {
         }
     }
 
-    for (auto& ch : fluid_scan_list) {
+    for (auto& ch : unload_to_save) {
+        ch->save_to_disk();
+    }
+    unload_to_save.clear();
+
+    for (auto& ch : update_fluid_scan_list_) {
         if (fluid_sim.activate_chunk_water(ch.get())) {
             ch->fluid_scanned.store(true, std::memory_order_relaxed);
         }
     }
 
-    for (auto& ch : dirty_list) {
+    for (auto& ch : update_dirty_list_) {
         if (ch->is_dirty.exchange(false)) {
             ch->rebuild_mesh(ch->water_only_rebuild.exchange(false));
         }
     }
 
-    if (!upload_candidates.empty()) {
-        std::sort(upload_candidates.begin(), upload_candidates.end(),
+    if (!update_upload_candidates_.empty()) {
+        std::sort(update_upload_candidates_.begin(), update_upload_candidates_.end(),
             [pcx, pcz](const std::shared_ptr<Chunk>& a, const std::shared_ptr<Chunk>& b) {
                 bool ua = a->urgent_upload.load(std::memory_order_relaxed);
                 bool ub = b->urgent_upload.load(std::memory_order_relaxed);
@@ -194,7 +206,7 @@ void World::update(Vector3 player_pos) {
 
         int chunk_budget = 4;
         double upload_start = GetTime();
-        for (auto& ch : upload_candidates) {
+        for (auto& ch : update_upload_candidates_) {
             bool is_urgent = ch->urgent_upload.load(std::memory_order_relaxed);
             if (!is_urgent && (chunk_budget <= 0 || (GetTime() - upload_start) >= 0.00075)) {
                 break;
@@ -356,23 +368,17 @@ void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode, floa
     const int grid_r = Config::RENDER_DISTANCE + 2;
     const int grid_w = 2 * grid_r + 1;
 
-    struct VisChunk {
-        Chunk* c;
-        float dist_sq;
-        float dx_abs;
-        float dz_abs;
-        float x0, x1, z0, z1;
-        int gx, gz;
-        uint8_t sub_mask;
-    };
-
-    std::vector<std::shared_ptr<Chunk>> snapshot_refs;
-    std::vector<Chunk*> grid_chunks(static_cast<size_t>(grid_w * grid_w), nullptr);
-    std::vector<VisChunk> visible;
+    draw_snapshot_refs_.clear();
+    draw_visible_.clear();
+    draw_grid_chunks_.assign(static_cast<size_t>(grid_w * grid_w), nullptr);
+    struct DrawRefsGuard {
+        std::vector<std::shared_ptr<Chunk>>& refs;
+        ~DrawRefsGuard() { refs.clear(); }
+    } draw_refs_guard{ draw_snapshot_refs_ };
     {
         std::lock_guard<std::mutex> lock(chunks_mutex);
-        snapshot_refs.reserve(chunks.size());
-        visible.reserve(chunks.size());
+        draw_snapshot_refs_.reserve(chunks.size());
+        draw_visible_.reserve(chunks.size());
         for (auto& [key, chunk] : chunks) {
             if (!chunk || !chunk->is_ready.load(std::memory_order_relaxed)) continue;
             if (!chunk->gpu_solid.vao && !chunk->gpu_plants.vao && !chunk->gpu_trans.vao && !chunk->gpu_water.vao) continue;
@@ -380,7 +386,7 @@ void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode, floa
             int gx = chunk->cx - cam_cx + grid_r;
             int gz = chunk->cz - cam_cz + grid_r;
             if (gx >= 0 && gx < grid_w && gz >= 0 && gz < grid_w) {
-                grid_chunks[static_cast<size_t>(gz * grid_w + gx)] = chunk.get();
+                draw_grid_chunks_[static_cast<size_t>(gz * grid_w + gx)] = chunk.get();
             }
 
             float x0 = static_cast<float>(chunk->cx * Config::CHUNK_SIZE);
@@ -397,8 +403,8 @@ void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode, floa
             if (max_y <= min_y) continue;
             if (!is_aabb_in_frustum(frustum, x0, min_y, z0, x1, max_y, z1)) continue;
 
-            snapshot_refs.push_back(chunk);
-            visible.push_back({ chunk.get(), dist_sq, std::abs(dx), std::abs(dz), x0, x1, z0, z1, gx, gz, 0xFFu });
+            draw_snapshot_refs_.push_back(chunk);
+            draw_visible_.push_back({ chunk.get(), dist_sq, std::abs(dx), std::abs(dz), x0, x1, z0, z1, gx, gz, 0xFFu });
         }
     }
 
@@ -406,18 +412,12 @@ void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode, floa
     bool noclip_inside_rock = spectator_mode &&
                               (sample_density_trilinear(camera.position.x, camera.position.y, camera.position.z) >= Config::ISO_SURFACE);
 
-    std::vector<uint8_t> vis_sub_mask(static_cast<size_t>(grid_w * grid_w), noclip_inside_rock ? 0xFFu : 0x00u);
+    draw_vis_sub_mask_.assign(static_cast<size_t>(grid_w * grid_w), noclip_inside_rock ? 0xFFu : 0x00u);
 
     if (!noclip_inside_rock) {
-        std::vector<uint8_t> entered_faces(static_cast<size_t>(grid_w * grid_w * Config::NUM_SUBCHUNKS), 0);
-        struct BfsNode {
-            int16_t gx, gz;
-            uint8_t sy;
-            uint8_t entry_face;     // 255 = raiz
-            uint8_t horiz_dir_mask; // bit0=-X, bit1=+X, bit2=-Z, bit3=+Z
-        };
-        std::vector<BfsNode> queue;
-        queue.reserve(visible.size() * 3 + 32);
+        draw_entered_faces_.assign(static_cast<size_t>(grid_w * grid_w * Config::NUM_SUBCHUNKS), 0);
+        draw_bfs_queue_.clear();
+        draw_bfs_queue_.reserve(draw_visible_.size() * 3 + 32);
 
         auto cell_idx = [&](int gx, int gz, int sy) -> size_t {
             return static_cast<size_t>((gz * grid_w + gx) * Config::NUM_SUBCHUNKS + sy);
@@ -433,23 +433,23 @@ void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode, floa
         for (int gz = std::max(0, grid_r - 1); gz <= std::min(grid_w - 1, grid_r + 1); ++gz) {
             for (int gx = std::max(0, grid_r - 1); gx <= std::min(grid_w - 1, grid_r + 1); ++gx) {
                 for (int sy = sy_lo; sy <= sy_hi; ++sy) {
-                    vis_sub_mask[static_cast<size_t>(gz * grid_w + gx)] |= static_cast<uint8_t>(1u << sy);
+                    draw_vis_sub_mask_[static_cast<size_t>(gz * grid_w + gx)] |= static_cast<uint8_t>(1u << sy);
                 }
             }
         }
 
         if (cam_sy >= 0 && cam_sy < Config::NUM_SUBCHUNKS) {
-            queue.push_back({ static_cast<int16_t>(grid_r), static_cast<int16_t>(grid_r), static_cast<uint8_t>(cam_sy), 255, 0 });
-            entered_faces[cell_idx(grid_r, grid_r, cam_sy)] = 0x3Fu;
+            draw_bfs_queue_.push_back({ static_cast<int16_t>(grid_r), static_cast<int16_t>(grid_r), static_cast<uint8_t>(cam_sy), 255, 0 });
+            draw_entered_faces_[cell_idx(grid_r, grid_r, cam_sy)] = 0x3Fu;
         } else {
             uint8_t seed_sy = (cam_sy >= Config::NUM_SUBCHUNKS) ? static_cast<uint8_t>(Config::NUM_SUBCHUNKS - 1) : 0;
             uint8_t seed_entry = (cam_sy >= Config::NUM_SUBCHUNKS) ? 3 : 2;
-            for (const VisChunk& v : visible) {
+            for (const VisChunk& v : draw_visible_) {
                 if (v.gx < 0 || v.gx >= grid_w || v.gz < 0 || v.gz >= grid_w) continue;
                 size_t ci = cell_idx(v.gx, v.gz, seed_sy);
-                if (!(entered_faces[ci] & (1u << seed_entry))) {
-                    entered_faces[ci] |= static_cast<uint8_t>(1u << seed_entry);
-                    queue.push_back({ static_cast<int16_t>(v.gx), static_cast<int16_t>(v.gz), seed_sy, seed_entry, 0 });
+                if (!(draw_entered_faces_[ci] & (1u << seed_entry))) {
+                    draw_entered_faces_[ci] |= static_cast<uint8_t>(1u << seed_entry);
+                    draw_bfs_queue_.push_back({ static_cast<int16_t>(v.gx), static_cast<int16_t>(v.gz), seed_sy, seed_entry, 0 });
                 }
             }
         }
@@ -461,11 +461,11 @@ void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode, floa
         static constexpr uint8_t ADD_HORIZ_BIT[6] = { 1, 2, 0, 0, 4, 8 };
 
         size_t head = 0;
-        while (head < queue.size()) {
-            BfsNode cur = queue[head++];
-            vis_sub_mask[static_cast<size_t>(cur.gz * grid_w + cur.gx)] |= static_cast<uint8_t>(1u << cur.sy);
+        while (head < draw_bfs_queue_.size()) {
+            BfsNode cur = draw_bfs_queue_[head++];
+            draw_vis_sub_mask_[static_cast<size_t>(cur.gz * grid_w + cur.gx)] |= static_cast<uint8_t>(1u << cur.sy);
 
-            Chunk* ch = grid_chunks[static_cast<size_t>(cur.gz * grid_w + cur.gx)];
+            Chunk* ch = draw_grid_chunks_[static_cast<size_t>(cur.gz * grid_w + cur.gx)];
             uint16_t vg = ch ? ch->subchunk_vis_graph[cur.sy].load(std::memory_order_relaxed) : 0xFFFFu;
 
             for (uint8_t ef = 0; ef < 6; ++ef) {
@@ -496,10 +496,10 @@ void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode, floa
 
                 uint8_t opp = ef ^ 1u;
                 size_t ni = cell_idx(ngx, ngz, nsy);
-                if (!(entered_faces[ni] & (1u << opp))) {
-                    entered_faces[ni] |= static_cast<uint8_t>(1u << opp);
+                if (!(draw_entered_faces_[ni] & (1u << opp))) {
+                    draw_entered_faces_[ni] |= static_cast<uint8_t>(1u << opp);
                     uint8_t nhmask = cur.horiz_dir_mask | ADD_HORIZ_BIT[ef];
-                    queue.push_back({ static_cast<int16_t>(ngx), static_cast<int16_t>(ngz), static_cast<uint8_t>(nsy), opp, nhmask });
+                    draw_bfs_queue_.push_back({ static_cast<int16_t>(ngx), static_cast<int16_t>(ngz), static_cast<uint8_t>(nsy), opp, nhmask });
                 }
             }
         }
@@ -507,9 +507,9 @@ void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode, floa
 
     int vis_sub_count = 0;
     int culled_sub_count = 0;
-    for (VisChunk& v : visible) {
+    for (VisChunk& v : draw_visible_) {
         uint8_t mask = (v.gx >= 0 && v.gx < grid_w && v.gz >= 0 && v.gz < grid_w)
-            ? vis_sub_mask[static_cast<size_t>(v.gz * grid_w + v.gx)]
+            ? draw_vis_sub_mask_[static_cast<size_t>(v.gz * grid_w + v.gx)]
             : 0xFFu;
         uint8_t frustum_sub = 0;
         for (int s = 0; s < Config::NUM_SUBCHUNKS; ++s) {
@@ -527,7 +527,7 @@ void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode, floa
     }
 
     // Ordenar de frente hacia atrás para maximizar Early-Z / Hi-Z en la GPU
-    std::sort(visible.begin(), visible.end(), [](const VisChunk& a, const VisChunk& b) {
+    std::sort(draw_visible_.begin(), draw_visible_.end(), [](const VisChunk& a, const VisChunk& b) {
         return a.dist_sq < b.dist_sq;
     });
 
@@ -538,9 +538,9 @@ void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode, floa
     rlEnableDepthMask();
     rlEnableBackfaceCulling();
     bind_pass_material(mat_solid, matMVP, WHITE);
-    for (const VisChunk& v : visible) {
+    for (const VisChunk& v : draw_visible_) {
         const GpuChunkBuf& b = v.c->gpu_solid;
-        if (b.vao != 0 && v.sub_mask != 0 && is_aabb_in_frustum(frustum, v.x0, b.min_y, v.z0, v.x1, b.max_y, v.z1)) {
+        if (b.vao != 0 && (v.sub_mask & b.occupied_mask) != 0) {
             emit_gpu_buf_masked(b, v.sub_mask, draw_calls);
         }
     }
@@ -562,10 +562,9 @@ void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode, floa
     float near_trans_sq = near_trans * near_trans;
 
     rlDisableBackfaceCulling();
-    for (const VisChunk& v : visible) {
+    for (const VisChunk& v : draw_visible_) {
         const GpuChunkBuf& bp = v.c->gpu_plants;
-        if (bp.vao != 0 && v.sub_mask != 0 && v.dx_abs <= plants_dist && v.dz_abs <= plants_dist &&
-            is_aabb_in_frustum(frustum, v.x0, bp.min_y, v.z0, v.x1, bp.max_y, v.z1)) {
+        if (bp.vao != 0 && v.dx_abs <= plants_dist && v.dz_abs <= plants_dist && (v.sub_mask & bp.occupied_mask) != 0) {
             emit_gpu_buf_masked(bp, v.sub_mask, draw_calls);
         }
     }
@@ -573,43 +572,39 @@ void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode, floa
     plant_pass_flag = 0;
     if (is_plant_pass_loc >= 0) rlSetUniform(is_plant_pass_loc, &plant_pass_flag, SHADER_UNIFORM_INT, 1);
 
-    size_t first_far_idx = visible.size();
-    for (size_t i = 0; i < visible.size(); ++i) {
-        const VisChunk& v = visible[i];
+    size_t first_far_idx = draw_visible_.size();
+    for (size_t i = 0; i < draw_visible_.size(); ++i) {
+        const VisChunk& v = draw_visible_[i];
         if (v.dist_sq >= near_trans_sq) {
             first_far_idx = i;
             break;
         }
         const GpuChunkBuf& bt = v.c->gpu_trans;
-        if (bt.vao != 0 && v.sub_mask != 0 && is_aabb_in_frustum(frustum, v.x0, bt.min_y, v.z0, v.x1, bt.max_y, v.z1)) {
+        if (bt.vao != 0 && (v.sub_mask & bt.occupied_mask) != 0) {
             emit_gpu_buf_masked(bt, v.sub_mask, draw_calls);
         }
     }
 
     rlEnableBackfaceCulling();
-    for (size_t i = first_far_idx; i < visible.size(); ++i) {
-        const VisChunk& v = visible[i];
+    for (size_t i = first_far_idx; i < draw_visible_.size(); ++i) {
+        const VisChunk& v = draw_visible_[i];
         const GpuChunkBuf& bt = v.c->gpu_trans;
-        if (bt.vao != 0 && v.sub_mask != 0 && is_aabb_in_frustum(frustum, v.x0, bt.min_y, v.z0, v.x1, bt.max_y, v.z1)) {
+        if (bt.vao != 0 && (v.sub_mask & bt.occupied_mask) != 0) {
             emit_gpu_buf_masked(bt, v.sub_mask, draw_calls);
         }
     }
 
     // Pass 3: Blended transparent geometry (Water Depth Pre-pass + Color Pass)
-    struct WaterDrawItem {
-        Chunk* c;
-        uint8_t sub_mask;
-    };
-    std::vector<WaterDrawItem> water_chunks;
-    water_chunks.reserve(visible.size() / 2 + 8);
-    for (const VisChunk& v : visible) {
+    draw_water_chunks_.clear();
+    draw_water_chunks_.reserve(draw_visible_.size() / 2 + 8);
+    for (const VisChunk& v : draw_visible_) {
         const GpuChunkBuf& bw = v.c->gpu_water;
-        if (bw.vao != 0 && v.sub_mask != 0 && is_aabb_in_frustum(frustum, v.x0, bw.min_y, v.z0, v.x1, bw.max_y, v.z1)) {
-            water_chunks.push_back({ v.c, v.sub_mask });
+        if (bw.vao != 0 && (v.sub_mask & bw.occupied_mask) != 0) {
+            draw_water_chunks_.push_back({ v.c, v.sub_mask });
         }
     }
 
-    if (!water_chunks.empty()) {
+    if (!draw_water_chunks_.empty()) {
         if (cam_underwater) {
             rlDisableBackfaceCulling();
         } else {
@@ -622,7 +617,7 @@ void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode, floa
         glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
         Material& water_depth_mat = (mat_water_depth.shader.id != 0) ? mat_water_depth : mat_water;
         bind_pass_material(water_depth_mat, matMVP, WHITE);
-        for (const WaterDrawItem& item : water_chunks) {
+        for (const WaterDrawItem& item : draw_water_chunks_) {
             emit_gpu_buf_masked(item.c->gpu_water, item.sub_mask, draw_calls);
         }
 
@@ -631,7 +626,7 @@ void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode, floa
         rlDisableDepthMask();
         glDepthFunc(GL_LEQUAL);
         bind_pass_material(mat_water, matMVP, mat_water.maps[MATERIAL_MAP_DIFFUSE].color);
-        for (const WaterDrawItem& item : water_chunks) {
+        for (const WaterDrawItem& item : draw_water_chunks_) {
             emit_gpu_buf_masked(item.c->gpu_water, item.sub_mask, draw_calls);
         }
     }
@@ -648,10 +643,28 @@ void World::draw(Camera3D camera, bool cam_underwater, bool spectator_mode, floa
     rlEnableBackfaceCulling();
     rlSetCullFace(RL_CULL_FACE_BACK);
 
-    last_visible_chunks = static_cast<int>(visible.size());
+    last_visible_chunks = static_cast<int>(draw_visible_.size());
     last_draw_calls = draw_calls;
     last_visible_subchunks = vis_sub_count;
     last_culled_subchunks = culled_sub_count;
+}
+
+void World::get_neighbors_3x3(int cx, int cz, std::shared_ptr<Chunk> out[3][3]) {
+    std::lock_guard<std::mutex> lock(chunks_mutex);
+    for (int dx = -1; dx <= 1; ++dx) {
+        for (int dz = -1; dz <= 1; ++dz) {
+            if (dx == 0 && dz == 0) {
+                out[1][1].reset();
+                continue;
+            }
+            auto it = chunks.find(std::make_pair(cx + dx, cz + dz));
+            if (it != chunks.end() && it->second && it->second->is_ready.load(std::memory_order_relaxed) && !it->second->voxels.empty()) {
+                out[dx + 1][dz + 1] = it->second;
+            } else {
+                out[dx + 1][dz + 1].reset();
+            }
+        }
+    }
 }
 
 void World::save_all() {

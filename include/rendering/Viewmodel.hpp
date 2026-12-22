@@ -1,5 +1,6 @@
 #pragma once
 #include <raylib.h>
+#include <cstdint>
 #include <string>
 
 class UI;
@@ -101,6 +102,32 @@ void DrawChestMini3D(
     const Config::BlockType& bt,
     float total_scale,
     Color tint
+);
+
+void DrawNaturalBlockMini3D(
+    Texture2D spritesheet_tiles,
+    uint8_t block_id,
+    const Config::BlockType& bt,
+    float scale,
+    float light,
+    bool directional_shade = true
+);
+
+void PrebakeNaturalBlockIcons(Texture2D spritesheet_tiles);
+bool GetPrebakedBlockIconUV(uint8_t block_id, Texture2D& out_tex, Rectangle& out_src);
+Texture2D GetArmorSlotSilhouettesTex();
+
+void UpdateInventoryPlayerPreview(
+    Rectangle box,
+    Vector2 mouse_pos,
+    UI& ui,
+    Texture2D spritesheet_tiles,
+    Texture2D spritesheet_items,
+    Texture2D palette_lut = { 0 }
+);
+
+void DrawInventoryPlayerPreview(
+    Rectangle box
 );
 
 void ReloadPlayerSkinTexture();

@@ -1,0 +1,16 @@
+{
+  "name": "Pechera de Plata",
+  "requires_crafting_table": true,
+  "result": {
+    "type": "item",
+    "id": 28,
+    "count": 1
+  },
+  "ingredients": [
+    {
+      "type": "item",
+      "id": 5,
+      "count": 8
+    }
+  ]
+}

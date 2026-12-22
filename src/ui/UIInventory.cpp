@@ -43,7 +43,7 @@ void UI::cancel_drag() {
                 } else {
                     if (drag_item.id == 254) {
                         int iid = resolve_item_id(drag_item);
-                        if (iid >= 0) add_item((uint8_t)iid, drag_item.count);
+                        if (iid >= 0) add_item((uint8_t)iid, drag_item.count, drag_item.durability);
                     } else if (drag_item.id == 253) {
                         int mid = resolve_mob_spawn_id(drag_item);
                         if (mid >= 0) add_mob_spawn(mid, drag_item.count);
@@ -54,10 +54,20 @@ void UI::cancel_drag() {
             } else if (drag_source_type == 7) {
                 trash_slot.is_tool = false;
                 trash_slot.item = drag_item;
+            } else if (drag_source_type == 8 && drag_source_idx >= 0 && drag_source_idx < (int)Config::ARMOR_SLOT_COUNT &&
+                       !armor_slots[drag_source_idx].equipped && drag_item.id == 254) {
+                int iid = resolve_item_id(drag_item);
+                const Config::ArmorInfo* info = (iid >= 0) ? Config::get_armor_info_by_item((uint8_t)iid) : nullptr;
+                if (info && (int)info->slot == drag_source_idx) {
+                    int dur = (drag_item.durability > 0) ? std::min(drag_item.durability, info->durability) : info->durability;
+                    armor_slots[drag_source_idx] = { true, info->slot, info->tier, dur, info->durability };
+                } else if (iid >= 0) {
+                    add_item((uint8_t)iid, drag_item.count, drag_item.durability);
+                }
             } else {
                 if (drag_item.id == 254) {
                     int iid = resolve_item_id(drag_item);
-                    if (iid >= 0) add_item((uint8_t)iid, drag_item.count);
+                    if (iid >= 0) add_item((uint8_t)iid, drag_item.count, drag_item.durability);
                 } else if (drag_item.id == 253) {
                     int mid = resolve_mob_spawn_id(drag_item);
                     if (mid >= 0) add_mob_spawn(mid, drag_item.count);
@@ -170,10 +180,129 @@ void UI::add_resource(uint8_t block_type, int count) {
     }
 }
 
-void UI::add_item(uint8_t item_id, int count) {
+void UI::clear_armor_slots() {
+    for (int i = 0; i < (int)Config::ARMOR_SLOT_COUNT; ++i) {
+        armor_slots[i] = { false, static_cast<Config::ArmorSlotType>(i), Config::ARMOR_LEATHER, 0, 0 };
+    }
+}
+
+int UI::get_total_armor_defense() const {
+    int total = 0;
+    for (const auto& a : armor_slots) {
+        if (!a.equipped || a.durability_current <= 0) continue;
+        if (const auto* info = Config::get_armor_info(a.slot, a.tier)) {
+            total += info->defense;
+        }
+    }
+    return std::min(20, total);
+}
+
+std::vector<std::string> UI::damage_equipped_armor(int raw_damage) {
+    std::vector<std::string> broken;
+    if (raw_damage <= 0) return broken;
+    int wear = std::max(1, raw_damage / 4);
+    for (int i = 0; i < (int)Config::ARMOR_SLOT_COUNT; ++i) {
+        auto& a = armor_slots[i];
+        if (!a.equipped) continue;
+        a.durability_current -= wear;
+        if (a.durability_current <= 0) {
+            std::string name = "Armadura";
+            if (const auto* info = Config::get_armor_info(a.slot, a.tier)) {
+                if (Config::ITEMS.count(info->item_id)) name = Config::ITEMS.at(info->item_id).name;
+            }
+            broken.push_back(name);
+            a = { false, static_cast<Config::ArmorSlotType>(i), Config::ARMOR_LEATHER, 0, 0 };
+        }
+    }
+    return broken;
+}
+
+bool UI::equip_armor_from_slot(InventorySlot& src) {
+    if (src.count <= 0 || src.id != 254) return false;
+    int iid = resolve_item_id(src);
+    if (iid < 0) return false;
+    const Config::ArmorInfo* info = Config::get_armor_info_by_item((uint8_t)iid);
+    if (!info) return false;
+
+    int sidx = static_cast<int>(info->slot);
+    if (sidx < 0 || sidx >= (int)Config::ARMOR_SLOT_COUNT) return false;
+
+    int new_dur = (src.durability > 0) ? std::min(src.durability, info->durability) : info->durability;
+    ArmorSlot prev = armor_slots[sidx];
+    armor_slots[sidx] = { true, info->slot, info->tier, new_dur, info->durability };
+
+    if (prev.equipped && prev.durability_current > 0) {
+        if (const auto* prev_info = Config::get_armor_info(prev.slot, prev.tier)) {
+            std::string prev_name = Config::ITEMS.count(prev_info->item_id) ? Config::ITEMS.at(prev_info->item_id).name : "Armadura";
+            if (src.count == 1) {
+                src = { 254, prev_name, 1, prev.durability_current };
+            } else {
+                src.count -= 1;
+                add_item(prev_info->item_id, 1, prev.durability_current);
+            }
+            return true;
+        }
+    }
+
+    src.count -= 1;
+    if (src.count <= 0) {
+        src = { AIR, "", 0, -1 };
+    }
+    return true;
+}
+
+bool UI::unequip_armor_slot(int slot_idx) {
+    if (slot_idx < 0 || slot_idx >= (int)Config::ARMOR_SLOT_COUNT) return false;
+    auto& a = armor_slots[slot_idx];
+    if (!a.equipped) return false;
+    const Config::ArmorInfo* info = Config::get_armor_info(a.slot, a.tier);
+    if (!info || !Config::ITEMS.count(info->item_id)) {
+        a = { false, static_cast<Config::ArmorSlotType>(slot_idx), Config::ARMOR_LEATHER, 0, 0 };
+        return true;
+    }
+
+    std::string iname = Config::ITEMS.at(info->item_id).name;
+    for (int i = 1; i < 10; ++i) {
+        if (slots[i].count == 0) {
+            slots[i] = { 254, iname, 1, a.durability_current > 0 ? a.durability_current : info->durability };
+            a = { false, static_cast<Config::ArmorSlotType>(slot_idx), Config::ARMOR_LEATHER, 0, 0 };
+            return true;
+        }
+    }
+    for (size_t i = 0; i < storage.size(); ++i) {
+        if (storage[i].count == 0) {
+            storage[i] = { 254, iname, 1, a.durability_current > 0 ? a.durability_current : info->durability };
+            a = { false, static_cast<Config::ArmorSlotType>(slot_idx), Config::ARMOR_LEATHER, 0, 0 };
+            return true;
+        }
+    }
+    return false;
+}
+
+void UI::add_item(uint8_t item_id, int count, int durability) {
     if (count <= 0 || !Config::ITEMS.count(item_id)) return;
     std::string iname = Config::ITEMS.at(item_id).name;
-    
+
+    if (const Config::ArmorInfo* ainfo = Config::get_armor_info_by_item(item_id)) {
+        int dur = (durability > 0) ? std::min(durability, ainfo->durability) : ainfo->durability;
+        for (int n = 0; n < count; ++n) {
+            bool placed = false;
+            for (int i = 1; i < 10 && !placed; ++i) {
+                if (slots[i].count == 0) {
+                    slots[i] = { 254, iname, 1, dur };
+                    placed = true;
+                }
+            }
+            for (size_t i = 0; i < storage.size() && !placed; ++i) {
+                if (storage[i].count == 0) {
+                    storage[i] = { 254, iname, 1, dur };
+                    placed = true;
+                }
+            }
+        }
+        return;
+    }
+
     for (int i = 1; i < 10; i++) {
         if (slots[i].id == 254 && slots[i].name == iname && slots[i].count < 64) {
             int space = 64 - slots[i].count;
@@ -195,7 +324,7 @@ void UI::add_item(uint8_t item_id, int count) {
     for (int i = 1; i < 10; i++) {
         if (slots[i].count == 0) {
             int add = std::min(64, count);
-            slots[i] = { 254, iname, add };
+            slots[i] = { 254, iname, add, -1 };
             count -= add;
             if (count <= 0) return;
         }
@@ -203,7 +332,7 @@ void UI::add_item(uint8_t item_id, int count) {
     for (size_t i = 0; i < storage.size(); i++) {
         if (storage[i].count == 0) {
             int add = std::min(64, count);
-            storage[i] = { 254, iname, add };
+            storage[i] = { 254, iname, add, -1 };
             count -= add;
             if (count <= 0) return;
         }
@@ -311,6 +440,7 @@ void UI::clear_all_items() {
         s = { Config::AIR, "", 0 };
     }
     tool_inventory.clear();
+    clear_armor_slots();
     selected_tool_idx = -1;
     trash_slot = ChestSlot();
     cancel_drag();
@@ -507,6 +637,18 @@ std::string UI::build_slot_tooltip(const InventorySlot& s) const {
             out += "\nClic Izq en el mundo para invocar";
         }
         return out;
+    }
+    if (s.id == 254) {
+        int iid = resolve_item_id(s);
+        if (iid >= 0) {
+            if (const Config::ArmorInfo* ainfo = Config::get_armor_info_by_item((uint8_t)iid)) {
+                int cur_dur = (s.durability > 0) ? std::min(s.durability, ainfo->durability) : ainfo->durability;
+                out = s.name;
+                out += TextFormat("\nDefensa: +%d  |  Durabilidad: %d / %d", ainfo->defense, cur_dur, ainfo->durability);
+                out += "\n[Clic Der. en mano / Shift+Clic: Equipar]";
+                return out;
+            }
+        }
     }
     int heal = get_slot_heal_amount(s);
     if (heal > 0) {

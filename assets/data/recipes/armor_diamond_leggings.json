@@ -1,0 +1,16 @@
+{
+  "name": "Grebas de Diamante",
+  "requires_crafting_table": true,
+  "result": {
+    "type": "item",
+    "id": 37,
+    "count": 1
+  },
+  "ingredients": [
+    {
+      "type": "item",
+      "id": 7,
+      "count": 7
+    }
+  ]
+}

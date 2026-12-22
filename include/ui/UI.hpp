@@ -1,5 +1,6 @@
 #pragma once
 #include <raylib.h>
+#include <array>
 #include <vector>
 #include <string>
 #include <map>
@@ -10,6 +11,15 @@ struct InventorySlot {
     uint8_t id = Config::AIR;
     std::string name = "";
     int count = 0;
+    int durability = -1; // >= 0 para armaduras no equipadas
+};
+
+struct ArmorSlot {
+    bool equipped = false;
+    Config::ArmorSlotType slot = Config::ARMOR_HELMET;
+    Config::ArmorTier tier = Config::ARMOR_LEATHER;
+    int durability_current = 0;
+    int durability_max = 0;
 };
 
 struct ToolSlot {
@@ -54,11 +64,12 @@ public:
     std::vector<InventorySlot> slots;        // 10 slots: [0]=tool, [1-9]=blocks
     std::vector<InventorySlot> storage;      // 27 slots: almacenamiento extra (9x3)
     std::vector<ToolSlot> tool_inventory;    // herramientas poseídas (prioridad)
+    std::array<ArmorSlot, Config::ARMOR_SLOT_COUNT> armor_slots; // casco, pechera, grebas, botas
     int selected_slot = 0;
     int selected_tool_idx = 0;               // indice en tool_inventory para slot 0
     int hammer_mode = 0;                     // Martillo: 0 = Aplanar, 1 = Densidad / Suavizar
     bool creative_mode = false;              // Modo Creativo (estilo Minecraft)
-    bool creative_catalog_open = false;      // Bedrock: true = menu bloques/items/mobs + hotbar; false = inventario completo
+    int inventory_tab = 0;                   // 0=Inventario, 1=Armadura y Equipo, 2=Catalogo Creativo (solo creativo)
     bool is_open = false;
     bool hide_crosshair = false;
     UIMode mode = UI_MODE_CLOSED;
@@ -76,7 +87,7 @@ public:
     InventorySlot drag_item;                 // item/bloque siendo arrastrado
     ToolSlot drag_tool;                      // herramienta siendo arrastrada
     bool dragging_tool = false;              // true si arrastramos herramienta
-    int drag_source_type = -1;               // 0=hotbar, 1=tool_inv, 2=storage, 3=chest, 4=furnace_input, 5=furnace_fuel, 6=furnace_output, 7=papelera
+    int drag_source_type = -1;               // 0=hotbar, 1=tool_inv, 2=storage, 3=chest, 4=furnace_input, 5=furnace_fuel, 6=furnace_output, 7=papelera, 8=armor
     int drag_source_idx = -1;                // indice del slot origen
 
     // Papelera: guarda el ultimo item descartado; se borra al colocar otro encima
@@ -140,9 +151,16 @@ public:
     void cycle_tool(int direction);     // rueda del mouse en slot 0
     void cycle_block(int direction);    // rueda del mouse en slots 1-9
 
+    // Armaduras
+    int get_total_armor_defense() const;
+    std::vector<std::string> damage_equipped_armor(int raw_damage);
+    bool equip_armor_from_slot(InventorySlot& src);
+    bool unequip_armor_slot(int slot_idx);
+    void clear_armor_slots();
+
     // Bloques/Items/Huevos de Mobs
     void add_resource(uint8_t block_type, int count = 1);
-    void add_item(uint8_t item_id, int count = 1);
+    void add_item(uint8_t item_id, int count = 1, int durability = -1);
     void add_mob_spawn(int mob_def_idx, int count = 1);
     bool has_item(uint8_t item_id, int count = 1) const;
     int count_item(uint8_t item_id) const;
@@ -175,6 +193,7 @@ private:
     void draw_creative_catalog_panel(int cat_x, int cat_y, int cat_w, int cat_h, int mouse_x, int mouse_y, bool is_l_click, bool is_r_click, bool is_shift);
     void draw_trash_slot(int trash_x, int trash_y, int slot_size, int mouse_x, int mouse_y, bool is_l_click);
     void draw_hotbar_row_section(int px, int hb_y, int mouse_x, int mouse_y, bool is_l_click, bool is_r_click, bool is_shift);
+    void draw_armor_column(int ax, int ay, int mouse_x, int mouse_y, bool is_l_click, bool show_def_label = false);
     void draw_crafting_table_panel();
     void draw_chest_panel();
     void draw_furnace_panel();

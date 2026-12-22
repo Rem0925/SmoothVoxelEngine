@@ -1,0 +1,16 @@
+{
+  "name": "Pechera de Diamante",
+  "requires_crafting_table": true,
+  "result": {
+    "type": "item",
+    "id": 36,
+    "count": 1
+  },
+  "ingredients": [
+    {
+      "type": "item",
+      "id": 7,
+      "count": 8
+    }
+  ]
+}

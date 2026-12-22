@@ -18,7 +18,9 @@
 #include <raymath.h>
 #include <cmath>
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
+#include <unordered_map>
 #include <vector>
 
 using namespace Config;
@@ -26,6 +28,7 @@ using namespace Config;
 static void DrawFenceBoxHelper(float x0, float y0, float z0, float x1, float y1, float z1,
                                int side_tx, int side_ty, int top_tx, int top_ty, Color tint);
 static const ArticulatedModel* GetPlayerArticulatedModel();
+static const ArticulatedModel* GetArmorArticulatedModel(Config::ArmorTier tier);
 
 // Computes draw_tool / draw_item origin so a chosen local sprite anchor lands at grip_target after Rx*Ry*Rz
 static Vector3 SolveGripPosition(Vector3 grip_target, Vector3 anchor_uv, Vector3 rot_deg, Vector3 scale) {
@@ -440,6 +443,13 @@ void DrawFirstPersonViewmodel(
                 rlTranslatef(0.030f, 0.035f, -0.19f);
                 rlRotatef(-90.0f, 1.0f, 0.0f, 0.0f);
                 ArticulatedMeshLoader::draw_part_scaled_axes(*fp_arm, light, Vector3{ 0.76f, 0.64f, 0.76f });
+                if (ui.armor_slots[Config::ARMOR_CHESTPLATE].equipped) {
+                    if (const ArticulatedModel* am = GetArmorArticulatedModel(ui.armor_slots[Config::ARMOR_CHESTPLATE].tier)) {
+                        if (const ArticulatedPart* ap = am->find_part("chest_arm_right")) {
+                            ArticulatedMeshLoader::draw_part_scaled_axes(*ap, light, Vector3{ 0.76f, 0.64f, 0.76f });
+                        }
+                    }
+                }
             rlPopMatrix();
         } else {
             draw_shaded_box(-0.065f, -0.065f, -0.50f, 0.065f, 0.065f, -0.16f, Color{ 234, 112, 34, 255 });
@@ -692,112 +702,11 @@ void DrawFirstPersonViewmodel(
                 rlPopMatrix();
             }
             else {
-                int def_tx = bt.tex_x, def_ty = bt.tex_y;
-                int top_tx = (bt.tex_top_x >= 0) ? bt.tex_top_x : def_tx;
-                int top_ty = (bt.tex_top_y >= 0) ? bt.tex_top_y : def_ty;
-                int bot_tx = (bt.tex_bottom_x >= 0) ? bt.tex_bottom_x : def_tx;
-                int bot_ty = (bt.tex_bottom_y >= 0) ? bt.tex_bottom_y : def_ty;
-
-                if (held_block == Config::GRASS) {
-                    def_tx = top_tx;
-                    def_ty = top_ty;
-                }
-
                 rlPushMatrix();
                     rlTranslatef(0.076f, 0.104f, 0.178f);
                     rlRotatef(32.0f, 0.0f, 1.0f, 0.0f);
                     rlRotatef(18.0f, 1.0f, 0.0f, 0.0f);
-
-                    float n_scale = 0.92f;
-                    float r_top = 0.04f * n_scale;
-                    float r_mid = 0.06f * n_scale;
-                    float r_bot = 0.045f * n_scale;
-                    float y_peak = +0.06f * n_scale;
-                    float y_top  = +0.035f * n_scale;
-                    float y_mid  =  0.00f;
-                    float y_bot  = -0.04f * n_scale;
-
-                    auto uvs_top = Config::get_tile_uv(top_tx, top_ty);
-                    auto uvs_mid = Config::get_tile_uv(def_tx, def_ty);
-                    auto uvs_bot = Config::get_tile_uv(bot_tx, bot_ty);
-
-                    unsigned char c_t = (unsigned char)(255 * light);
-                    unsigned char c_s = (unsigned char)(200 * light);
-                    unsigned char c_ls = (unsigned char)(160 * light);
-                    unsigned char c_b = (unsigned char)(120 * light);
-
-                    Color col_t = tint_c(c_t, block_tint);
-                    Color col_s = tint_c(c_s, block_tint);
-                    Color col_ls = (held_block == Config::GRASS) ? Color{ c_ls, c_ls, c_ls, 255 } : tint_c(c_ls, block_tint);
-                    Color col_b = (held_block == Config::GRASS) ? Color{ c_b, c_b, c_b, 255 } : tint_c(c_b, block_tint);
-
-                    rlSetTexture(spritesheet_tiles.id);
-                    rlBegin(RL_QUADS);
-
-                    for(int i=0; i<8; i++) {
-                        int next = (i+1)%8;
-                        float a0 = i * (PI / 4.0f);
-                        float a1 = next * (PI / 4.0f);
-
-                        float u_cen_top = (uvs_top[0].x + uvs_top[1].x) * 0.5f;
-                        float v_cen_top = (uvs_top[0].y + uvs_top[2].y) * 0.5f;
-                        float uv_x0 = u_cen_top + std::cos(a0) * (tw * 0.45f);
-                        float uv_y0 = v_cen_top - std::sin(a0) * (th * 0.45f);
-                        float uv_x1 = u_cen_top + std::cos(a1) * (tw * 0.45f);
-                        float uv_y1 = v_cen_top - std::sin(a1) * (th * 0.45f);
-
-                        rlColor4ub(col_t.r, col_t.g, col_t.b, 255);
-                        rlTexCoord2f(u_cen_top, v_cen_top); rlVertex3f(0.0f, y_peak, 0.0f);
-                        rlTexCoord2f(u_cen_top, v_cen_top); rlVertex3f(0.0f, y_peak, 0.0f);
-                        rlTexCoord2f(uv_x1, uv_y1); rlVertex3f(r_top * std::cos(a1), y_top, r_top * std::sin(a1));
-                        rlTexCoord2f(uv_x0, uv_y0); rlVertex3f(r_top * std::cos(a0), y_top, r_top * std::sin(a0));
-                    }
-
-                    for(int i=0; i<8; i++) {
-                        int next = (i+1)%8;
-                        float a0 = i * (PI / 4.0f);
-                        float a1 = next * (PI / 4.0f);
-
-                        rlColor4ub(col_s.r, col_s.g, col_s.b, 255);
-                        rlTexCoord2f(uvs_mid[3].x, uvs_mid[3].y); rlVertex3f(r_top * std::cos(a0), y_top, r_top * std::sin(a0));
-                        rlTexCoord2f(uvs_mid[2].x, uvs_mid[2].y); rlVertex3f(r_top * std::cos(a1), y_top, r_top * std::sin(a1));
-                        rlTexCoord2f(uvs_mid[1].x, uvs_mid[1].y); rlVertex3f(r_mid * std::cos(a1), y_mid, r_mid * std::sin(a1));
-                        rlTexCoord2f(uvs_mid[0].x, uvs_mid[0].y); rlVertex3f(r_mid * std::cos(a0), y_mid, r_mid * std::sin(a0));
-                    }
-
-                    for(int i=0; i<8; i++) {
-                        int next = (i+1)%8;
-                        float a0 = i * (PI / 4.0f);
-                        float a1 = next * (PI / 4.0f);
-
-                        rlColor4ub(col_ls.r, col_ls.g, col_ls.b, 255);
-                        rlTexCoord2f(uvs_mid[3].x, uvs_mid[3].y); rlVertex3f(r_mid * std::cos(a0), y_mid, r_mid * std::sin(a0));
-                        rlTexCoord2f(uvs_mid[2].x, uvs_mid[2].y); rlVertex3f(r_mid * std::cos(a1), y_mid, r_mid * std::sin(a1));
-                        rlTexCoord2f(uvs_mid[1].x, uvs_mid[1].y); rlVertex3f(r_bot * std::cos(a1), y_bot, r_bot * std::sin(a1));
-                        rlTexCoord2f(uvs_mid[0].x, uvs_mid[0].y); rlVertex3f(r_bot * std::cos(a0), y_bot, r_bot * std::sin(a0));
-                    }
-
-                    for(int i=0; i<8; i++) {
-                        int next = (i+1)%8;
-                        float a0 = i * (PI / 4.0f);
-                        float a1 = next * (PI / 4.0f);
-
-                        float u_cen_bot = (uvs_bot[0].x + uvs_bot[1].x) * 0.5f;
-                        float v_cen_bot = (uvs_bot[0].y + uvs_bot[2].y) * 0.5f;
-                        float uv_x0 = u_cen_bot + std::cos(a0) * (tw * 0.45f);
-                        float uv_y0 = v_cen_bot - std::sin(a0) * (th * 0.45f);
-                        float uv_x1 = u_cen_bot + std::cos(a1) * (tw * 0.45f);
-                        float uv_y1 = v_cen_bot - std::sin(a1) * (th * 0.45f);
-
-                        rlColor4ub(col_b.r, col_b.g, col_b.b, 255);
-                        rlTexCoord2f(u_cen_bot, v_cen_bot); rlVertex3f(0.0f, y_bot, 0.0f);
-                        rlTexCoord2f(u_cen_bot, v_cen_bot); rlVertex3f(0.0f, y_bot, 0.0f);
-                        rlTexCoord2f(uv_x0, uv_y0); rlVertex3f(r_bot * std::cos(a0), y_bot, r_bot * std::sin(a0));
-                        rlTexCoord2f(uv_x1, uv_y1); rlVertex3f(r_bot * std::cos(a1), y_bot, r_bot * std::sin(a1));
-                    }
-
-                    rlEnd();
-                    rlSetTexture(0);
+                    DrawNaturalBlockMini3D(spritesheet_tiles, held_block, bt, 0.92f, light, true);
                 rlPopMatrix();
             }
         }
@@ -826,9 +735,45 @@ static SkinUV MakeSkinUV(int px, int py, int pw, int ph) {
 }
 
 static Texture2D s_player_tex = { 0 };
+static ArticulatedModel s_armor_art_models[Config::ARMOR_TIER_COUNT];
+static bool s_armor_art_loaded[Config::ARMOR_TIER_COUNT] = {};
+static bool s_armor_art_ok[Config::ARMOR_TIER_COUNT] = {};
+static RenderTexture2D s_inv_preview_raw = { 0 };
+static RenderTexture2D s_inv_preview_rt = { 0 };
+static Shader s_inv_preview_pa_shader = { 0 };
+static int s_inv_pa_color_loc = -1;
+static int s_inv_pa_depth_loc = -1;
+static int s_inv_pa_pal_loc = -1;
+static int s_inv_pa_res_loc = -1;
+static int s_inv_pa_near_loc = -1;
+static int s_inv_pa_far_loc = -1;
+static int s_inv_pa_has_pal_loc = -1;
+static Texture2D s_armor_slot_silhouettes = { 0 };
+static Texture2D s_natural_icons_tex = { 0 };
+static std::unordered_map<uint8_t, Rectangle> s_natural_icon_rects;
 static ArticulatedModel s_player_art_model;
 static bool s_player_art_loaded = false;
 static bool s_player_art_ok = false;
+
+static const ArticulatedModel* GetArmorArticulatedModel(Config::ArmorTier tier) {
+    int idx = std::clamp((int)tier, 0, (int)Config::ARMOR_TIER_COUNT - 1);
+    if (!s_armor_art_loaded[idx]) {
+        s_armor_art_loaded[idx] = true;
+        static const char* kArmorObjPaths[Config::ARMOR_TIER_COUNT] = {
+            "assets/models/armor_leather.obj",
+            "assets/models/armor_iron.obj",
+            "assets/models/armor_silver.obj",
+            "assets/models/armor_gold.obj",
+            "assets/models/armor_diamond.obj",
+        };
+        if (std::filesystem::exists(kArmorObjPaths[idx])) {
+            s_armor_art_ok[idx] = ArticulatedMeshLoader::load_obj(kArmorObjPaths[idx], s_armor_art_models[idx]);
+        } else {
+            s_armor_art_ok[idx] = false;
+        }
+    }
+    return s_armor_art_ok[idx] ? &s_armor_art_models[idx] : nullptr;
+}
 
 static const ArticulatedModel* GetPlayerArticulatedModel() {
     if (!s_player_art_loaded) {
@@ -1016,6 +961,35 @@ void ReloadPlayerSkinTexture() {
         UnloadTexture(s_player_tex);
     }
     s_player_tex = { 0 };
+    if (s_inv_preview_raw.id != 0 && IsWindowReady()) {
+        rlUnloadFramebuffer(s_inv_preview_raw.id);
+        if (s_inv_preview_raw.texture.id != 0) rlUnloadTexture(s_inv_preview_raw.texture.id);
+        if (s_inv_preview_raw.depth.id != 0) rlUnloadTexture(s_inv_preview_raw.depth.id);
+    }
+    s_inv_preview_raw = { 0 };
+    if (s_inv_preview_rt.id != 0 && IsWindowReady()) {
+        UnloadRenderTexture(s_inv_preview_rt);
+    }
+    s_inv_preview_rt = { 0 };
+    if (s_inv_preview_pa_shader.id != 0 && IsWindowReady()) {
+        UnloadShader(s_inv_preview_pa_shader);
+    }
+    s_inv_preview_pa_shader = { 0 };
+    s_inv_pa_color_loc = s_inv_pa_depth_loc = s_inv_pa_pal_loc = -1;
+    s_inv_pa_res_loc = s_inv_pa_near_loc = s_inv_pa_far_loc = s_inv_pa_has_pal_loc = -1;
+    if (s_armor_slot_silhouettes.id != 0 && IsWindowReady()) {
+        UnloadTexture(s_armor_slot_silhouettes);
+    }
+    s_armor_slot_silhouettes = { 0 };
+    if (s_natural_icons_tex.id != 0 && IsWindowReady()) {
+        UnloadTexture(s_natural_icons_tex);
+    }
+    s_natural_icons_tex = { 0 };
+    s_natural_icon_rects.clear();
+    for (int i = 0; i < (int)Config::ARMOR_TIER_COUNT; ++i) {
+        s_armor_art_loaded[i] = false;
+        s_armor_art_ok[i] = false;
+    }
     s_player_art_loaded = false;
     s_player_art_ok = false;
 }
@@ -1073,16 +1047,17 @@ void DrawThirdPersonPlayer(
         rlEnd();
     };
 
-    auto draw_tex_box = [&](float x0, float y0, float z0, float x1, float y1, float z1,
-                            SkinUV uv_top, SkinUV uv_bot, SkinUV uv_front, SkinUV uv_back,
-                            SkinUV uv_left, SkinUV uv_right) {
+    auto draw_tex_box_with = [&](Texture2D tex, float x0, float y0, float z0, float x1, float y1, float z1,
+                                 SkinUV uv_top, SkinUV uv_bot, SkinUV uv_front, SkinUV uv_back,
+                                 SkinUV uv_left, SkinUV uv_right) {
+        if (tex.id == 0) return;
         Color c_top   = shade_and_tint(WHITE, 1.00f);
         Color c_front = shade_and_tint(WHITE, 0.92f);
         Color c_back  = shade_and_tint(WHITE, 0.84f);
         Color c_side  = shade_and_tint(WHITE, 0.78f);
         Color c_bot   = shade_and_tint(WHITE, 0.62f);
 
-        rlSetTexture(skin_tex.id);
+        rlSetTexture(tex.id);
         rlBegin(RL_QUADS);
             // +Y Top
             rlColor4ub(c_top.r, c_top.g, c_top.b, c_top.a);
@@ -1128,6 +1103,12 @@ void DrawThirdPersonPlayer(
         rlSetTexture(0);
     };
 
+    auto draw_tex_box = [&](float x0, float y0, float z0, float x1, float y1, float z1,
+                            SkinUV uv_top, SkinUV uv_bot, SkinUV uv_front, SkinUV uv_back,
+                            SkinUV uv_left, SkinUV uv_right) {
+        draw_tex_box_with(skin_tex, x0, y0, z0, x1, y1, z1, uv_top, uv_bot, uv_front, uv_back, uv_left, uv_right);
+    };
+
     const SkinUV uv_head_front = MakeSkinUV(0,  0, 16, 16);
     const SkinUV uv_head_back  = MakeSkinUV(16, 0, 16, 16);
     const SkinUV uv_head_side  = MakeSkinUV(32, 0, 16, 16);
@@ -1158,6 +1139,15 @@ void DrawThirdPersonPlayer(
     const SkinUV uv_boot_back  = MakeSkinUV(48, 76, 8, 8);
     const SkinUV uv_boot_top   = MakeSkinUV(56, 76, 8, 8);
     const SkinUV uv_boot_bot   = MakeSkinUV(64, 76, 8, 8);
+
+    const auto& arm_helm = ui.armor_slots[Config::ARMOR_HELMET];
+    const auto& arm_ch   = ui.armor_slots[Config::ARMOR_CHESTPLATE];
+    const auto& arm_leg  = ui.armor_slots[Config::ARMOR_LEGGINGS];
+    const auto& arm_boot = ui.armor_slots[Config::ARMOR_BOOTS];
+    const ArticulatedModel* mod_helm = arm_helm.equipped ? GetArmorArticulatedModel(arm_helm.tier) : nullptr;
+    const ArticulatedModel* mod_ch   = arm_ch.equipped   ? GetArmorArticulatedModel(arm_ch.tier)   : nullptr;
+    const ArticulatedModel* mod_leg  = arm_leg.equipped  ? GetArmorArticulatedModel(arm_leg.tier)  : nullptr;
+    const ArticulatedModel* mod_boot = arm_boot.equipped ? GetArmorArticulatedModel(arm_boot.tier) : nullptr;
 
     auto angle_diff_deg = [](float target, float base) -> float {
         float d = target - base;
@@ -1248,19 +1238,35 @@ void DrawThirdPersonPlayer(
         if (use_art_player) {
             const auto* leg_r = player_art->find_part("leg_right");
             const auto* leg_l = player_art->find_part("leg_left");
+            auto draw_armor_part = [&](const ArticulatedModel* m, const char* pname) {
+                if (!m) return;
+                if (const ArticulatedPart* ap = m->find_part(pname)) {
+                    ArticulatedMeshLoader::draw_part(*ap, light, hurt_mix_art, 1.0f);
+                }
+            };
             rlPushMatrix();
                 rlTranslatef(leg_r->pivot.x, hip_y, leg_z_shift + leg_r->pivot.z);
                 rlRotatef(-leg_swing - leg_crouch_pitch, 1.0f, 0.0f, 0.0f);
                 rlTranslatef(0.0f, leg_top_lift, 0.0f);
                 ArticulatedMeshLoader::draw_part(*leg_r, light, hurt_mix_art, 1.0f);
+                draw_armor_part(mod_leg, "legs_right");
+                draw_armor_part(mod_boot, "boots_right");
             rlPopMatrix();
             rlPushMatrix();
                 rlTranslatef(leg_l->pivot.x, hip_y, leg_z_shift + leg_l->pivot.z);
                 rlRotatef(+leg_swing - leg_crouch_pitch, 1.0f, 0.0f, 0.0f);
                 rlTranslatef(0.0f, leg_top_lift, 0.0f);
                 ArticulatedMeshLoader::draw_part(*leg_l, light, hurt_mix_art, 1.0f);
+                draw_armor_part(mod_leg, "legs_left");
+                draw_armor_part(mod_boot, "boots_left");
             rlPopMatrix();
         } else {
+            auto draw_armor_part_fb = [&](const ArticulatedModel* m, const char* pname) {
+                if (!m) return;
+                if (const ArticulatedPart* ap = m->find_part(pname)) {
+                    ArticulatedMeshLoader::draw_part(*ap, light, hurt_mix_art, 1.0f);
+                }
+            };
             // Pierna Derecha (-X) y Pierna Izquierda (+X) con pantalones y botas detalladas
             rlPushMatrix();
                 rlTranslatef(-0.115f, hip_y, leg_z_shift);
@@ -1269,6 +1275,9 @@ void DrawThirdPersonPlayer(
                              uv_leg_top, uv_leg_top, uv_leg_front, uv_leg_back, uv_leg_side, uv_leg_side);
                 draw_tex_box(-0.112f, -0.72f + leg_top_lift, -0.118f, 0.112f, -0.545f + leg_top_lift, 0.138f,
                              uv_boot_top, uv_boot_bot, uv_boot_front, uv_boot_back, uv_boot_side, uv_boot_side);
+                rlTranslatef(0.0f, leg_top_lift, 0.0f);
+                draw_armor_part_fb(mod_leg, "legs_right");
+                draw_armor_part_fb(mod_boot, "boots_right");
             rlPopMatrix();
 
             rlPushMatrix();
@@ -1278,8 +1287,18 @@ void DrawThirdPersonPlayer(
                              uv_leg_top, uv_leg_top, uv_leg_front, uv_leg_back, uv_leg_side, uv_leg_side);
                 draw_tex_box(-0.112f, -0.72f + leg_top_lift, -0.118f, 0.112f, -0.545f + leg_top_lift, 0.138f,
                              uv_boot_top, uv_boot_bot, uv_boot_front, uv_boot_back, uv_boot_side, uv_boot_side);
+                rlTranslatef(0.0f, leg_top_lift, 0.0f);
+                draw_armor_part_fb(mod_leg, "legs_left");
+                draw_armor_part_fb(mod_boot, "boots_left");
             rlPopMatrix();
         }
+
+        auto draw_body_armor = [&](const ArticulatedModel* m, const char* pname) {
+            if (!m) return;
+            if (const ArticulatedPart* ap = m->find_part(pname)) {
+                ArticulatedMeshLoader::draw_part(*ap, light, hurt_mix_art, 1.0f);
+            }
+        };
 
         // Bloque superior (Torso + Cabeza + Brazos): se inclina hacia adelante al agacharse
         float torso_lean = crouch * 26.0f;
@@ -1289,6 +1308,8 @@ void DrawThirdPersonPlayer(
 
             if (use_art_player) {
                 ArticulatedMeshLoader::draw_part(*player_art->find_part("body"), light, hurt_mix_art, 1.0f);
+                draw_body_armor(mod_leg, "legs_body");
+                draw_body_armor(mod_ch, "chest_body");
             } else {
                 // Torso texturizado + cuello 3D + cinturon con hebilla dorada
                 draw_tex_box(-0.23f, 0.0f, -0.12f, 0.23f, 0.64f, 0.12f,
@@ -1296,6 +1317,8 @@ void DrawThirdPersonPlayer(
                 draw_part_box(-0.115f, 0.625f, -0.095f, 0.115f, 0.652f, 0.105f, col_collar);
                 draw_part_box(-0.237f, 0.065f, -0.127f, 0.237f, 0.145f, 0.127f, col_belt);
                 draw_part_box(-0.055f, 0.058f,  0.122f, 0.055f, 0.152f, 0.138f, col_buckle);
+                draw_body_armor(mod_leg, "legs_body");
+                draw_body_armor(mod_ch, "chest_body");
             }
 
             // Cabeza articulada (compensa inclinacion del torso para mirar al frente real)
@@ -1308,6 +1331,7 @@ void DrawThirdPersonPlayer(
                     rlRotatef(rel_yaw + head_p->base_rot_deg.y, 0.0f, 1.0f, 0.0f);
                     rlRotatef(-pitch_clamped - torso_lean * 0.85f, 1.0f, 0.0f, 0.0f);
                     ArticulatedMeshLoader::draw_part(*head_p, light, hurt_mix_art, 1.0f);
+                    draw_body_armor(mod_helm, "helmet");
                 } else {
                     rlTranslatef(0.0f, 0.64f, 0.0f);
                     rlRotatef(rel_yaw, 0.0f, 1.0f, 0.0f);
@@ -1325,6 +1349,7 @@ void DrawThirdPersonPlayer(
                                  uv_hair_cap, uv_hair_cap, uv_hair_side, uv_hair_cap, uv_hair_side, uv_hair_side);
                     draw_tex_box(-0.234f, 0.305f,  0.170f, -0.090f, 0.358f, 0.235f,
                                  uv_hair_cap, uv_hair_cap, uv_hair_side, uv_hair_cap, uv_hair_side, uv_hair_side);
+                    draw_body_armor(mod_helm, "helmet");
                 }
             rlPopMatrix();
 
@@ -1347,6 +1372,7 @@ void DrawThirdPersonPlayer(
                     rlRotatef(left_arm_x, 1.0f, 0.0f, 0.0f);
                     rlRotatef(arm_l->base_rot_deg.z * (tp_bow_aiming ? 0.15f : 1.0f), 0.0f, 0.0f, 1.0f);
                     ArticulatedMeshLoader::draw_part(*arm_l, light, hurt_mix_art, 1.0f);
+                    draw_body_armor(mod_ch, "chest_arm_left");
                 } else {
                     rlTranslatef(+0.315f, 0.62f, 0.0f);
                     if (std::abs(left_arm_y) > 0.01f) rlRotatef(left_arm_y, 0.0f, 1.0f, 0.0f);
@@ -1354,6 +1380,7 @@ void DrawThirdPersonPlayer(
                     draw_tex_box(-0.082f, -0.58f, -0.082f, 0.082f, 0.02f, 0.082f,
                                  uv_arm_top, uv_arm_bot, uv_arm_front, uv_arm_back, uv_arm_side, uv_arm_side);
                     draw_part_box(-0.090f, -0.225f, -0.090f, 0.090f, -0.175f, 0.090f, col_tunic_cuff);
+                    draw_body_armor(mod_ch, "chest_arm_left");
                 }
             rlPopMatrix();
 
@@ -1374,6 +1401,7 @@ void DrawThirdPersonPlayer(
                     rlRotatef(right_arm_x, 1.0f, 0.0f, 0.0f);
                     rlRotatef(arm_r_art->base_rot_deg.z * (tp_bow_aiming ? 0.15f : 1.0f), 0.0f, 0.0f, 1.0f);
                     ArticulatedMeshLoader::draw_part(*arm_r_art, light, hurt_mix_art, 1.0f);
+                    draw_body_armor(mod_ch, "chest_arm_right");
                 } else {
                     rlTranslatef(-0.315f, 0.62f, 0.0f);
                     if (std::abs(right_arm_y) > 0.01f) rlRotatef(right_arm_y, 0.0f, 1.0f, 0.0f);
@@ -1381,6 +1409,7 @@ void DrawThirdPersonPlayer(
                     draw_tex_box(-0.082f, -0.58f, -0.082f, 0.082f, 0.02f, 0.082f,
                                  uv_arm_top, uv_arm_bot, uv_arm_front, uv_arm_back, uv_arm_side, uv_arm_side);
                     draw_part_box(-0.090f, -0.225f, -0.090f, 0.090f, -0.175f, 0.090f, col_tunic_cuff);
+                    draw_body_armor(mod_ch, "chest_arm_right");
                 }
 
                 if (holding_any) {
@@ -1943,4 +1972,787 @@ void DrawChestMini3D(Texture2D spritesheet_tiles, const Config::BlockType& bt, f
     rlEnd();
     rlDrawRenderBatchActive();
     rlSetTexture(0);
+}
+
+void DrawNaturalBlockMini3D(
+    Texture2D spritesheet_tiles,
+    uint8_t block_id,
+    const Config::BlockType& bt,
+    float scale,
+    float light,
+    bool directional_shade
+) {
+    if (spritesheet_tiles.id == 0) return;
+
+    int def_tx = bt.tex_x, def_ty = bt.tex_y;
+    int top_tx = (bt.tex_top_x >= 0) ? bt.tex_top_x : def_tx;
+    int top_ty = (bt.tex_top_y >= 0) ? bt.tex_top_y : def_ty;
+    int bot_tx = (bt.tex_bottom_x >= 0) ? bt.tex_bottom_x : def_tx;
+    int bot_ty = (bt.tex_bottom_y >= 0) ? bt.tex_bottom_y : def_ty;
+
+    bool is_grass = (block_id == Config::GRASS);
+    bool is_foliage = (bt.is_foliage || block_id == Config::LEAVES);
+
+    if (is_grass && bt.tex_bottom_x < 0) {
+        auto dit = Config::BLOCKS.find(Config::DIRT);
+        if (dit != Config::BLOCKS.end() && dit->second.tex_x >= 0) {
+            bot_tx = dit->second.tex_x;
+            bot_ty = dit->second.tex_y;
+        }
+    }
+
+    Color top_tint = WHITE;
+    Color upper_tint = WHITE;
+    Color lower_tint = WHITE;
+    Color bot_tint = WHITE;
+    if (is_foliage) {
+        Color fcol{ 85, 168, 55, 255 };
+        top_tint = upper_tint = lower_tint = bot_tint = fcol;
+    } else if (is_grass) {
+        Color gcol{ 117, 185, 68, 255 };
+        top_tint = upper_tint = gcol;
+        // La mitad inferior y la base usan textura de tierra sin tinte verde
+        lower_tint = WHITE;
+        bot_tint = WHITE;
+    } else if (bt.is_grass) {
+        Color gcol{ 117, 185, 68, 255 };
+        top_tint = upper_tint = gcol;
+    }
+
+    auto mul_col = [&](Color base, float lum) -> Color {
+        float f = std::clamp(lum * light, 0.0f, 1.0f);
+        return Color{
+            (unsigned char)std::clamp((int)(base.r * f), 0, 255),
+            (unsigned char)std::clamp((int)(base.g * f), 0, 255),
+            (unsigned char)std::clamp((int)(base.b * f), 0, 255),
+            255
+        };
+    };
+
+    float tw = 1.0f / (float)Config::TILES_ATLAS_COLS;
+    float th = 1.0f / (float)Config::TILES_ATLAS_ROWS;
+
+    float r_top  = 0.048f * scale;
+    float r_mid  = 0.060f * scale;
+    float r_bot  = 0.048f * scale;
+    float y_peak = +0.048f * scale;
+    float y_top  = +0.036f * scale;
+    float y_mid  =  0.00f;
+    float y_bot  = -0.042f * scale;
+
+    auto uvs_top = Config::get_tile_uv(top_tx, top_ty);
+    auto uvs_bot = Config::get_tile_uv(bot_tx, bot_ty);
+
+    rlDisableBackfaceCulling();
+    rlSetTexture(spritesheet_tiles.id);
+    rlBegin(RL_QUADS);
+
+    // Tapa superior octogonal
+    for (int i = 0; i < 8; ++i) {
+        int next = (i + 1) % 8;
+        float a0 = i * (PI / 4.0f);
+        float a1 = next * (PI / 4.0f);
+        float mid_a = (a0 + a1) * 0.5f;
+        float dir = directional_shade ? (0.90f + 0.10f * std::cos(mid_a - 2.35f)) : 1.0f;
+
+        float u_cen_top = (uvs_top[0].x + uvs_top[1].x) * 0.5f;
+        float v_cen_top = (uvs_top[0].y + uvs_top[2].y) * 0.5f;
+        float uv_x0 = u_cen_top + std::cos(a0) * (tw * 0.45f);
+        float uv_y0 = v_cen_top - std::sin(a0) * (th * 0.45f);
+        float uv_x1 = u_cen_top + std::cos(a1) * (tw * 0.45f);
+        float uv_y1 = v_cen_top - std::sin(a1) * (th * 0.45f);
+
+        Color col_t = mul_col(top_tint, dir);
+        rlColor4ub(col_t.r, col_t.g, col_t.b, 255);
+        rlTexCoord2f(u_cen_top, v_cen_top); rlVertex3f(0.0f, y_peak, 0.0f);
+        rlTexCoord2f(u_cen_top, v_cen_top); rlVertex3f(0.0f, y_peak, 0.0f);
+        rlTexCoord2f(uv_x1, uv_y1); rlVertex3f(r_top * std::cos(a1), y_top, r_top * std::sin(a1));
+        rlTexCoord2f(uv_x0, uv_y0); rlVertex3f(r_top * std::cos(a0), y_top, r_top * std::sin(a0));
+    }
+
+    // Banda lateral superior
+    for (int i = 0; i < 8; ++i) {
+        int next = (i + 1) % 8;
+        float a0 = i * (PI / 4.0f);
+        float a1 = next * (PI / 4.0f);
+        float mid_a = (a0 + a1) * 0.5f;
+        float dir = directional_shade ? (0.82f + 0.18f * std::cos(mid_a - 2.35f)) : 1.0f;
+
+        float u0 = (i % 2) * 0.5f;
+        float u1 = u0 + 0.5f;
+        auto uvs_up = is_grass
+            ? Config::get_tile_uv(top_tx, top_ty, u0, 0.0f, u1, 1.0f)
+            : Config::get_tile_uv(def_tx, def_ty, u0, 0.0f, u1, 0.5f);
+
+        Color col_s = mul_col(upper_tint, 0.88f * dir);
+        rlColor4ub(col_s.r, col_s.g, col_s.b, 255);
+        rlTexCoord2f(uvs_up[3].x, uvs_up[3].y); rlVertex3f(r_top * std::cos(a0), y_top, r_top * std::sin(a0));
+        rlTexCoord2f(uvs_up[2].x, uvs_up[2].y); rlVertex3f(r_top * std::cos(a1), y_top, r_top * std::sin(a1));
+        rlTexCoord2f(uvs_up[1].x, uvs_up[1].y); rlVertex3f(r_mid * std::cos(a1), y_mid, r_mid * std::sin(a1));
+        rlTexCoord2f(uvs_up[0].x, uvs_up[0].y); rlVertex3f(r_mid * std::cos(a0), y_mid, r_mid * std::sin(a0));
+    }
+
+    // Banda lateral inferior
+    for (int i = 0; i < 8; ++i) {
+        int next = (i + 1) % 8;
+        float a0 = i * (PI / 4.0f);
+        float a1 = next * (PI / 4.0f);
+        float mid_a = (a0 + a1) * 0.5f;
+        float dir = directional_shade ? (0.82f + 0.18f * std::cos(mid_a - 2.35f)) : 1.0f;
+
+        float u0 = (i % 2) * 0.5f;
+        float u1 = u0 + 0.5f;
+        auto uvs_lo = is_grass
+            ? Config::get_tile_uv(bot_tx, bot_ty, u0, 0.0f, u1, 1.0f)
+            : Config::get_tile_uv(def_tx, def_ty, u0, 0.5f, u1, 1.0f);
+
+        Color col_ls = mul_col(lower_tint, 0.72f * dir);
+        rlColor4ub(col_ls.r, col_ls.g, col_ls.b, 255);
+        rlTexCoord2f(uvs_lo[3].x, uvs_lo[3].y); rlVertex3f(r_mid * std::cos(a0), y_mid, r_mid * std::sin(a0));
+        rlTexCoord2f(uvs_lo[2].x, uvs_lo[2].y); rlVertex3f(r_mid * std::cos(a1), y_mid, r_mid * std::sin(a1));
+        rlTexCoord2f(uvs_lo[1].x, uvs_lo[1].y); rlVertex3f(r_bot * std::cos(a1), y_bot, r_bot * std::sin(a1));
+        rlTexCoord2f(uvs_lo[0].x, uvs_lo[0].y); rlVertex3f(r_bot * std::cos(a0), y_bot, r_bot * std::sin(a0));
+    }
+
+    // Tapa inferior octogonal
+    for (int i = 0; i < 8; ++i) {
+        int next = (i + 1) % 8;
+        float a0 = i * (PI / 4.0f);
+        float a1 = next * (PI / 4.0f);
+
+        float u_cen_bot = (uvs_bot[0].x + uvs_bot[1].x) * 0.5f;
+        float v_cen_bot = (uvs_bot[0].y + uvs_bot[2].y) * 0.5f;
+        float uv_x0 = u_cen_bot + std::cos(a0) * (tw * 0.45f);
+        float uv_y0 = v_cen_bot - std::sin(a0) * (th * 0.45f);
+        float uv_x1 = u_cen_bot + std::cos(a1) * (tw * 0.45f);
+        float uv_y1 = v_cen_bot - std::sin(a1) * (th * 0.45f);
+
+        Color col_b = mul_col(bot_tint, 0.52f);
+        rlColor4ub(col_b.r, col_b.g, col_b.b, 255);
+        rlTexCoord2f(u_cen_bot, v_cen_bot); rlVertex3f(0.0f, y_bot, 0.0f);
+        rlTexCoord2f(u_cen_bot, v_cen_bot); rlVertex3f(0.0f, y_bot, 0.0f);
+        rlTexCoord2f(uv_x0, uv_y0); rlVertex3f(r_bot * std::cos(a0), y_bot, r_bot * std::sin(a0));
+        rlTexCoord2f(uv_x1, uv_y1); rlVertex3f(r_bot * std::cos(a1), y_bot, r_bot * std::sin(a1));
+    }
+
+    rlEnd();
+    rlDrawRenderBatchActive();
+    rlSetTexture(0);
+    rlEnableBackfaceCulling();
+}
+
+static void DrawCubeBlockMini3D(
+    Texture2D spritesheet_tiles,
+    const Config::BlockType& bt,
+    float half_size,
+    float light
+) {
+    if (spritesheet_tiles.id == 0) return;
+
+    int def_tx = bt.tex_x, def_ty = bt.tex_y;
+    int top_tx = (bt.tex_top_x >= 0) ? bt.tex_top_x : def_tx;
+    int top_ty = (bt.tex_top_y >= 0) ? bt.tex_top_y : def_ty;
+    int bot_tx = (bt.tex_bottom_x >= 0) ? bt.tex_bottom_x : def_tx;
+    int bot_ty = (bt.tex_bottom_y >= 0) ? bt.tex_bottom_y : def_ty;
+    int front_tx = (bt.tex_front_x >= 0) ? bt.tex_front_x : def_tx;
+    int front_ty = (bt.tex_front_y >= 0) ? bt.tex_front_y : def_ty;
+
+    auto uvs_top   = Config::get_tile_uv(top_tx, top_ty);
+    auto uvs_bot   = Config::get_tile_uv(bot_tx, bot_ty);
+    auto uvs_front = Config::get_tile_uv(front_tx, front_ty);
+    auto uvs_side  = Config::get_tile_uv(def_tx, def_ty);
+
+    auto quad = [&](Vector3 v0, Vector3 v1, Vector3 v2, Vector3 v3, const std::array<Vector2, 4>& uvs, float shade) {
+        unsigned char c = (unsigned char)std::clamp((int)(255.0f * shade * light), 0, 255);
+        rlColor4ub(c, c, c, 255);
+        rlTexCoord2f(uvs[0].x, uvs[0].y); rlVertex3f(v0.x, v0.y, v0.z);
+        rlTexCoord2f(uvs[1].x, uvs[1].y); rlVertex3f(v1.x, v1.y, v1.z);
+        rlTexCoord2f(uvs[2].x, uvs[2].y); rlVertex3f(v2.x, v2.y, v2.z);
+        rlTexCoord2f(uvs[3].x, uvs[3].y); rlVertex3f(v3.x, v3.y, v3.z);
+    };
+
+    const float hs = half_size;
+    const bool is_glass = (bt.shape == Config::SHAPE_GLASS);
+
+    rlDisableBackfaceCulling();
+    if (is_glass) {
+        BeginBlendMode(BLEND_ALPHA);
+        rlSetTexture(spritesheet_tiles.id);
+        rlBegin(RL_QUADS);
+            // Caras traseras primero para ver los bordes interiores del vidrio
+            quad({-hs, -hs, -hs}, { hs, -hs, -hs}, { hs, -hs,  hs}, {-hs, -hs,  hs}, uvs_bot,   0.58f);
+            quad({ hs, -hs, -hs}, {-hs, -hs, -hs}, {-hs,  hs, -hs}, { hs,  hs, -hs}, uvs_side,  0.58f);
+            quad({-hs, -hs, -hs}, {-hs, -hs,  hs}, {-hs,  hs,  hs}, {-hs,  hs, -hs}, uvs_side,  0.58f);
+            // Caras frontales visibles
+            quad({-hs,  hs,  hs}, { hs,  hs,  hs}, { hs,  hs, -hs}, {-hs,  hs, -hs}, uvs_top,   1.00f);
+            quad({-hs, -hs,  hs}, { hs, -hs,  hs}, { hs,  hs,  hs}, {-hs,  hs,  hs}, uvs_front, 0.90f);
+            quad({ hs, -hs,  hs}, { hs, -hs, -hs}, { hs,  hs, -hs}, { hs,  hs,  hs}, uvs_side,  0.78f);
+        rlEnd();
+        rlDrawRenderBatchActive();
+        rlSetTexture(0);
+        EndBlendMode();
+    } else {
+        rlSetTexture(spritesheet_tiles.id);
+        rlBegin(RL_QUADS);
+            quad({-hs,  hs,  hs}, { hs,  hs,  hs}, { hs,  hs, -hs}, {-hs,  hs, -hs}, uvs_top,   1.00f);
+            quad({-hs, -hs, -hs}, { hs, -hs, -hs}, { hs, -hs,  hs}, {-hs, -hs,  hs}, uvs_bot,   0.55f);
+            quad({-hs, -hs,  hs}, { hs, -hs,  hs}, { hs,  hs,  hs}, {-hs,  hs,  hs}, uvs_front, 0.88f);
+            quad({ hs, -hs, -hs}, {-hs, -hs, -hs}, {-hs,  hs, -hs}, { hs,  hs, -hs}, uvs_side,  0.74f);
+            quad({ hs, -hs,  hs}, { hs, -hs, -hs}, { hs,  hs, -hs}, { hs,  hs,  hs}, uvs_side,  0.70f);
+            quad({-hs, -hs, -hs}, {-hs, -hs,  hs}, {-hs,  hs,  hs}, {-hs,  hs, -hs}, uvs_side,  0.78f);
+        rlEnd();
+        rlDrawRenderBatchActive();
+        rlSetTexture(0);
+    }
+    rlEnableBackfaceCulling();
+}
+
+void PrebakeNaturalBlockIcons(Texture2D spritesheet_tiles) {
+    if (!IsWindowReady() || spritesheet_tiles.id == 0) return;
+
+    if (s_natural_icons_tex.id != 0) {
+        UnloadTexture(s_natural_icons_tex);
+        s_natural_icons_tex = { 0 };
+    }
+    s_natural_icon_rects.clear();
+
+    auto is_cube_shape = [](uint8_t shape) {
+        return shape == Config::SHAPE_CUBE
+            || shape == Config::SHAPE_GLASS
+            || shape == Config::SHAPE_FURNACE
+            || shape == Config::SHAPE_CRAFTING_TABLE;
+    };
+
+    std::vector<uint8_t> ids;
+    for (const auto& [id, bt] : Config::BLOCKS) {
+        if (id == Config::AIR) continue;
+        if ((bt.shape == Config::SHAPE_TERRAIN && bt.tex_icon_x < 0) || is_cube_shape(bt.shape)) {
+            ids.push_back(id);
+        }
+    }
+    if (ids.empty()) return;
+    std::sort(ids.begin(), ids.end());
+
+    const int kCell = 64;
+    const int kCols = 8;
+    const int kRows = ((int)ids.size() + kCols - 1) / kCols;
+
+    RenderTexture2D cell_rt = LoadRenderTexture(kCell, kCell);
+    if (cell_rt.id == 0) return;
+    SetTextureFilter(cell_rt.texture, TEXTURE_FILTER_POINT);
+
+    Image atlas_img = GenImageColor(kCols * kCell, kRows * kCell, BLANK);
+    if (atlas_img.format != PIXELFORMAT_UNCOMPRESSED_R8G8B8A8) {
+        ImageFormat(&atlas_img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    }
+
+    Camera3D cam_terrain{};
+    cam_terrain.position = { 0.0f, 0.130f, 0.215f };
+    cam_terrain.target   = { 0.0f, 0.0f, 0.0f };
+    cam_terrain.up       = { 0.0f, 1.0f, 0.0f };
+    cam_terrain.fovy     = 34.0f;
+    cam_terrain.projection = CAMERA_PERSPECTIVE;
+
+    Camera3D cam_cube{};
+    cam_cube.position = { 0.0f, 0.150f, 0.212f };
+    cam_cube.target   = { 0.0f, 0.0f, 0.0f };
+    cam_cube.up       = { 0.0f, 1.0f, 0.0f };
+    cam_cube.fovy     = 34.0f;
+    cam_cube.projection = CAMERA_PERSPECTIVE;
+
+    auto* dst_bytes = static_cast<unsigned char*>(atlas_img.data);
+
+    for (size_t i = 0; i < ids.size(); ++i) {
+        uint8_t id = ids[i];
+        const auto& bt = Config::BLOCKS.at(id);
+        int col = (int)i % kCols;
+        int row = (int)i / kCols;
+        const bool is_cube = is_cube_shape(bt.shape);
+
+        rlDrawRenderBatchActive();
+        BeginTextureMode(cell_rt);
+            ClearBackground(BLANK);
+            BeginMode3D(is_cube ? cam_cube : cam_terrain);
+                rlEnableDepthTest();
+                rlEnableDepthMask();
+                rlPushMatrix();
+                    if (is_cube) {
+                        rlRotatef(-45.0f, 0.0f, 1.0f, 0.0f);
+                        DrawCubeBlockMini3D(spritesheet_tiles, bt, 0.044f, 1.0f);
+                    } else {
+                        rlRotatef(22.0f, 0.0f, 1.0f, 0.0f);
+                        DrawNaturalBlockMini3D(spritesheet_tiles, id, bt, 1.06f, 1.0f, true);
+                    }
+                rlPopMatrix();
+            EndMode3D();
+        EndTextureMode();
+        rlDrawRenderBatchActive();
+
+        Image snap = LoadImageFromTexture(cell_rt.texture);
+        if (snap.data && snap.width == kCell && snap.height == kCell) {
+            if (snap.format != PIXELFORMAT_UNCOMPRESSED_R8G8B8A8) {
+                ImageFormat(&snap, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+            }
+            ImageFlipVertical(&snap);
+            const auto* src_bytes = static_cast<const unsigned char*>(snap.data);
+
+            // Auto-centrado exacto por bounding-box visible (alpha > 0)
+            int min_x = kCell, min_y = kCell, max_x = -1, max_y = -1;
+            for (int y = 0; y < kCell; ++y) {
+                for (int x = 0; x < kCell; ++x) {
+                    if (src_bytes[(static_cast<size_t>(y) * kCell + x) * 4u + 3u] > 0) {
+                        if (x < min_x) min_x = x;
+                        if (x > max_x) max_x = x;
+                        if (y < min_y) min_y = y;
+                        if (y > max_y) max_y = y;
+                    }
+                }
+            }
+
+            int dst_cell_x = col * kCell;
+            int dst_cell_y = row * kCell;
+            if (max_x >= min_x && max_y >= min_y) {
+                int bw = max_x - min_x + 1;
+                int bh = max_y - min_y + 1;
+                int pad_x = (kCell - bw) / 2;
+                int pad_y = (kCell - bh) / 2;
+                const size_t copy_bytes = static_cast<size_t>(bw) * 4u;
+                for (int y = 0; y < bh; ++y) {
+                    std::memcpy(
+                        dst_bytes + (static_cast<size_t>(dst_cell_y + pad_y + y) * static_cast<size_t>(atlas_img.width) + static_cast<size_t>(dst_cell_x + pad_x)) * 4u,
+                        src_bytes + (static_cast<size_t>(min_y + y) * static_cast<size_t>(kCell) + static_cast<size_t>(min_x)) * 4u,
+                        copy_bytes
+                    );
+                }
+            }
+            s_natural_icon_rects[id] = { (float)dst_cell_x, (float)dst_cell_y, (float)kCell, (float)kCell };
+        }
+        if (snap.data) UnloadImage(snap);
+    }
+
+    s_natural_icons_tex = LoadTextureFromImage(atlas_img);
+    if (s_natural_icons_tex.id != 0) {
+        SetTextureFilter(s_natural_icons_tex, TEXTURE_FILTER_POINT);
+    }
+    UnloadImage(atlas_img);
+    UnloadRenderTexture(cell_rt);
+
+    // Pre-horneado de siluetas de ranuras de armadura vacías a partir de los sprites reales de hierro
+    if (s_armor_slot_silhouettes.id != 0) {
+        UnloadTexture(s_armor_slot_silhouettes);
+        s_armor_slot_silhouettes = { 0 };
+    }
+    static const char* kSilPaths[4] = {
+        "assets/textures/item/iron_helmet.png",
+        "assets/textures/item/iron_chestplate.png",
+        "assets/textures/item/iron_leggings.png",
+        "assets/textures/item/iron_boots.png"
+    };
+    const int kSilSize = 128;
+    Image strip = GenImageColor(kSilSize * 4, kSilSize, BLANK);
+    if (strip.format != PIXELFORMAT_UNCOMPRESSED_R8G8B8A8) {
+        ImageFormat(&strip, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+    }
+    auto* strip_px = static_cast<unsigned char*>(strip.data);
+    bool any_sil = false;
+    for (int i = 0; i < 4; ++i) {
+        if (!std::filesystem::exists(kSilPaths[i])) continue;
+        Image img = LoadImage(kSilPaths[i]);
+        if (!img.data) continue;
+        if (img.width != kSilSize || img.height != kSilSize) {
+            ImageResizeNN(&img, kSilSize, kSilSize);
+        }
+        if (img.format != PIXELFORMAT_UNCOMPRESSED_R8G8B8A8) {
+            ImageFormat(&img, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8);
+        }
+        const auto* src_px = static_cast<const unsigned char*>(img.data);
+        const int ox = i * kSilSize;
+        for (int y = 0; y < kSilSize; ++y) {
+            for (int x = 0; x < kSilSize; ++x) {
+                const size_t si = (static_cast<size_t>(y) * kSilSize + x) * 4u;
+                unsigned char a = src_px[si + 3];
+                if (a == 0) continue;
+                float lum = (0.299f * src_px[si] + 0.587f * src_px[si + 1] + 0.114f * src_px[si + 2]) / 255.0f;
+                float shade = 0.68f + 0.42f * lum;
+                const size_t di = (static_cast<size_t>(y) * (kSilSize * 4) + (ox + x)) * 4u;
+                strip_px[di + 0] = static_cast<unsigned char>(std::clamp((int)(94.0f * shade), 0, 255));
+                strip_px[di + 1] = static_cast<unsigned char>(std::clamp((int)(109.0f * shade), 0, 255));
+                strip_px[di + 2] = static_cast<unsigned char>(std::clamp((int)(132.0f * shade), 0, 255));
+                strip_px[di + 3] = static_cast<unsigned char>(std::clamp((int)(a * 0.62f), 0, 255));
+            }
+        }
+        UnloadImage(img);
+        any_sil = true;
+    }
+    if (any_sil) {
+        s_armor_slot_silhouettes = LoadTextureFromImage(strip);
+        if (s_armor_slot_silhouettes.id != 0) {
+            SetTextureFilter(s_armor_slot_silhouettes, TEXTURE_FILTER_POINT);
+        }
+    }
+    UnloadImage(strip);
+}
+
+Texture2D GetArmorSlotSilhouettesTex() {
+    return s_armor_slot_silhouettes;
+}
+
+bool GetPrebakedBlockIconUV(uint8_t block_id, Texture2D& out_tex, Rectangle& out_src) {
+    if (s_natural_icons_tex.id == 0) return false;
+    auto it = s_natural_icon_rects.find(block_id);
+    if (it == s_natural_icon_rects.end()) return false;
+    out_tex = s_natural_icons_tex;
+    out_src = it->second;
+    return true;
+}
+
+static const char* kInvPreviewPixelArtFs = R"GLSL(
+#version 330
+uniform sampler2D colorTex;
+uniform sampler2D depthTex;
+uniform sampler2D paletteLut;
+uniform vec2 texRes;
+uniform float nearPlane;
+uniform float farPlane;
+uniform int hasPaletteLut;
+out vec4 finalColor;
+
+float linear_d(float d) {
+    if (d >= 0.99999) return farPlane;
+    float ndc = d * 2.0 - 1.0;
+    return (2.0 * nearPlane * farPlane) /
+           max(farPlane + nearPlane - ndc * (farPlane - nearPlane), 1e-4);
+}
+
+vec3 sample_palette(vec3 rgb) {
+    vec3 c = clamp(rgb, 0.0, 1.0) * 63.0;
+    int r = clamp(int(c.r + 0.5), 0, 63);
+    int g = clamp(int(c.g + 0.5), 0, 63);
+    int b = clamp(int(c.b + 0.5), 0, 63);
+    int tileX = b & 7;
+    int tileY = b >> 3;
+    return texelFetch(paletteLut, ivec2(tileX * 64 + r, tileY * 64 + g), 0).rgb;
+}
+
+vec3 srgb_to_linear(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    vec3 lo = c / 12.92;
+    vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));
+    return mix(hi, lo, vec3(lessThanEqual(c, vec3(0.04045))));
+}
+
+vec3 linear_to_srgb(vec3 c) {
+    c = max(c, vec3(0.0));
+    vec3 lo = c * 12.92;
+    vec3 hi = 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055;
+    return clamp(mix(hi, lo, vec3(lessThanEqual(c, vec3(0.0031308)))), 0.0, 1.0);
+}
+
+vec3 linear_to_oklab(vec3 c) {
+    float l = 0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b;
+    float m = 0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b;
+    float s = 0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b;
+    vec3 lms = vec3(l, m, s);
+    vec3 cbrt = sign(lms) * pow(max(abs(lms), vec3(1e-7)), vec3(1.0 / 3.0));
+    return vec3(
+        0.2104542553 * cbrt.x + 0.7936177850 * cbrt.y - 0.0040720468 * cbrt.z,
+        1.9779984951 * cbrt.x - 2.4285922050 * cbrt.y + 0.4505937099 * cbrt.z,
+        0.0259040371 * cbrt.x + 0.7827717662 * cbrt.y - 0.8086757660 * cbrt.z
+    );
+}
+
+vec3 oklab_to_linear(vec3 lab) {
+    float l_ = lab.x + 0.3963377774 * lab.y + 0.2158037573 * lab.z;
+    float m_ = lab.x - 0.1055613458 * lab.y - 0.0638541728 * lab.z;
+    float s_ = lab.x - 0.0894841775 * lab.y - 1.2914855480 * lab.z;
+    float l = l_ * l_ * l_;
+    float m = m_ * m_ * m_;
+    float s = s_ * s_ * s_;
+    return vec3(
+        +4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
+    );
+}
+
+void main() {
+    int maxX = max(int(texRes.x) - 1, 0);
+    int maxY = max(int(texRes.y) - 1, 0);
+    ivec2 p = clamp(ivec2(gl_FragCoord.xy), ivec2(0), ivec2(maxX, maxY));
+
+    vec4 col = texelFetch(colorTex, p, 0);
+    if (col.a < 0.5) discard;
+
+    float d = texelFetch(depthTex, p, 0).r;
+    float zc = linear_d(d);
+    float invZc = 1.0 / max(zc, 0.05);
+    float edgeShift = 0.0;
+
+    ivec2 offs[4] = ivec2[4](ivec2(-1, 0), ivec2(1, 0), ivec2(0, -1), ivec2(0, 1));
+    for (int i = 0; i < 4; ++i) {
+        ivec2 q = p + offs[i];
+        if (q.x < 0 || q.y < 0 || q.x > maxX || q.y > maxY) {
+            edgeShift = min(edgeShift, -0.14);
+            continue;
+        }
+        vec4 cq = texelFetch(colorTex, q, 0);
+        if (cq.a < 0.5) {
+            edgeShift = min(edgeShift, -0.14);
+        } else {
+            float zq = linear_d(texelFetch(depthTex, q, 0).r);
+            float invZq = 1.0 / max(zq, 0.05);
+            if (invZc - invZq > 0.14) {
+                edgeShift = min(edgeShift, -0.10);
+            }
+        }
+    }
+
+    vec3 lab = linear_to_oklab(srgb_to_linear(col.rgb));
+    if (edgeShift < 0.0) {
+        float k = clamp(-edgeShift / 0.14, 0.0, 1.0);
+        lab.x = max(0.12, lab.x * mix(1.0, 0.64, k));
+        lab.z -= 0.008 * k;
+    }
+
+    vec3 outRgb = linear_to_srgb(oklab_to_linear(lab));
+    if (hasPaletteLut == 1) {
+        vec3 palRgb = sample_palette(outRgb);
+        float qLuma = dot(outRgb, vec3(0.2126, 0.7152, 0.0722));
+        float snapW = 0.40 * smoothstep(0.10, 0.42, qLuma);
+        outRgb = mix(outRgb, palRgb, snapW);
+    }
+    finalColor = vec4(outRgb, 1.0);
+}
+)GLSL";
+
+static void EnsureInvPreviewTargets(int rt_w, int rt_h) {
+    if (s_inv_preview_raw.id == 0 || s_inv_preview_raw.texture.width != rt_w || s_inv_preview_raw.texture.height != rt_h) {
+        if (s_inv_preview_raw.id != 0) {
+            rlUnloadFramebuffer(s_inv_preview_raw.id);
+            if (s_inv_preview_raw.texture.id != 0) rlUnloadTexture(s_inv_preview_raw.texture.id);
+            if (s_inv_preview_raw.depth.id != 0) rlUnloadTexture(s_inv_preview_raw.depth.id);
+            s_inv_preview_raw = { 0 };
+        }
+        unsigned int fbo = rlLoadFramebuffer();
+        if (fbo != 0) {
+            rlEnableFramebuffer(fbo);
+            unsigned int col_id = rlLoadTexture(nullptr, rt_w, rt_h, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8, 1);
+            unsigned int dep_id = rlLoadTextureDepth(rt_w, rt_h, false);
+            rlFramebufferAttach(fbo, col_id, RL_ATTACHMENT_COLOR_CHANNEL0, RL_ATTACHMENT_TEXTURE2D, 0);
+            rlFramebufferAttach(fbo, dep_id, RL_ATTACHMENT_DEPTH, RL_ATTACHMENT_TEXTURE2D, 0);
+            bool ok = rlFramebufferComplete(fbo);
+            rlDisableFramebuffer();
+            if (ok && col_id != 0 && dep_id != 0) {
+                s_inv_preview_raw.id = fbo;
+                s_inv_preview_raw.texture = { col_id, rt_w, rt_h, 1, PIXELFORMAT_UNCOMPRESSED_R8G8B8A8 };
+                s_inv_preview_raw.depth = { dep_id, rt_w, rt_h, 1, 19 };
+                SetTextureFilter(s_inv_preview_raw.texture, TEXTURE_FILTER_POINT);
+                SetTextureWrap(s_inv_preview_raw.texture, TEXTURE_WRAP_CLAMP);
+                SetTextureFilter(s_inv_preview_raw.depth, TEXTURE_FILTER_POINT);
+                SetTextureWrap(s_inv_preview_raw.depth, TEXTURE_WRAP_CLAMP);
+            } else {
+                rlUnloadFramebuffer(fbo);
+                if (col_id != 0) rlUnloadTexture(col_id);
+                if (dep_id != 0) rlUnloadTexture(dep_id);
+            }
+        }
+    }
+    if (s_inv_preview_rt.id == 0 || s_inv_preview_rt.texture.width != rt_w || s_inv_preview_rt.texture.height != rt_h) {
+        if (s_inv_preview_rt.id != 0) UnloadRenderTexture(s_inv_preview_rt);
+        s_inv_preview_rt = LoadRenderTexture(rt_w, rt_h);
+        if (s_inv_preview_rt.id != 0) {
+            SetTextureFilter(s_inv_preview_rt.texture, TEXTURE_FILTER_POINT);
+            SetTextureWrap(s_inv_preview_rt.texture, TEXTURE_WRAP_CLAMP);
+        }
+    }
+    if (s_inv_preview_pa_shader.id == 0) {
+        s_inv_preview_pa_shader = LoadShaderFromMemory(nullptr, kInvPreviewPixelArtFs);
+        if (s_inv_preview_pa_shader.id != 0) {
+            s_inv_pa_color_loc   = GetShaderLocation(s_inv_preview_pa_shader, "colorTex");
+            s_inv_pa_depth_loc   = GetShaderLocation(s_inv_preview_pa_shader, "depthTex");
+            s_inv_pa_pal_loc     = GetShaderLocation(s_inv_preview_pa_shader, "paletteLut");
+            s_inv_pa_res_loc     = GetShaderLocation(s_inv_preview_pa_shader, "texRes");
+            s_inv_pa_near_loc    = GetShaderLocation(s_inv_preview_pa_shader, "nearPlane");
+            s_inv_pa_far_loc     = GetShaderLocation(s_inv_preview_pa_shader, "farPlane");
+            s_inv_pa_has_pal_loc = GetShaderLocation(s_inv_preview_pa_shader, "hasPaletteLut");
+        }
+    }
+}
+
+void UpdateInventoryPlayerPreview(
+    Rectangle box,
+    Vector2 mouse_pos,
+    UI& ui,
+    Texture2D spritesheet_tiles,
+    Texture2D spritesheet_items,
+    Texture2D palette_lut
+) {
+    if (!IsWindowReady() || box.width <= 4.0f || box.height <= 4.0f) return;
+
+    // Resolución 124x124: mantiene el estilo pixel-art con mejor definición del rostro y armadura
+    const int rt_w = 124;
+    const int rt_h = 124;
+    EnsureInvPreviewTargets(rt_w, rt_h);
+    if (s_inv_preview_rt.id == 0) return;
+
+    float cx = box.x + box.width * 0.5f;
+    float cy = box.y + box.height * 0.36f;
+    float dx = std::clamp((mouse_pos.x - cx) / 140.0f, -1.0f, 1.0f);
+    float dy = std::clamp((mouse_pos.y - cy) / 130.0f, -1.0f, 1.0f);
+
+    ThirdPersonPlayerParams tp{};
+    tp.feet_pos = { 0.0f, 0.0f, 0.0f };
+    tp.body_yaw_deg = dx * 22.0f - 10.0f;
+    tp.head_yaw_deg = dx * 48.0f;
+    tp.head_pitch_deg = -dy * 24.0f;
+    tp.walk_phase = static_cast<float>(GetTime()) * 1.4f;
+    tp.walk_amount = 0.04f;
+    tp.light = 1.0f;
+    tp.hurt_flash = 0.0f;
+    tp.is_dead = false;
+    tp.is_grounded = true;
+    tp.crouch_amount = 0.0f;
+
+    ViewmodelState dummy_vm{};
+    Camera3D cam{};
+    cam.position = { 0.0f, 1.02f, 3.65f };
+    cam.target   = { 0.0f, 0.90f, 0.0f };
+    cam.up       = { 0.0f, 1.0f, 0.0f };
+    cam.fovy     = 39.0f;
+    cam.projection = CAMERA_PERSPECTIVE;
+
+    const float near_p = 0.05f;
+    const float far_p = 30.0f;
+    const bool use_pa_pass = (s_inv_preview_raw.id != 0 && s_inv_preview_raw.depth.id != 0 && s_inv_preview_pa_shader.id != 0);
+
+    rlDrawRenderBatchActive();
+    rlSetClipPlanes(near_p, far_p);
+    if (use_pa_pass) {
+        // Paso 1: renderizar el modelo 3D a baja resolución (color + depth)
+        BeginTextureMode(s_inv_preview_raw);
+            ClearBackground(BLANK);
+            BeginMode3D(cam);
+                rlEnableDepthTest();
+                rlEnableDepthMask();
+                DrawThirdPersonPlayer(tp, dummy_vm, ui, spritesheet_tiles, spritesheet_items);
+            EndMode3D();
+        EndTextureMode();
+        rlDrawRenderBatchActive();
+
+        // Paso 2: aplicar contorno por profundidad en OKLab y snap a paleta pixel-art
+        float res_v[2] = { (float)rt_w, (float)rt_h };
+        int has_pal = (palette_lut.id != 0) ? 1 : 0;
+        BeginTextureMode(s_inv_preview_rt);
+            ClearBackground(BLANK);
+            rlDisableDepthTest();
+            BeginShaderMode(s_inv_preview_pa_shader);
+                if (s_inv_pa_res_loc >= 0) SetShaderValue(s_inv_preview_pa_shader, s_inv_pa_res_loc, res_v, SHADER_UNIFORM_VEC2);
+                if (s_inv_pa_near_loc >= 0) SetShaderValue(s_inv_preview_pa_shader, s_inv_pa_near_loc, &near_p, SHADER_UNIFORM_FLOAT);
+                if (s_inv_pa_far_loc >= 0) SetShaderValue(s_inv_preview_pa_shader, s_inv_pa_far_loc, &far_p, SHADER_UNIFORM_FLOAT);
+                if (s_inv_pa_has_pal_loc >= 0) SetShaderValue(s_inv_preview_pa_shader, s_inv_pa_has_pal_loc, &has_pal, SHADER_UNIFORM_INT);
+                if (s_inv_pa_color_loc >= 0) SetShaderValueTexture(s_inv_preview_pa_shader, s_inv_pa_color_loc, s_inv_preview_raw.texture);
+                if (s_inv_pa_depth_loc >= 0) SetShaderValueTexture(s_inv_preview_pa_shader, s_inv_pa_depth_loc, s_inv_preview_raw.depth);
+                if (has_pal && s_inv_pa_pal_loc >= 0) SetShaderValueTexture(s_inv_preview_pa_shader, s_inv_pa_pal_loc, palette_lut);
+                DrawRectangle(0, 0, rt_w, rt_h, WHITE);
+                rlDrawRenderBatchActive();
+            EndShaderMode();
+            rlEnableDepthTest();
+        EndTextureMode();
+    } else {
+        BeginTextureMode(s_inv_preview_rt);
+            ClearBackground(BLANK);
+            BeginMode3D(cam);
+                rlEnableDepthTest();
+                rlEnableDepthMask();
+                DrawThirdPersonPlayer(tp, dummy_vm, ui, spritesheet_tiles, spritesheet_items);
+            EndMode3D();
+        EndTextureMode();
+    }
+    rlSetClipPlanes(0.05f, Config::get_far_clip());
+    rlDrawRenderBatchActive();
+}
+
+static void draw_pixel_ellipse(int cx, int cy, int rx, int ry, int step, Color col) {
+    if (rx <= 0 || ry <= 0 || step <= 0) return;
+    const float inv_rx2 = 1.0f / (float)(rx * rx);
+    const float inv_ry2 = 1.0f / (float)(ry * ry);
+    for (int dy = -ry; dy <= ry; dy += step) {
+        float y = (float)dy + step * 0.5f;
+        float t = 1.0f - y * y * inv_ry2;
+        if (t <= 0.0f) continue;
+        int half_w = (int)(std::sqrt(t) * (float)rx);
+        half_w = (half_w / step) * step;
+        if (half_w <= 0) continue;
+        DrawRectangle(cx - half_w, cy + dy, half_w * 2, step, col);
+    }
+}
+
+void DrawInventoryPlayerPreview(Rectangle box) {
+    const int bx = (int)box.x;
+    const int by = (int)box.y;
+    const int bw = (int)box.width;
+    const int bh = (int)box.height;
+    const int ps = 2; // Grilla pixel-art 2x2 igual que el personaje 82x82 -> 164x164
+
+    // 1. Degradado vertical escalonado en pizarra profunda
+    const int bands = 8;
+    static const Color kBgTop = { 20, 26, 38, 255 };
+    static const Color kBgMid = { 36, 47, 65, 255 };
+    static const Color kBgBot = { 24, 31, 45, 255 };
+    for (int i = 0; i < bands; ++i) {
+        float t = (float)i / (float)(bands - 1);
+        Color c;
+        if (t < 0.55f) {
+            float u = t / 0.55f;
+            c = {
+                (unsigned char)(kBgTop.r + (kBgMid.r - kBgTop.r) * u),
+                (unsigned char)(kBgTop.g + (kBgMid.g - kBgTop.g) * u),
+                (unsigned char)(kBgTop.b + (kBgMid.b - kBgTop.b) * u),
+                255
+            };
+        } else {
+            float u = (t - 0.55f) / 0.45f;
+            c = {
+                (unsigned char)(kBgMid.r + (kBgBot.r - kBgMid.r) * u),
+                (unsigned char)(kBgMid.g + (kBgBot.g - kBgMid.g) * u),
+                (unsigned char)(kBgMid.b + (kBgBot.b - kBgMid.b) * u),
+                255
+            };
+        }
+        int y0 = by + (i * bh) / bands;
+        int y1 = by + ((i + 1) * bh) / bands;
+        DrawRectangle(bx, y0, bw, y1 - y0, c);
+    }
+
+    // 2. Halo radial suave escalonado detrás del torso para dar profundidad
+    const int hcx = bx + bw / 2;
+    const int hcy = by + (int)(bh * 0.46f);
+    draw_pixel_ellipse(hcx, hcy, 62, 66, ps, Color{ 68, 92, 124, 30 });
+    draw_pixel_ellipse(hcx, hcy, 46, 50, ps, Color{ 82, 110, 148, 36 });
+    draw_pixel_ellipse(hcx, hcy, 30, 34, ps, Color{ 98, 128, 168, 34 });
+
+    // 3. Pedestal elíptico pixel-art + sombra de contacto bicapa bajo las botas
+    const int pcy = by + (int)(bh * 0.848f);
+    // Sombra proyectada en el suelo bajo el pedestal
+    draw_pixel_ellipse(hcx, pcy + 8, 52, 13, ps, Color{ 10, 14, 22, 115 });
+    // Canto frontal biselado del pedestal
+    draw_pixel_ellipse(hcx, pcy + 6, 46, 11, ps, Color{ 20, 26, 38, 255 });
+    draw_pixel_ellipse(hcx, pcy + 3, 46, 11, ps, Color{ 32, 41, 56, 255 });
+    // Borde superior iluminado y superficie de pizarra
+    draw_pixel_ellipse(hcx, pcy, 46, 11, ps, Color{ 64, 79, 102, 255 });
+    draw_pixel_ellipse(hcx, pcy + 1, 42, 9, ps, Color{ 44, 54, 72, 255 });
+    // Sombra de contacto elíptica bicapa bajo las botas
+    draw_pixel_ellipse(hcx, pcy + 1, 26, 6, ps, Color{ 10, 14, 22, 120 });
+    draw_pixel_ellipse(hcx, pcy + 1, 16, 4, ps, Color{ 8, 10, 18, 180 });
+
+    // 4. Viñeta interior sutil (marco pixel-art 2px)
+    DrawRectangle(bx, by, bw, ps, Color{ 14, 18, 28, 130 });
+    DrawRectangle(bx, by + bh - ps, bw, ps, Color{ 14, 18, 28, 145 });
+    DrawRectangle(bx, by, ps, bh, Color{ 14, 18, 28, 110 });
+    DrawRectangle(bx + bw - ps, by, ps, bh, Color{ 14, 18, 28, 110 });
+
+    // 5. Personaje 3D con estética pixel-art
+    if (s_inv_preview_rt.id == 0) return;
+    Rectangle src = { 0.0f, 0.0f, (float)s_inv_preview_rt.texture.width, -(float)s_inv_preview_rt.texture.height };
+    DrawTexturePro(s_inv_preview_rt.texture, src, box, { 0.0f, 0.0f }, 0.0f, WHITE);
 }

@@ -1,0 +1,16 @@
+{
+  "name": "Pechera de Hierro",
+  "requires_crafting_table": true,
+  "result": {
+    "type": "item",
+    "id": 24,
+    "count": 1
+  },
+  "ingredients": [
+    {
+      "type": "item",
+      "id": 4,
+      "count": 8
+    }
+  ]
+}

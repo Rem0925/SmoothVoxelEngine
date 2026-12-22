@@ -29,6 +29,8 @@ struct CliOptions {
     std::string capture_held_dir;
     bool capture_pixelart = false;
     std::string capture_pixelart_dir = "capture_pixelart";
+    bool capture_armor = false;
+    std::string capture_armor_dir = "capture_armor";
 };
 
 struct CaptureContext {

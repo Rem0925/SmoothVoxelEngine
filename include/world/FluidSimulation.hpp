@@ -29,6 +29,7 @@ struct FluidEdit {
     uint8_t level;
     FluidType type = FluidType::WATER;
     uint8_t solid_block = 255; // != Config::AIR => solidificacion (piedra/cobblestone)
+    bool user_triggered = false;
 };
 
 class FluidSimulator {
@@ -67,7 +68,15 @@ private:
     std::mutex active_mutex;
     int sim_tick_ = 0;
 
+    std::vector<std::shared_ptr<Chunk>> snap_grid_;
+    int snap_min_cx_ = 0;
+    int snap_min_cz_ = 0;
+    int snap_w_ = 0;
+    std::vector<uint64_t> to_process_buf_;
+    std::vector<FluidEdit> edits_buf_;
+    std::vector<uint64_t> next_active_buf_;
+
     void sim_loop();
     void simulate_water_pass();
-    void apply_fluid_edit(const std::vector<std::pair<std::pair<int,int>, std::shared_ptr<Chunk>>>& snap, const FluidEdit& e);
+    void apply_fluid_edit(const FluidEdit& e);
 };

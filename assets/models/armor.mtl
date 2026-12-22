@@ -1,0 +1,123 @@
+# SmoothVoxelEngine Sculpted Low-Poly Armor Palette (128-color exact)
+newmtl L_Base
+Kd 0.6549 0.4431 0.2353
+d 1.0000
+newmtl L_Dark
+Kd 0.4157 0.2706 0.1451
+d 1.0000
+newmtl L_Deep
+Kd 0.3412 0.1804 0.1098
+d 1.0000
+newmtl L_Light
+Kd 0.7765 0.5412 0.3020
+d 1.0000
+newmtl L_Strap
+Kd 0.2392 0.2000 0.1725
+d 1.0000
+newmtl L_Stitch
+Kd 0.9176 0.8196 0.6667
+d 1.0000
+newmtl L_Buckle
+Kd 0.9804 0.7765 0.2745
+d 1.0000
+newmtl L_Pouch
+Kd 0.5255 0.3529 0.1882
+d 1.0000
+newmtl I_Base
+Kd 0.2275 0.6941 0.5529
+d 1.0000
+newmtl I_Light
+Kd 0.3294 0.8235 0.6863
+d 1.0000
+newmtl I_Hi
+Kd 0.5255 0.9216 0.7765
+d 1.0000
+newmtl I_Dark
+Kd 0.1804 0.6000 0.4902
+d 1.0000
+newmtl I_Deep
+Kd 0.1647 0.4510 0.3608
+d 1.0000
+newmtl I_Steel
+Kd 0.3216 0.3804 0.4000
+d 1.0000
+newmtl I_Trim
+Kd 0.7490 0.8549 0.8941
+d 1.0000
+newmtl I_Strap
+Kd 0.2314 0.2392 0.2549
+d 1.0000
+newmtl S_Base
+Kd 0.7490 0.8549 0.8941
+d 1.0000
+newmtl S_Light
+Kd 0.9216 0.9490 0.9490
+d 1.0000
+newmtl S_Hi
+Kd 0.9529 0.9765 0.9843
+d 1.0000
+newmtl S_Dark
+Kd 0.6078 0.6431 0.7373
+d 1.0000
+newmtl S_Deep
+Kd 0.4510 0.5373 0.5451
+d 1.0000
+newmtl S_Trim
+Kd 0.3059 0.4078 0.5294
+d 1.0000
+newmtl S_Accent
+Kd 0.3137 0.3333 0.3608
+d 1.0000
+newmtl S_Gem
+Kd 0.2902 0.7216 0.9490
+d 1.0000
+Ke 0.1306 0.3247 0.4271
+newmtl G_Base
+Kd 0.9804 0.7765 0.2745
+d 1.0000
+newmtl G_Light
+Kd 1.0000 0.8745 0.4275
+d 1.0000
+newmtl G_Hi
+Kd 1.0000 0.9412 0.6667
+d 1.0000
+newmtl G_Dark
+Kd 0.8549 0.6667 0.2235
+d 1.0000
+newmtl G_Deep
+Kd 0.7961 0.5725 0.2902
+d 1.0000
+newmtl G_Trim
+Kd 0.5882 0.4431 0.1137
+d 1.0000
+newmtl G_Ruby
+Kd 0.8353 0.3098 0.2941
+d 1.0000
+newmtl G_Cloth
+Kd 0.6235 0.1961 0.1804
+d 1.0000
+newmtl D_Base
+Kd 0.2902 0.7216 0.9490
+d 1.0000
+newmtl D_Light
+Kd 0.5216 0.8510 1.0000
+d 1.0000
+newmtl D_Hi
+Kd 0.7098 0.9216 0.9882
+d 1.0000
+newmtl D_Edge
+Kd 0.8510 0.9608 1.0000
+d 1.0000
+newmtl D_Dark
+Kd 0.2863 0.5725 0.7843
+d 1.0000
+newmtl D_Deep
+Kd 0.3059 0.4078 0.5294
+d 1.0000
+newmtl D_Under
+Kd 0.1725 0.2000 0.2078
+d 1.0000
+newmtl D_Core
+Kd 0.8510 0.9608 1.0000
+d 1.0000
+Ke 0.3829 0.4324 0.4500

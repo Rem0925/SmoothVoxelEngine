@@ -40,6 +40,7 @@ struct GpuChunkBuf {
     int byte_size = 0;
     float min_y = 0.0f;
     float max_y = 128.0f;
+    uint8_t occupied_mask = 0;
     std::array<SubChunkRange, Config::NUM_SUBCHUNKS> sub_ranges{};
 };
 
@@ -96,6 +97,12 @@ struct SubChunk {
     std::vector<Vector3> t_vertices, t_normals;
     std::vector<Vector2> t_uvs, t_uvs2;
     std::vector<Color> t_colors;
+
+    // Cache empaquetado por sub-chunk (se llena solo en chunks editados)
+    std::vector<PackedTerrainVertex> cached_solid;
+    std::vector<PackedTerrainVertex> cached_plants;
+    std::vector<PackedTerrainVertex> cached_trans;
+    std::vector<PackedWaterVertex> cached_water;
 };
 
 class Chunk : public std::enable_shared_from_this<Chunk> {
@@ -186,13 +193,21 @@ public:
     // Edita solo la densidad (escultura suave del martillo). Devuelve true si el bloque pasó de solido a aire.
     bool set_density(int x, int y, int z, float density, uint8_t new_solid_block);
     uint8_t get_rotation(int x, int y, int z);
-    void set_water_node(int x, int y, int z, uint8_t level);
-    void set_fluid_node(int x, int y, int z, uint8_t level, uint8_t fluid_block);
-    void rebuild_mesh(bool water_only = false, uint8_t sub_mask = 0xFF);
+    void set_water_node(int x, int y, int z, uint8_t level, bool mark_save = true);
+    void set_fluid_node(int x, int y, int z, uint8_t level, uint8_t fluid_block, bool mark_save = true);
+    void rebuild_mesh(bool water_only = false, uint8_t sub_mask = 0);
     void save_to_disk();
+
+    size_t cached_solid_vertex_count() const {
+        size_t total = 0;
+        for (const auto& sc : subchunks) total += sc.cached_solid.size();
+        return total;
+    }
 
 private:
     std::future<void> gen_future;
+    bool has_terrain_cache = false;
+    bool has_water_cache = false;
 
     struct PendingEdit {
         int x, y, z;
@@ -207,11 +222,12 @@ private:
     void generate_thread();
     void rebuild_thread();
     void compute_subchunk_visibility(const Config::VoxelData* voxels_ptr, uint8_t sub_mask = 0xFF);
-    void build_mesh_data(const Config::VoxelData* voxels_ptr, int lod = 1, uint8_t sub_mask = 0xFF);
+    void build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_t& sub_mask);
     void build_construction_mesh(const Config::VoxelData* voxels_ptr, const uint8_t* light_grid = nullptr, uint8_t sub_mask = 0xFF,
                                  const Config::VoxelData* north = nullptr, const Config::VoxelData* south = nullptr,
                                  const Config::VoxelData* west = nullptr, const Config::VoxelData* east = nullptr,
                                  const Color* grass_tint_cache = nullptr, const Color* foliage_tint_cache = nullptr);
-    void build_water_mesh(const Config::VoxelData* voxels_ptr, int lod = 1, uint8_t sub_mask = 0xFF, const uint8_t* light_grid_ptr = nullptr);
-    void pack_meshes(int mask, uint8_t sub_mask = 0xFF);
+    void build_water_mesh(const Config::VoxelData* voxels_ptr, int lod = 1, uint8_t sub_mask = 0xFF,
+                          const uint8_t* light_grid_ptr = nullptr, const std::shared_ptr<Chunk> (*nb_in)[3] = nullptr);
+    void pack_meshes(int mask, uint8_t sub_mask = 0xFF, bool cache_subchunks = false);
 };

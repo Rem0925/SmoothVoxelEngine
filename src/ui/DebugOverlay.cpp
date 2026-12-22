@@ -85,7 +85,7 @@ void DrawDebugOverlay(const DebugOverlayParams& p) {
         lines.push_back({ TextFormat("Luz en jugador: %d (Sol: %d, Bloque: %d)", (int)max_l, (int)sun_l, (int)blk_l), Color{255, 235, 120, 255} });
     }
 
-    lines.push_back({ TextFormat("Hora: %.2f (%s)", norm_time, time_str.c_str()), Color{240, 240, 200, 255} });
+    lines.push_back({ TextFormat("Dia %d | Hora: %.2f (%s)", p.day_count, norm_time, time_str.c_str()), Color{240, 240, 200, 255} });
 
     if (p.spectator_mode) {
         lines.push_back({ "[ MODO ESPECTADOR ]", Color{100, 210, 255, 255} });

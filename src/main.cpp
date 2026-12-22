@@ -93,6 +93,9 @@ int main(int argc, char** argv) {
     } else if (cli.capture_pixelart) {
         SetConfigFlags(FLAG_WINDOW_HIDDEN);
         InitWindow(1280, 720, "Smooth Voxel Engine PixelArt Capture");
+    } else if (cli.capture_armor) {
+        SetConfigFlags(FLAG_WINDOW_HIDDEN);
+        InitWindow(1280, 720, "Smooth Voxel Engine Armor Capture");
     } else {
         InitWindow(1280, 720, "Smooth Voxel");
     }
@@ -130,6 +133,7 @@ int main(int argc, char** argv) {
 
     Texture2D spritesheet = texture_atlas.get_tiles_atlas();
     Texture2D spritesheet_items = texture_atlas.get_items_atlas();
+    PrebakeNaturalBlockIcons(spritesheet);
 
     Texture2D tex_sun = texture_atlas.get_sun();
     Texture2D tex_moon = texture_atlas.get_moon();
@@ -308,6 +312,7 @@ int main(int argc, char** argv) {
         float player_vel_y = 0.0f;
         bool is_grounded = false;
         float day_time = 1.5f; // Start at noon
+        int day_count = 1;
         bool spectator_mode = false;
         bool creative_mode = false;
         bool is_flying = false;
@@ -571,13 +576,14 @@ int main(int argc, char** argv) {
         if (active_world_ptr) {
             save_player_data(save_dir, camera, ui, gs.day_time, gs.health,
                              gs.has_bed_spawn, gs.bed_spawn_x, gs.bed_spawn_y, gs.bed_spawn_z,
-                             gs.creative_mode, gs.is_flying);
+                             gs.creative_mode, gs.is_flying, gs.day_count);
             active_world_ptr->stop_simulation();
             global_thread_pool.clear_queue();
             global_thread_pool.wait_idle();
             active_world_ptr->save_all();
             DatabaseIO::get().wait_idle();
             save_containers_to_db(ui);
+            save_mobs_to_db(mob_system);
             DatabaseIO::get().close_reader();
             if (db) {
                 sqlite3_close(db);
@@ -629,6 +635,7 @@ int main(int argc, char** argv) {
             sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS chunks (cx INTEGER, cz INTEGER, chunk_data BLOB, PRIMARY KEY(cx, cz))", 0, 0, 0);
             sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS chests (x INTEGER, y INTEGER, z INTEGER, data TEXT, PRIMARY KEY(x, y, z))", 0, 0, 0);
             sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS furnaces (x INTEGER, y INTEGER, z INTEGER, data TEXT, PRIMARY KEY(x, y, z))", 0, 0, 0);
+            sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS mobs (id INTEGER PRIMARY KEY, data TEXT)", 0, 0, 0);
             DatabaseIO::get().init_world_index(save_dir + "/chunks.db", db);
         } else {
             std::cerr << "[World] Error opening chunks.db: " << (db ? sqlite3_errmsg(db) : "out of memory") << std::endl;
@@ -646,6 +653,7 @@ int main(int argc, char** argv) {
         mob_system.clear();
         gs = GameState{};
         load_containers_from_db(ui);
+        load_mobs_from_db(mob_system);
 
         active_world_ptr = std::make_unique<World>(mat_solid, mat_plants, mat_water);
         active_world_ptr->mat_water_depth = mat_water_depth;
@@ -656,7 +664,7 @@ int main(int argc, char** argv) {
         camera.up = { 0.0f, 1.0f, 0.0f };
         bool has_player_file = load_player_data(save_dir, camera, ui, gs.day_time, gs.health,
                                                 &gs.has_bed_spawn, &gs.bed_spawn_x, &gs.bed_spawn_y, &gs.bed_spawn_z,
-                                                &gs.creative_mode, &gs.is_flying);
+                                                &gs.creative_mode, &gs.is_flying, &gs.day_count);
         if (!has_player_file) {
             gs.creative_mode = default_creative;
             gs.is_flying = false;
@@ -703,7 +711,9 @@ int main(int argc, char** argv) {
 
         if (IsKeyPressed(KEY_ESCAPE)) {
             if (menu.is_paused()) {
-                if (menu.state != MENU_MAIN) {
+                if (menu.state == MENU_OPTIONS && MenuOptions::is_rebinding()) {
+                    MenuOptions::cancel_rebind();
+                } else if (menu.state != MENU_MAIN) {
                     menu.go_back();
                 }
             } else if (active_world_ptr) {
@@ -788,6 +798,14 @@ int main(int argc, char** argv) {
                     item_drops.spawn_tool(drop_pos, t.type, t.tier, t.durability_current, scatter_vel(), 1.2f);
                 }
             }
+            for (const auto& a : ui.armor_slots) {
+                if (a.equipped && a.durability_current > 0) {
+                    if (const auto* info = Config::get_armor_info(a.slot, a.tier)) {
+                        item_drops.spawn(drop_pos, info->item_id, true, 1, scatter_vel(), 1.2f);
+                    }
+                }
+            }
+            ui.clear_armor_slots();
             ui.tool_inventory.clear();
             ui.selected_tool_idx = -1;
             ui.slots[0].count = 0; ui.slots[0].id = Config::AIR; ui.slots[0].name = "";
@@ -795,6 +813,20 @@ int main(int argc, char** argv) {
 
         auto apply_damage = [&](int amount, const std::string& reason) {
             if (gs.spectator_mode || gs.creative_mode || gs.is_dead || gs.hurt_timer > 0.0f || amount <= 0) return;
+            const bool bypass_armor = (reason == "Caido al vacio" || reason == "Ahogado" || reason == "Caída desde gran altura");
+            if (!bypass_armor) {
+                int def = ui.get_total_armor_defense();
+                if (def > 0) {
+                    int raw_amount = amount;
+                    float mult = 1.0f - std::min(20, def) * 0.04f;
+                    amount = std::max(1, static_cast<int>(std::lround(static_cast<float>(raw_amount) * mult)));
+                    auto broken_armor = ui.damage_equipped_armor(raw_amount);
+                    for (const auto& bname : broken_armor) {
+                        AudioManager::get().play(SoundType::BREAK_STONE, 0.85f, 0.08f, 1.45f);
+                        chat.add_message(TextFormat("[Armadura] Tu %s se ha roto!", bname.c_str()));
+                    }
+                }
+            }
             gs.health -= amount;
             gs.hurt_timer = 0.4f;
             gs.hurt_flash_timer = 0.25f;
@@ -846,7 +878,7 @@ int main(int argc, char** argv) {
         }
 
         if (!ui.is_open && !chat.is_open && !menu.is_paused() && !gs.is_dead) {
-            if (IsKeyPressed(KEY_SPACE)) {
+            if (IsKeyPressed(Config::KEYS.jump)) {
                 double now_t = GetTime();
                 if (gs.creative_mode && !gs.spectator_mode && (now_t - gs.last_space_press_time) <= 0.28) {
                     gs.is_flying = !gs.is_flying;
@@ -860,7 +892,7 @@ int main(int argc, char** argv) {
                     if (!gs.is_flying) gs.jump_queued = true;
                 }
             }
-            if (IsKeyPressed(KEY_Q)) {
+            if (IsKeyPressed(Config::KEYS.drop_item)) {
                 Vector3 forward_dir = Vector3Normalize(Vector3Subtract(camera.target, camera.position));
                 Vector3 throw_pos = Vector3Add(camera.position, Vector3Scale(forward_dir, 0.6f));
                 Vector3 throw_vel = Vector3Add(Vector3Scale(forward_dir, 5.0f), Vector3{ 0.0f, 2.0f, 0.0f });
@@ -929,7 +961,7 @@ int main(int argc, char** argv) {
             if (ui.selected_slot == 0) {
                 ToolSlot* ht = ui.get_active_tool();
                 if (ht && ht->type == TOOL_HAMMER) {
-                    bool toggle = IsKeyPressed(KEY_R);
+                    bool toggle = IsKeyPressed(Config::KEYS.hammer_mode);
                     if (!toggle && IsMouseButtonPressed(MOUSE_RIGHT_BUTTON)) {
                         uint8_t lb = ray_hit_valid ? world.get_block((int)std::round(target_solid.x), (int)std::round(target_solid.y), (int)std::round(target_solid.z)) : (uint8_t)Config::AIR;
                         bool is_interactive = (lb == Config::CHEST || lb == Config::CRAFTING_TABLE ||
@@ -1011,6 +1043,12 @@ int main(int argc, char** argv) {
                 ui.selected_slot < (int)ui.slots.size() && ui.slots[ui.selected_slot].count > 0 &&
                 ui.slots[ui.selected_slot].id == 254) {
                 int held_item = ui.resolve_item_id(ui.slots[ui.selected_slot]);
+                if (held_item >= 0 && Config::is_armor_item((uint8_t)held_item)) {
+                    if (ui.equip_armor_from_slot(ui.slots[ui.selected_slot])) {
+                        AudioManager::get().play(SoundType::UI_CLICK, 0.52f, 0.06f, 0.92f);
+                    }
+                    held_item = -1;
+                }
                 auto swap_held_bucket = [&](uint8_t new_item) {
                     if (gs.creative_mode) return;
                     InventorySlot& hs = ui.slots[ui.selected_slot];
@@ -1502,20 +1540,20 @@ int main(int argc, char** argv) {
         }
 
         if (!chat.is_open && !ui.is_open && !menu.is_paused()) {
-            if (IsKeyPressed(KEY_T)) {
+            if (IsKeyPressed(Config::KEYS.chat)) {
                 chat.toggle();
             } else if (IsKeyPressed(KEY_SLASH)) {
                 chat.toggle();
                 chat.current_input = "/";
-            } else if (IsKeyDown(KEY_F3) && IsKeyPressed(KEY_G)) {
+            } else if (IsKeyDown(Config::KEYS.debug_overlay) && IsKeyPressed(KEY_G)) {
                 gs.show_chunks = !gs.show_chunks;
                 chat.add_message(gs.show_chunks ? "Límites de chunks visibles" : "Límites de chunks ocultos");
-            } else if (IsKeyPressed(KEY_F9)) {
+            } else if (IsKeyPressed(Config::KEYS.chunk_borders)) {
                 gs.show_chunks = !gs.show_chunks;
                 chat.add_message(gs.show_chunks ? "Límites de chunks visibles" : "Límites de chunks ocultos");
-            } else if (IsKeyPressed(KEY_F5)) {
+            } else if (IsKeyPressed(Config::KEYS.camera_mode)) {
                 gs.camera_mode = (gs.camera_mode + 1) % 3;
-            } else if (IsKeyPressed(KEY_F3)) {
+            } else if (IsKeyPressed(Config::KEYS.debug_overlay)) {
                 gs.show_debug_info = !gs.show_debug_info;
             }
         }
@@ -1559,6 +1597,7 @@ int main(int argc, char** argv) {
             if (gs.sleep_timer >= 0.65f && !gs.sleep_advanced_time) {
                 gs.sleep_advanced_time = true;
                 gs.day_time = 0.28f;
+                gs.day_count++;
                 g_cozy_system.set_raining(false);
                 gs.health = std::min(gs.max_health, gs.health + 4);
                 chat.add_message("[Cama] Has dormido placidamente hasta el amanecer.");
@@ -1571,12 +1610,12 @@ int main(int argc, char** argv) {
         }
 
         bool can_move_cam = (!menu.is_paused() && !ui.is_open && !chat.is_open && !gs.is_dead && !gs.is_sleeping);
-        bool moving_horiz = can_move_cam && (IsKeyDown(KEY_W) || IsKeyDown(KEY_A) || IsKeyDown(KEY_S) || IsKeyDown(KEY_D));
-        bool sprinting_now = can_move_cam && !gs.spectator_mode && !gs.is_crouching && !IsKeyDown(KEY_LEFT_CONTROL)
-                          && IsKeyDown(KEY_LEFT_SHIFT) && moving_horiz && !gs.head_in_water && !gs.head_in_lava
+        bool moving_horiz = can_move_cam && (IsKeyDown(Config::KEYS.move_forward) || IsKeyDown(Config::KEYS.move_left) || IsKeyDown(Config::KEYS.move_back) || IsKeyDown(Config::KEYS.move_right));
+        bool sprinting_now = can_move_cam && !gs.spectator_mode && !gs.is_crouching && !IsKeyDown(Config::KEYS.crouch)
+                          && IsKeyDown(Config::KEYS.sprint) && moving_horiz && !gs.head_in_water && !gs.head_in_lava
                           && (gs.creative_mode || (!gs.stamina_exhausted && gs.stamina > 0.0f))
                           && !gs.is_drawing_bow && !gs.is_eating;
-        gs.is_zooming = can_move_cam && IsKeyDown(KEY_Z);
+        gs.is_zooming = can_move_cam && IsKeyDown(Config::KEYS.zoom);
         float base_fov = Config::FOV;
         float target_fov = base_fov;
         if (gs.is_zooming) {
@@ -1613,8 +1652,8 @@ int main(int argc, char** argv) {
 
         float strafe_dir = 0.0f;
         if (can_move_cam) {
-            if (IsKeyDown(KEY_D)) strafe_dir += 1.0f;
-            if (IsKeyDown(KEY_A)) strafe_dir -= 1.0f;
+            if (IsKeyDown(Config::KEYS.move_right)) strafe_dir += 1.0f;
+            if (IsKeyDown(Config::KEYS.move_left)) strafe_dir -= 1.0f;
         }
         gs.cam_roll = Lerp(gs.cam_roll, strafe_dir * 1.25f, std::min(1.0f, 10.0f * dt_frame));
 
@@ -1645,9 +1684,10 @@ int main(int argc, char** argv) {
                 gs.autosave_timer = 0.0f;
                 world.save_all();
                 enqueue_containers_autosave(ui);
-                save_player_data(save_dir, camera, ui, gs.day_time, gs.health,
-                                 gs.has_bed_spawn, gs.bed_spawn_x, gs.bed_spawn_y, gs.bed_spawn_z,
-                                 gs.creative_mode, gs.is_flying);
+                enqueue_mobs_autosave(mob_system);
+                enqueue_player_autosave(save_dir, camera, ui, gs.day_time, gs.health,
+                                        gs.has_bed_spawn, gs.bed_spawn_x, gs.bed_spawn_y, gs.bed_spawn_z,
+                                        gs.creative_mode, gs.is_flying, gs.day_count);
             }
 
             // Movimiento y físicas del jugador (2 sub-pasos deterministas de 25 ms por tick)
@@ -1656,46 +1696,46 @@ int main(int argc, char** argv) {
             if (!ui.is_open && !chat.is_open && !gs.is_dead) {
                 constexpr float SUB_DT = TICK_TIME * 0.5f;
                 Vector3 tick_start_pos = camera.position;
-                bool want_move_horiz = IsKeyDown(KEY_W) || IsKeyDown(KEY_A) || IsKeyDown(KEY_S) || IsKeyDown(KEY_D);
-                bool crouch_key_tick = IsKeyDown(KEY_LEFT_CONTROL);
+                bool want_move_horiz = IsKeyDown(Config::KEYS.move_forward) || IsKeyDown(Config::KEYS.move_left) || IsKeyDown(Config::KEYS.move_back) || IsKeyDown(Config::KEYS.move_right);
+                bool crouch_key_tick = IsKeyDown(Config::KEYS.crouch);
                 bool can_sprint_tick = !gs.spectator_mode && !gs.is_sleeping && !gs.is_crouching && !crouch_key_tick
-                                    && IsKeyDown(KEY_LEFT_SHIFT) && want_move_horiz
+                                    && IsKeyDown(Config::KEYS.sprint) && want_move_horiz
                                     && !gs.head_in_water && !gs.head_in_lava
                                     && (gs.creative_mode || (!gs.stamina_exhausted && gs.stamina > 0.0f))
                                     && !gs.is_drawing_bow && !gs.is_eating;
                 for (int sub = 0; sub < 2; ++sub) {
                     Vector3 old_pos = camera.position;
                     if (gs.spectator_mode) {
-                        float spec_speed = (IsKeyDown(KEY_LEFT_SHIFT) ? 40.0f : 15.0f) * SUB_DT;
+                        float spec_speed = (IsKeyDown(Config::KEYS.sprint) ? 40.0f : 15.0f) * SUB_DT;
                         Vector3 movement = { 0.0f, 0.0f, 0.0f };
-                        if (IsKeyDown(KEY_W)) movement.x += spec_speed;
-                        if (IsKeyDown(KEY_S)) movement.x -= spec_speed;
-                        if (IsKeyDown(KEY_D)) movement.y += spec_speed;
-                        if (IsKeyDown(KEY_A)) movement.y -= spec_speed;
-                        if (IsKeyDown(KEY_SPACE)) movement.z += spec_speed;
-                        if (IsKeyDown(KEY_LEFT_CONTROL)) movement.z -= spec_speed;
+                        if (IsKeyDown(Config::KEYS.move_forward)) movement.x += spec_speed;
+                        if (IsKeyDown(Config::KEYS.move_back)) movement.x -= spec_speed;
+                        if (IsKeyDown(Config::KEYS.move_right)) movement.y += spec_speed;
+                        if (IsKeyDown(Config::KEYS.move_left)) movement.y -= spec_speed;
+                        if (IsKeyDown(Config::KEYS.jump)) movement.z += spec_speed;
+                        if (IsKeyDown(Config::KEYS.crouch)) movement.z -= spec_speed;
                         UpdateCameraPro(&camera, movement, Vector3{ 0.0f, 0.0f, 0.0f }, 0.0f);
                     } else if (gs.creative_mode && gs.is_flying) {
-                        float fly_speed = (IsKeyDown(KEY_LEFT_SHIFT) ? 19.5f : 10.8f) * SUB_DT;
+                        float fly_speed = (IsKeyDown(Config::KEYS.sprint) ? 19.5f : 10.8f) * SUB_DT;
                         Vector3 movement = { 0.0f, 0.0f, 0.0f };
-                        if (IsKeyDown(KEY_W)) movement.x += fly_speed;
-                        if (IsKeyDown(KEY_S)) movement.x -= fly_speed;
-                        if (IsKeyDown(KEY_D)) movement.y += fly_speed;
-                        if (IsKeyDown(KEY_A)) movement.y -= fly_speed;
+                        if (IsKeyDown(Config::KEYS.move_forward)) movement.x += fly_speed;
+                        if (IsKeyDown(Config::KEYS.move_back)) movement.x -= fly_speed;
+                        if (IsKeyDown(Config::KEYS.move_right)) movement.y += fly_speed;
+                        if (IsKeyDown(Config::KEYS.move_left)) movement.y -= fly_speed;
                         UpdateCameraPro(&camera, movement, Vector3{ 0.0f, 0.0f, 0.0f }, 0.0f);
                         float v_fly = 0.0f;
-                        if (IsKeyDown(KEY_SPACE)) v_fly += 8.2f;
-                        if (IsKeyDown(KEY_LEFT_CONTROL)) v_fly -= 8.2f;
+                        if (IsKeyDown(Config::KEYS.jump)) v_fly += 8.2f;
+                        if (IsKeyDown(Config::KEYS.crouch)) v_fly -= 8.2f;
                         gs.player_vel_y = v_fly;
                     } else {
                         bool crouch_key = crouch_key_tick;
                         bool is_sprinting = can_sprint_tick;
                         float walk_speed = ((gs.is_crouching || crouch_key || gs.is_drawing_bow) ? 1.65f : (is_sprinting ? 8.5f : 4.5f)) * SUB_DT;
                         Vector3 movement = { 0.0f, 0.0f, 0.0f };
-                        if (IsKeyDown(KEY_W)) movement.x += walk_speed;
-                        if (IsKeyDown(KEY_S)) movement.x -= walk_speed;
-                        if (IsKeyDown(KEY_D)) movement.y += walk_speed;
-                        if (IsKeyDown(KEY_A)) movement.y -= walk_speed;
+                        if (IsKeyDown(Config::KEYS.move_forward)) movement.x += walk_speed;
+                        if (IsKeyDown(Config::KEYS.move_back)) movement.x -= walk_speed;
+                        if (IsKeyDown(Config::KEYS.move_right)) movement.y += walk_speed;
+                        if (IsKeyDown(Config::KEYS.move_left)) movement.y -= walk_speed;
                         UpdateCameraPro(&camera, movement, Vector3{ 0.0f, 0.0f, 0.0f }, 0.0f);
                     }
 
@@ -1711,8 +1751,8 @@ int main(int argc, char** argv) {
                     pp_state.is_flying = gs.is_flying;
                     pp_state.fall_distance = gs.fall_distance;
                     pp_state.is_crouching = gs.is_crouching;
-                    bool crouch_in = !gs.spectator_mode && !(gs.creative_mode && gs.is_flying) && IsKeyDown(KEY_LEFT_CONTROL);
-                    UpdatePlayerPhysics(world, camera, pp_state, old_pos, post_update_pos, SUB_DT, sub_jump, IsKeyDown(KEY_SPACE), crouch_in);
+                    bool crouch_in = !gs.spectator_mode && !(gs.creative_mode && gs.is_flying) && IsKeyDown(Config::KEYS.crouch);
+                    UpdatePlayerPhysics(world, camera, pp_state, old_pos, post_update_pos, SUB_DT, sub_jump, IsKeyDown(Config::KEYS.jump), crouch_in);
                     gs.player_vel_y = pp_state.player_vel_y;
                     gs.is_grounded = pp_state.is_grounded;
                     gs.smooth_step_offset = pp_state.smooth_step_offset;
@@ -1987,7 +2027,10 @@ int main(int argc, char** argv) {
 
             // 1. Progresión del ciclo día/noche en ticks (24000 ticks = 20 minutos de día completo)
             gs.day_time += (PI / 12000.0f);
-            if (gs.day_time >= 2.0f * PI) gs.day_time -= 2.0f * PI;
+            if (gs.day_time >= 2.0f * PI) {
+                gs.day_time -= 2.0f * PI;
+                gs.day_count++;
+            }
 
             // 2. Físicas y recolección de Item Drops (si está muerto, no se magnetizan ni se recogen)
             Vector3 collect_pos = gs.is_dead ? Vector3{ -99999.0f, -99999.0f, -99999.0f } : camera.position;
@@ -2829,6 +2872,14 @@ int main(int argc, char** argv) {
 
         if (use_post) {
             EndTextureMode();
+            if (ui.is_open && ui.mode == UI_MODE_INVENTORY && ui.inventory_tab == 1) {
+                const int panel_w = 476;
+                const int panel_h = 432;
+                const int ipx = (sw_rt - panel_w) / 2;
+                const int ipy = (sh_rt - panel_h) / 2;
+                Rectangle prev_inner = { (float)(ipx + 72), (float)(ipy + 48), 164.0f, 164.0f };
+                UpdateInventoryPlayerPreview(prev_inner, GetMousePosition(), ui, spritesheet, spritesheet_items, pixel_art.palette_texture());
+            }
             BeginDrawing();
             ClearBackground(BLACK);
 
@@ -3158,8 +3209,38 @@ int main(int argc, char** argv) {
 
         chat.draw();
 
+        // Indicador compacto de día y fase del ciclo solar en la esquina superior derecha
+        if (!ui.is_open && !menu.is_paused() && !gs.is_dead) {
+            float norm_t = std::fmod(gs.day_time, 6.28318f);
+            if (norm_t < 0.0f) norm_t += 6.28318f;
+            const char* phase_txt = "Amanecer";
+            Color phase_col = Color{ 255, 206, 128, 255 };
+            if (norm_t >= 0.78f && norm_t < 2.35f) {
+                phase_txt = "Dia";
+                phase_col = Color{ 250, 232, 134, 255 };
+            } else if (norm_t >= 2.35f && norm_t < 3.92f) {
+                phase_txt = "Atardecer";
+                phase_col = Color{ 255, 166, 98, 255 };
+            } else if (norm_t >= 3.92f && norm_t < 5.49f) {
+                phase_txt = "Noche";
+                phase_col = Color{ 164, 194, 248, 255 };
+            }
+            const char* day_label = TextFormat("Dia %d  |  %s", gs.day_count, phase_txt);
+            int dtw = KenneyUI::measure_text(day_label, 14.0f, true);
+            int pill_w = dtw + 20;
+            int pill_h = 26;
+            int pill_x = GetScreenWidth() - pill_w - 12;
+            int pill_y = 12;
+            KenneyUI::draw_pixel_box(
+                { (float)pill_x, (float)pill_y, (float)pill_w, (float)pill_h },
+                Color{ 24, 30, 42, 224 }, Color{ 10, 13, 20, 255 },
+                Color{ 72, 86, 110, 220 }, Color{ 14, 18, 26, 255 }, 2, false
+            );
+            KenneyUI::draw_text_shadow(day_label, (float)(pill_x + 10), (float)(pill_y + 6), 14.0f, phase_col, true, 1);
+        }
+
         if (gs.show_debug_info) {
-            DebugOverlayParams do_params = { camera, world, ui, chat, gs.day_time, gs.show_chunks, gs.spectator_mode, gs.creative_mode, gs.is_flying, ray_hit_valid, target_solid, target_empty, cam_x, cam_z, gpu_label.c_str(), mob_system.active_count() };
+            DebugOverlayParams do_params = { camera, world, ui, chat, gs.day_time, gs.show_chunks, gs.spectator_mode, gs.creative_mode, gs.is_flying, ray_hit_valid, target_solid, target_empty, cam_x, cam_z, gpu_label.c_str(), mob_system.active_count(), gs.day_count };
             DrawDebugOverlay(do_params);
         }
 

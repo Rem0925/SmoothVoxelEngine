@@ -2,6 +2,7 @@
 #include "ui/KenneyUI.hpp"
 #include "core/AudioManager.hpp"
 #include "data/MobRegistry.hpp"
+#include "rendering/Viewmodel.hpp"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -67,7 +68,15 @@ static void draw_kenney_btn(int bx, int by, int bw, int bh, const char* label, i
 void UI::draw_block_icon(uint8_t block_id, int x, int y, int size) {
     if (block_id == Config::AIR) return;
     if (Config::BLOCKS.find(block_id) == Config::BLOCKS.end()) return;
-    
+
+    Texture2D pre_tex = { 0 };
+    Rectangle pre_src = { 0 };
+    if (GetPrebakedBlockIconUV(block_id, pre_tex, pre_src)) {
+        Rectangle dst = { (float)x, (float)y, (float)size, (float)size };
+        DrawTexturePro(pre_tex, pre_src, dst, {0, 0}, 0.0f, WHITE);
+        return;
+    }
+
     const auto& b = Config::BLOCKS.at(block_id);
     int tx = b.tex_x;
     int ty = b.tex_y;
@@ -214,6 +223,48 @@ static void draw_beta_heart_heal_overlay(int px, int py, int cur_state, int prev
     }
 }
 
+static void draw_armor_shield(int px, int py, int state) {
+    static const uint8_t shield_map[9][9] = {
+        { 0, 1, 1, 1, 1, 1, 1, 1, 0 },
+        { 1, 2, 4, 2, 2, 3, 3, 3, 1 },
+        { 1, 5, 2, 2, 2, 3, 3, 3, 1 },
+        { 1, 2, 2, 2, 2, 3, 3, 3, 1 },
+        { 1, 2, 2, 2, 2, 3, 3, 3, 1 },
+        { 0, 1, 2, 2, 2, 3, 3, 1, 0 },
+        { 0, 1, 2, 2, 2, 3, 3, 1, 0 },
+        { 0, 0, 1, 2, 2, 3, 1, 0, 0 },
+        { 0, 0, 0, 1, 1, 1, 0, 0, 0 }
+    };
+
+    Color border_col = Color{ 32, 39, 51, 245 };
+    Color fill_col   = Color{ 191, 218, 228, 255 }; // palette 0xBFDAE4
+    Color dark_col   = Color{ 115, 137, 139, 255 }; // palette 0x73898B
+    Color shine_col  = Color{ 235, 242, 242, 255 }; // palette 0xEBF2F2
+    Color empty_col  = Color{ 52, 62, 78, 175 };
+    Color empty_dk   = Color{ 37, 44, 56, 175 };
+
+    for (int r = 0; r < 9; ++r) {
+        for (int c = 0; c < 9; ++c) {
+            uint8_t val = shield_map[r][c];
+            if (val == 0) continue;
+
+            Color col = border_col;
+            if (val == 1) {
+                col = border_col;
+            } else if (val == 2) {
+                col = (state >= 1) ? fill_col : empty_col;
+            } else if (val == 3) {
+                col = (state == 2) ? fill_col : empty_col;
+            } else if (val == 4) {
+                col = (state >= 1) ? dark_col : empty_dk;
+            } else if (val == 5) {
+                col = (state >= 1) ? shine_col : empty_col;
+            }
+            DrawRectangle(px + c * 2, py + r * 2, 2, 2, col);
+        }
+    }
+}
+
 static void draw_bubble(int px, int py, bool filled) {
     if (filled) {
         DrawCircle(px + 8, py + 8, 7.0f, Color{ 32, 78, 122, 225 });
@@ -290,10 +341,23 @@ void UI::draw_survival_hud(int health, int max_health, float air_supply, float m
         }
     }
 
-    // Burbujas de oxígeno apiladas justo ENCIMA de los corazones en el lado derecho
+    // Barra de armadura (10 escudos = 20 puntos de defensa) justo encima de los corazones
+    int armor_def = get_total_armor_defense();
+    int armor_row_lift = 0;
+    if (armor_def > 0) {
+        int armor_y = hearts_y - 21;
+        for (int i = 0; i < 10; ++i) {
+            int val = armor_def - (i * 2);
+            int st = (val >= 2) ? 2 : ((val == 1) ? 1 : 0);
+            draw_armor_shield(hearts_x + i * 20, armor_y, st);
+        }
+        armor_row_lift = 21;
+    }
+
+    // Burbujas de oxígeno apiladas justo ENCIMA de los corazones/armadura en el lado derecho
     if (in_water || air_supply < max_air) {
         int bubbles_x = hearts_x + 4; // Alineado con la fila de corazones
-        int bubbles_y = hearts_y - 20; // Encima de los corazones
+        int bubbles_y = hearts_y - 20 - armor_row_lift; // Encima de los corazones/armadura
         int active_bubbles = (int)std::ceil((air_supply / std::max(max_air, 0.1f)) * 10.0f);
         active_bubbles = std::clamp(active_bubbles, 0, 10);
 
@@ -592,14 +656,26 @@ void UI::draw_hotbar_row_section(int px, int hb_y, int mouse_x, int mouse_y, boo
             int isz = is_sel ? (slot_size - 12) : (slot_size - 8);
             if (s.id == 254) {
                 for (auto& [iid, itype] : Config::ITEMS) {
-                    if (itype.name == s.name) { draw_item_icon(iid, ix, iy, isz); break; }
+                    if (itype.name == s.name) {
+                        draw_item_icon(iid, ix, iy, isz);
+                        if (const Config::ArmorInfo* ainfo = Config::get_armor_info_by_item(iid)) {
+                            if (s.durability >= 0 && ainfo->durability > 0) {
+                                float pct = std::clamp((float)s.durability / (float)ainfo->durability, 0.0f, 1.0f);
+                                Color dc = (pct > 0.5f) ? GREEN : ((pct > 0.2f) ? ORANGE : RED);
+                                DrawRectangle(ix, sy + slot_size - (is_sel ? 11 : 6), (int)(isz * pct), 3, dc);
+                            }
+                        }
+                        break;
+                    }
                 }
             } else if (s.id == 253) {
                 draw_mob_egg_icon(resolve_mob_spawn_id(s), ix, iy, isz);
             } else if (s.id != Config::AIR) {
                 draw_block_icon(s.id, ix, iy, isz);
             }
-            DrawText(TextFormat("%d", s.count), sx + slot_size - 18, sy + slot_size - (is_sel ? 16 : 13), 11, WHITE);
+            if (s.count > 1 || s.durability < 0) {
+                DrawText(TextFormat("%d", s.count), sx + slot_size - 18, sy + slot_size - (is_sel ? 16 : 13), 11, WHITE);
+            }
         }
 
         if (hover) {
@@ -609,7 +685,9 @@ void UI::draw_hotbar_row_section(int px, int hb_y, int mouse_x, int mouse_y, boo
 
             if (is_l_click) {
                 if (is_shift && slots[i].count > 0) {
-                    if (mode == UI_MODE_CHEST) {
+                    if (mode == UI_MODE_INVENTORY && slots[i].id == 254 && equip_armor_from_slot(slots[i])) {
+                        AudioManager::get().play(SoundType::UI_CLICK, 0.45f, 0.08f);
+                    } else if (mode == UI_MODE_CHEST) {
                         auto key = std::make_tuple((int)active_container_pos.x, (int)active_container_pos.y, (int)active_container_pos.z);
                         auto& c = world_chests[key];
                         for (auto& cs : c.slots) {
@@ -633,7 +711,7 @@ void UI::draw_hotbar_row_section(int px, int hb_y, int mouse_x, int mouse_y, boo
                         } else {
                             slots[i] = { AIR, "", 0 };
                         }
-                    } else if (!(creative_mode && creative_catalog_open)) {
+                    } else if (!(creative_mode && inventory_tab == 2)) {
                         for (size_t k = 0; k < storage.size(); k++) {
                             if (storage[k].id == slots[i].id && storage[k].name == slots[i].name && storage[k].count < 64) {
                                 int space = 64 - storage[k].count;
@@ -817,14 +895,26 @@ void UI::draw_player_inventory_section(int px, int py, int mouse_x, int mouse_y,
             const auto& s = storage[i];
             if (s.id == 254) {
                 for (auto& [iid, itype] : Config::ITEMS) {
-                    if (itype.name == s.name) { draw_item_icon(iid, sx + 4, sy + 4, slot_size - 8); break; }
+                    if (itype.name == s.name) {
+                        draw_item_icon(iid, sx + 4, sy + 4, slot_size - 8);
+                        if (const Config::ArmorInfo* ainfo = Config::get_armor_info_by_item(iid)) {
+                            if (s.durability >= 0 && ainfo->durability > 0) {
+                                float pct = std::clamp((float)s.durability / (float)ainfo->durability, 0.0f, 1.0f);
+                                Color dc = (pct > 0.5f) ? GREEN : ((pct > 0.2f) ? ORANGE : RED);
+                                DrawRectangle(sx + 4, sy + slot_size - 6, (int)((slot_size - 8) * pct), 3, dc);
+                            }
+                        }
+                        break;
+                    }
                 }
             } else if (s.id == 253) {
                 draw_mob_egg_icon(resolve_mob_spawn_id(s), sx + 4, sy + 4, slot_size - 8);
             } else if (s.id != Config::AIR) {
                 draw_block_icon(s.id, sx + 4, sy + 4, slot_size - 8);
             }
-            DrawText(TextFormat("%d", s.count), sx + slot_size - 18, sy + slot_size - 13, 11, WHITE);
+            if (s.count > 1 || s.durability < 0) {
+                DrawText(TextFormat("%d", s.count), sx + slot_size - 18, sy + slot_size - 13, 11, WHITE);
+            }
         }
         
         if (hover) {
@@ -840,7 +930,9 @@ void UI::draw_player_inventory_section(int px, int py, int mouse_x, int mouse_y,
 
             if (is_l_click) {
                 if (is_shift && storage[i].count > 0) {
-                    if (mode == UI_MODE_CHEST) {
+                    if (mode == UI_MODE_INVENTORY && storage[i].id == 254 && equip_armor_from_slot(storage[i])) {
+                        AudioManager::get().play(SoundType::UI_CLICK, 0.45f, 0.08f);
+                    } else if (mode == UI_MODE_CHEST) {
                         auto key = std::make_tuple((int)active_container_pos.x, (int)active_container_pos.y, (int)active_container_pos.z);
                         auto& c = world_chests[key];
                         for (auto& cs : c.slots) {
@@ -1297,9 +1389,115 @@ void UI::draw_furnace_panel() {
     draw_player_inventory_section(px + 20, py + 165, (int)m.x, (int)m.y, is_l_click, is_r_click, is_shift, false /* NO tools in furnace */);
 }
 
+void UI::draw_armor_column(int ax, int ay, int mouse_x, int mouse_y, bool is_l_click, bool show_def_label) {
+    static const char* kSlotNames[4] = { "Casco", "Pechera", "Grebas", "Botas" };
+    const int slot_size = 40;
+    const int slot_pad = 4;
+    const int step = slot_size + slot_pad;
+
+    auto draw_slot_silhouette = [slot_size](int slot_idx, int x, int y) {
+        Texture2D sil_tex = GetArmorSlotSilhouettesTex();
+        if (sil_tex.id != 0) {
+            Rectangle src = { (float)(slot_idx * 128), 0.0f, 128.0f, 128.0f };
+            Rectangle dst = { (float)(x + 3), (float)(y + 3), (float)(slot_size - 6), (float)(slot_size - 6) };
+            DrawTexturePro(sil_tex, src, dst, { 0.0f, 0.0f }, 0.0f, WHITE);
+            return;
+        }
+        Color sil = Color{ 98, 114, 136, 175 };
+        if (slot_idx == 0) { // Casco
+            DrawRectangle(x + 11, y + 10, 18, 8, sil);
+            DrawRectangle(x + 9,  y + 14, 6, 14, sil);
+            DrawRectangle(x + 25, y + 14, 6, 14, sil);
+            DrawRectangle(x + 15, y + 12, 10, 5, sil);
+        } else if (slot_idx == 1) { // Pechera
+            DrawRectangle(x + 7,  y + 9,  8, 10, sil);
+            DrawRectangle(x + 25, y + 9,  8, 10, sil);
+            DrawRectangle(x + 11, y + 13, 18, 17, sil);
+            DrawRectangle(x + 15, y + 9,  10, 5, Color{ 44, 52, 66, 200 });
+        } else if (slot_idx == 2) { // Grebas
+            DrawRectangle(x + 10, y + 9,  20, 6, sil);
+            DrawRectangle(x + 10, y + 15, 8, 16, sil);
+            DrawRectangle(x + 22, y + 15, 8, 16, sil);
+        } else { // Botas
+            DrawRectangle(x + 9,  y + 13, 8, 15, sil);
+            DrawRectangle(x + 7,  y + 23, 11, 6, sil);
+            DrawRectangle(x + 23, y + 13, 8, 15, sil);
+            DrawRectangle(x + 22, y + 23, 11, 6, sil);
+        }
+    };
+
+    for (int i = 0; i < (int)Config::ARMOR_SLOT_COUNT; ++i) {
+        int sy = ay + i * step;
+        bool hover = (mouse_x >= ax && mouse_x <= ax + slot_size && mouse_y >= sy && mouse_y <= sy + slot_size);
+        const auto& a = armor_slots[i];
+        draw_kenney_slot(ax, sy, slot_size, hover, a.equipped && hover, Color{ 120, 200, 255, 255 });
+
+        if (a.equipped) {
+            if (const auto* info = Config::get_armor_info(a.slot, a.tier)) {
+                draw_item_icon(info->item_id, ax + 3, sy + 3, slot_size - 6);
+                if (a.durability_max > 0) {
+                    float pct = std::clamp((float)a.durability_current / (float)a.durability_max, 0.0f, 1.0f);
+                    Color dc = (pct > 0.5f) ? GREEN : ((pct > 0.2f) ? ORANGE : RED);
+                    DrawRectangle(ax + 4, sy + slot_size - 6, (int)((slot_size - 8) * pct), 3, dc);
+                }
+            }
+        } else {
+            draw_slot_silhouette(i, ax, sy);
+        }
+
+        if (hover) {
+            if (a.equipped) {
+                if (const auto* info = Config::get_armor_info(a.slot, a.tier)) {
+                    std::string nm = Config::ITEMS.count(info->item_id) ? Config::ITEMS.at(info->item_id).name : kSlotNames[i];
+                    tooltip_text = nm + TextFormat("\nDefensa: +%d\nDurabilidad: %d / %d\n[Clic: Desequipar]",
+                                                   info->defense, a.durability_current, a.durability_max);
+                }
+            } else {
+                tooltip_text = std::string("Ranura: ") + kSlotNames[i] + "\n[Arrastra o Shift+Clic una pieza]";
+            }
+
+            if (is_l_click) {
+                if (is_dragging && !dragging_tool && drag_item.id == 254 && drag_item.count > 0) {
+                    int iid = resolve_item_id(drag_item);
+                    const auto* info = (iid >= 0) ? Config::get_armor_info_by_item((uint8_t)iid) : nullptr;
+                    if (info && (int)info->slot == i) {
+                        if (equip_armor_from_slot(drag_item)) {
+                            if (drag_item.count <= 0) {
+                                is_dragging = false;
+                                drag_source_type = -1;
+                                drag_source_idx = -1;
+                            }
+                            AudioManager::get().play(SoundType::UI_CLICK, 0.45f, 0.08f);
+                        }
+                    }
+                } else if (!is_dragging && a.equipped) {
+                    if (!unequip_armor_slot(i)) {
+                        if (const auto* info = Config::get_armor_info(a.slot, a.tier)) {
+                            std::string nm = Config::ITEMS.count(info->item_id) ? Config::ITEMS.at(info->item_id).name : kSlotNames[i];
+                            drag_item = { 254, nm, 1, a.durability_current };
+                            is_dragging = true;
+                            dragging_tool = false;
+                            drag_source_type = 8;
+                            drag_source_idx = i;
+                            armor_slots[i] = { false, static_cast<Config::ArmorSlotType>(i), Config::ARMOR_LEATHER, 0, 0 };
+                        }
+                    }
+                    AudioManager::get().play(SoundType::UI_CLICK, 0.42f, 0.08f);
+                }
+            }
+        }
+    }
+
+    if (show_def_label) {
+        int total_def = get_total_armor_defense();
+        DrawText(TextFormat("Def:%d", total_def), ax + 2, ay + 4 * step + 4, 10,
+                 total_def > 0 ? Color{ 165, 225, 255, 255 } : Color{ 140, 152, 168, 220 });
+    }
+}
+
 void UI::draw_creative_catalog_panel(int cat_x, int cat_y, int cat_w, int cat_h, int mouse_x, int mouse_y,
                                      bool is_l_click, bool is_r_click, bool is_shift) {
-    static const char* TAB_NAMES[] = { "Bloques", "Items", "Herram.", "Mobs" };
+    static const char* TAB_NAMES[] = { "Bloques", "Items", "Equipo", "Mobs" };
     int tab_y = cat_y - 38;
     int tab_w = 104;
     int tab_gap = 6;
@@ -1441,7 +1639,7 @@ void UI::draw_creative_catalog_panel(int cat_x, int cat_y, int cat_w, int cat_h,
         std::vector<uint8_t> ids;
         ids.reserve(Config::ITEMS.size());
         for (const auto& [iid, it] : Config::ITEMS) {
-            ids.push_back(iid);
+            if (!Config::is_armor_item(iid)) ids.push_back(iid);
         }
         std::sort(ids.begin(), ids.end());
         for (uint8_t iid : ids) {
@@ -1455,6 +1653,11 @@ void UI::draw_creative_catalog_panel(int cat_x, int cat_y, int cat_w, int cat_h,
         });
         for (const auto& ti : sorted_tools) {
             entries.push_back({ 2, 0, ti.type, ti.tier, ti.durability, ti.name });
+        }
+        for (const auto& ai : Config::ARMOR_INFOS) {
+            if (Config::ITEMS.count(ai.item_id)) {
+                entries.push_back({ 1, ai.item_id, Config::TOOL_PICKAXE, Config::TIER_WOOD, ai.durability, Config::ITEMS.at(ai.item_id).name });
+            }
         }
     }
 
@@ -1506,7 +1709,27 @@ void UI::draw_creative_catalog_panel(int cat_x, int cat_y, int cat_w, int cat_h,
             if (e.kind == 0) {
                 handle_stackable_pick(e.id, e.name, [&](int cnt) { add_resource(e.id, cnt); });
             } else if (e.kind == 1) {
-                handle_stackable_pick(254, e.name, [&](int cnt) { add_item(e.id, cnt); });
+                if (const auto* ainfo = Config::get_armor_info_by_item(e.id)) {
+                    if (is_l_click) {
+                        if (is_shift) {
+                            InventorySlot tmp = { 254, e.name, 1, ainfo->durability };
+                            equip_armor_from_slot(tmp);
+                            AudioManager::get().play(SoundType::UI_CLICK, 0.45f, 0.08f);
+                        } else if (is_dragging) {
+                            is_dragging = false;
+                            dragging_tool = false;
+                            drag_item = { AIR, "", 0, -1 };
+                        } else {
+                            add_item(e.id, 1, ainfo->durability);
+                            AudioManager::get().play(SoundType::UI_CLICK, 0.42f, 0.05f);
+                        }
+                    } else if (is_r_click && !is_dragging) {
+                        add_item(e.id, 1, ainfo->durability);
+                        AudioManager::get().play(SoundType::UI_CLICK, 0.38f, 0.05f);
+                    }
+                } else {
+                    handle_stackable_pick(254, e.name, [&](int cnt) { add_item(e.id, cnt); });
+                }
             } else {
                 if (is_l_click) {
                     if (is_dragging) {
@@ -1557,42 +1780,76 @@ void UI::draw_creative_catalog_panel(int cat_x, int cat_y, int cat_w, int cat_h,
 void UI::draw_inventory_panel() {
     int sw = GetScreenWidth();
     int sh = GetScreenHeight();
-    int panel_w = (!creative_mode) ? 436 : (creative_catalog_open ? 476 : 436);
-    int panel_h = (!creative_mode) ? 350 : (creative_catalog_open ? 406 : 304);
-    int px = (sw - panel_w) / 2;
-    int py = (sh - panel_h) / 2;
+    // Todas las pestañas del inventario comparten EXACTAMENTE el mismo tamaño
+    const int panel_w = 476;
+    const int panel_h = 432;
+    const int px = (sw - panel_w) / 2;
+    const int py = (sh - panel_h) / 2;
+
+    if (!creative_mode && inventory_tab == 2) {
+        inventory_tab = 0;
+    }
 
     Vector2 m = GetMousePosition();
     bool is_l_click = IsMouseButtonPressed(MOUSE_LEFT_BUTTON);
     bool is_r_click = IsMouseButtonPressed(MOUSE_RIGHT_BUTTON);
     bool is_shift = IsKeyDown(KEY_LEFT_SHIFT) || IsKeyDown(KEY_RIGHT_SHIFT);
 
-    // Pestaña lateral izquierda estilo Minecraft Bedrock para abrir/cerrar el catalogo creativo
-    if (creative_mode) {
-        int tab_bx = px - 42;
-        int tab_by = py + 44;
-        int tab_bw = 44;
-        int tab_bh = 48;
-        bool hover_cat_btn = (m.x >= tab_bx && m.x <= tab_bx + tab_bw && m.y >= tab_by && m.y <= tab_by + tab_bh);
-        Color side_tint = creative_catalog_open
-            ? (hover_cat_btn ? Color{ 82, 198, 142, 255 } : Color{ 62, 168, 118, 255 })
-            : (hover_cat_btn ? Color{ 98, 128, 168, 255 } : Color{ 64, 80, 108, 255 });
-        KenneyUI::draw_panel({ (float)tab_bx, (float)tab_by, (float)tab_bw, (float)tab_bh }, false, side_tint);
-        draw_block_icon(creative_catalog_open ? Config::CHEST : Config::STONE_BRICK, tab_bx + 8, tab_by + 10, 28);
-        if (hover_cat_btn) {
-            tooltip_text = creative_catalog_open
-                ? "Volver al Inventario Completo"
-                : "Abrir Catalogo Creativo\n(Bloques, Items, Herram. y Mobs)";
-            if (is_l_click && !is_dragging) {
-                creative_catalog_open = !creative_catalog_open;
+    // Pestañas laterales izquierdas estilo Minecraft Bedrock
+    const int tab_bx = px - 42;
+    const int tab_bw = 44;
+    const int tab_bh = 46;
+    const int tab_gap = 6;
+    const int num_tabs = creative_mode ? 3 : 2;
+
+    uint8_t armor_tab_item = Config::ITEM_IRON_CHESTPLATE;
+    if (armor_slots[Config::ARMOR_CHESTPLATE].equipped) {
+        if (const auto* ci = Config::get_armor_info(Config::ARMOR_CHESTPLATE, armor_slots[Config::ARMOR_CHESTPLATE].tier)) {
+            armor_tab_item = ci->item_id;
+        }
+    }
+
+    for (int t = 0; t < num_tabs; ++t) {
+        int ty = py + 44 + t * (tab_bh + tab_gap);
+        bool active = (inventory_tab == t);
+        bool hover = (m.x >= tab_bx && m.x <= tab_bx + tab_bw && m.y >= ty && m.y <= ty + tab_bh);
+        int draw_x = active ? (tab_bx - 2) : tab_bx;
+        int draw_w = active ? (tab_bw + 4) : tab_bw;
+        Color side_tint;
+        if (t == 0) {
+            side_tint = active ? Color{ 62, 146, 214, 255 } : (hover ? Color{ 88, 114, 148, 255 } : Color{ 60, 74, 96, 255 });
+        } else if (t == 1) {
+            side_tint = active ? Color{ 86, 178, 214, 255 } : (hover ? Color{ 88, 114, 148, 255 } : Color{ 60, 74, 96, 255 });
+        } else {
+            side_tint = active ? Color{ 62, 178, 122, 255 } : (hover ? Color{ 88, 126, 118, 255 } : Color{ 60, 78, 86, 255 });
+        }
+        KenneyUI::draw_panel({ (float)draw_x, (float)ty, (float)draw_w, (float)tab_bh }, false, side_tint);
+        if (t == 0) {
+            draw_block_icon(Config::CHEST, draw_x + (draw_w - 28) / 2, ty + 9, 28);
+        } else if (t == 1) {
+            draw_item_icon(armor_tab_item, draw_x + (draw_w - 28) / 2, ty + 9, 28);
+        } else {
+            draw_block_icon(Config::GRASS, draw_x + (draw_w - 30) / 2, ty + 8, 30);
+        }
+        if (hover) {
+            if (t == 0) tooltip_text = "Inventario";
+            else if (t == 1) tooltip_text = "Armadura y Equipo\n(Vista 3D y Ranuras)";
+            else tooltip_text = "Catálogo Creativo\n(Bloques, Items, Equipo y Mobs)";
+            if (is_l_click && !is_dragging && inventory_tab != t) {
+                inventory_tab = t;
                 creative_scroll_offset = 0;
                 AudioManager::get().play(SoundType::UI_CLICK, 0.45f, 0.05f);
             }
         }
     }
 
-    if (creative_mode) {
-        draw_kenney_panel(px, py, panel_w, panel_h, creative_catalog_open ? "Catálogo Creativo" : "Inventario", Color{ 56, 168, 118, 255 });
+    // Marco principal unificado (476 x 432)
+    if (inventory_tab == 2) {
+        draw_kenney_panel(px, py, panel_w, panel_h, "Catálogo Creativo", Color{ 56, 168, 118, 255 });
+    } else if (inventory_tab == 1) {
+        draw_kenney_panel(px, py, panel_w, panel_h, "Armadura y Equipo", Color{ 74, 152, 206, 255 });
+    } else if (creative_mode) {
+        draw_kenney_panel(px, py, panel_w, panel_h, "Inventario", Color{ 56, 168, 118, 255 });
     } else {
         draw_kenney_panel(px, py, panel_w, panel_h, "Inventario", Color{ 56, 138, 208, 255 });
     }
@@ -1602,102 +1859,210 @@ void UI::draw_inventory_panel() {
         return;
     }
 
-    if (creative_mode) {
-        if (creative_catalog_open) {
-            // Vista Catalogo Bedrock: pestañas + grilla de bloques/items/herramientas/mobs y SOLO hotbar + papelera abajo
-            draw_creative_catalog_panel(px + 20, py + 84, 436, 248, (int)m.x, (int)m.y, is_l_click, is_r_click, is_shift);
-            DrawRectangle(px + 20, py + 340, 436, 2, Color{ 92, 114, 144, 175 });
-            draw_hotbar_row_section(px + 20, py + 348, (int)m.x, (int)m.y, is_l_click, is_r_click, is_shift);
-            draw_trash_slot(px + 20 + 9 * 44, py + 348, 40, (int)m.x, (int)m.y, is_l_click);
-        } else {
-            // Vista Inventario compacto (con papelera que vacia todo al darle doble clic estando vacia)
-            draw_player_inventory_section(px + 20, py + 48, (int)m.x, (int)m.y, is_l_click, is_r_click, is_shift, true /* show_tools */);
-        }
+    const int inv_x = px + 42;       // 9 cols * 40 + 8 pads * 4 = 392px, centrado en 476px
+    const int storage_y = py + 230;  // 3 rows = 128px -> termina en py + 358
+    const int divider_y = py + 365;
+    const int hotbar_y  = py + 370;  // Misma Y exacta en TODAS las pestañas (match draw_player_inventory_section)!
+
+    // === TAB 2: CATALOGO CREATIVO ===
+    if (inventory_tab == 2) {
+        draw_creative_catalog_panel(px + 20, py + 82, 436, 276, (int)m.x, (int)m.y, is_l_click, is_r_click, is_shift);
+        DrawRectangle(px + 20, divider_y, 436, 2, Color{ 92, 114, 144, 175 });
+        draw_hotbar_row_section(px + 20, hotbar_y, (int)m.x, (int)m.y, is_l_click, is_r_click, is_shift);
+        draw_trash_slot(px + 20 + 9 * 44, hotbar_y, 40, (int)m.x, (int)m.y, is_l_click);
         return;
     }
 
-    // Crafteo Básico (Modo Supervivencia)
-    int slot_size = 40;
-    int slot_pad = 4;
-    int slot_total = slot_size + slot_pad;
-    int craft_y = py + 42;
-    
-    std::vector<int> basic_recipes;
-    for (size_t i = 0; i < Config::RECIPES.size(); i++) {
-        if (!Config::RECIPES[i].requires_table) {
-            basic_recipes.push_back(i);
+    // === TAB 1: ARMADURA Y EQUIPO (ESTILO MINECRAFT CON MODELO 3D) ===
+    if (inventory_tab == 1) {
+        // Columna izquierda: 4 ranuras de armadura (172px alto total)
+        draw_armor_column(px + 20, py + 44, (int)m.x, (int)m.y, is_l_click, false);
+
+        // Centro: Vista previa 3D interactiva del jugador con armadura esculpida
+        Rectangle prev_outer = { (float)(px + 68), (float)(py + 44), 172.0f, 172.0f };
+        KenneyUI::draw_pixel_box(prev_outer, Color{ 28, 34, 46, 255 }, Color{ 14, 18, 28, 255 },
+                                 Color{ 64, 78, 98, 255 }, Color{ 102, 122, 150, 255 }, 2, false);
+        Rectangle prev_inner = { prev_outer.x + 4.0f, prev_outer.y + 4.0f, prev_outer.width - 8.0f, prev_outer.height - 8.0f };
+        DrawInventoryPlayerPreview(prev_inner);
+
+        // Derecha: Tarjeta de estadísticas y desglose de armadura
+        int sx = px + 248;
+        int sy = py + 44;
+        int sw_box = 208;
+        int sh_box = 172;
+        KenneyUI::draw_pixel_box({ (float)sx, (float)sy, (float)sw_box, (float)sh_box },
+                                 Color{ 44, 52, 66, 248 }, Color{ 14, 18, 28, 255 },
+                                 Color{ 86, 104, 128, 255 }, Color{ 28, 34, 44, 255 }, 2, false);
+
+        int total_def = get_total_armor_defense();
+        int red_pct = std::min(20, total_def) * 4;
+        KenneyUI::draw_text_shadow(TextFormat("Defensa: %d / 20", total_def), (float)(sx + 10), (float)(sy + 7), 15.0f, Color{ 235, 242, 248, 255 }, true, 1);
+
+        // Barra compacta de 10 escudos
+        for (int i = 0; i < 10; ++i) {
+            int val = total_def - (i * 2);
+            int st = (val >= 2) ? 2 : ((val == 1) ? 1 : 0);
+            draw_armor_shield(sx + 10 + i * 19, sy + 28, st);
         }
+        px_draw_text(TextFormat("Reducción daño: -%d%%", red_pct), sx + 10, sy + 50, 12,
+                     total_def > 0 ? Color{ 152, 232, 182, 255 } : Color{ 165, 178, 195, 255 });
+        DrawRectangle(sx + 10, sy + 68, sw_box - 20, 2, Color{ 78, 94, 116, 180 });
+
+        static const char* kPieceLabels[4] = { "Casco:", "Pechera:", "Grebas:", "Botas:" };
+        static const char* kTierShort[5] = { "Cuero", "Hierro", "Plata", "Oro", "Diamante" };
+        static const Color kTierCols[5] = {
+            { 198, 138,  77, 255 },
+            {  84, 210, 175, 255 },
+            { 218, 234, 240, 255 },
+            { 250, 198,  70, 255 },
+            { 133, 217, 255, 255 },
+        };
+        for (int i = 0; i < 4; ++i) {
+            int ry = sy + 75 + i * 19;
+            px_draw_text(kPieceLabels[i], sx + 10, ry, 12, Color{ 195, 206, 222, 255 });
+            const auto& a = armor_slots[i];
+            if (a.equipped && a.durability_max > 0) {
+                int ti = std::clamp((int)a.tier, 0, 4);
+                int pct = std::clamp((int)std::round((float)a.durability_current / (float)a.durability_max * 100.0f), 0, 100);
+                px_draw_text(kTierShort[ti], sx + 68, ry, 12, kTierCols[ti]);
+                Color pc = (pct > 50) ? Color{ 152, 232, 165, 255 } : ((pct > 20) ? ORANGE : RED);
+                px_draw_text(TextFormat("%d%%", pct), sx + sw_box - 38, ry, 12, pc);
+            } else {
+                px_draw_text("Vacío", sx + 68, ry, 12, Color{ 120, 132, 150, 200 });
+            }
+        }
+        px_draw_text("Shift+Clic equipa rápido", sx + 10, sy + sh_box - 19, 11, Color{ 150, 168, 190, 220 });
+
+        DrawRectangle(px + 20, divider_y - 144, 436, 2, Color{ 92, 114, 144, 175 });
+        draw_player_inventory_section(inv_x, storage_y, (int)m.x, (int)m.y, is_l_click, is_r_click, is_shift, false /* sin fila de herramientas en pestaña Armadura */);
+        return;
     }
-    
-    int total_craft_w = (int)basic_recipes.size() * slot_total - slot_pad;
-    int c_start_x = px + (panel_w - total_craft_w) / 2;
-    
-    for (size_t k = 0; k < basic_recipes.size(); k++) {
-        int r_idx = basic_recipes[k];
-        const auto& rec = Config::RECIPES[r_idx];
-        int sx = c_start_x + k * slot_total;
-        int sy = craft_y;
-        
-        bool craftable = can_craft(r_idx);
-        bool hover = (m.x >= sx && m.x <= sx + slot_size && m.y >= sy && m.y <= sy + slot_size);
-        
-        draw_kenney_slot(sx, sy, slot_size, hover, craftable && hover, Color{ 98, 212, 112, 255 }, craftable, false);
-        
-        if (rec.result_is_tool) {
-            draw_tool_icon(rec.result_tool_type, rec.result_tool_tier, sx + 4, sy + 4, slot_size - 8);
-        } else if (rec.result_is_block) {
-            draw_block_icon(rec.result_id, sx + 4, sy + 4, slot_size - 8);
-        } else {
-            draw_item_icon(rec.result_id, sx + 4, sy + 4, slot_size - 8);
+
+    // === TAB 0: INVENTARIO ===
+    int top_x = px + 20;
+    int top_y = py + 44;
+    int top_w = 436;
+    int top_h = 114;
+    KenneyUI::draw_pixel_box({ (float)top_x, (float)top_y, (float)top_w, (float)top_h },
+                             Color{ 44, 52, 66, 240 }, Color{ 14, 18, 28, 255 },
+                             Color{ 86, 104, 128, 255 }, Color{ 28, 34, 44, 255 }, 2, false);
+
+    if (creative_mode) {
+        KenneyUI::draw_text_shadow("Modo Creativo", (float)(top_x + 14), (float)(top_y + 12), 16.0f, Color{ 130, 242, 178, 255 }, true, 1);
+        DrawText("Doble Espacio: Volar   |   Clic Central: Clonar bloque", top_x + 14, top_y + 42, 12, Color{ 218, 228, 240, 255 });
+        DrawText("Doble clic en Papelera vacía: Vaciar todo el inventario", top_x + 14, top_y + 62, 12, Color{ 185, 200, 218, 255 });
+        int total_def = get_total_armor_defense();
+        DrawText(TextFormat("Armadura activa: %d / 20 (-%d%% daño)", total_def, total_def * 4), top_x + 14, top_y + 88, 11, Color{ 145, 214, 255, 255 });
+
+        int bx = top_x + top_w - 134;
+        int by = top_y + 76;
+        bool hbtn = (m.x >= bx && m.x <= bx + 120 && m.y >= by && m.y <= by + 26);
+        draw_kenney_btn(bx, by, 120, 26, "Ver Catálogo", 12,
+                        hbtn ? Color{ 74, 198, 138, 255 } : Color{ 54, 164, 114, 255 },
+                        Color{ 32, 106, 74, 255 }, Color{ 165, 245, 200, 255 }, hbtn, true);
+        if (hbtn && is_l_click && !is_dragging) {
+            inventory_tab = 2;
+            creative_scroll_offset = 0;
+            AudioManager::get().play(SoundType::UI_CLICK, 0.45f, 0.05f);
         }
-        
-        if (rec.result_count > 1) {
-            DrawText(TextFormat("%d", rec.result_count), sx + slot_size - 16, sy + slot_size - 13, 11, WHITE);
+    } else {
+        // Crafteo Básico (Modo Supervivencia)
+        DrawText("Crafteo Básico", top_x + 12, top_y + 7, 12, Color{ 212, 224, 238, 255 });
+        int total_def = get_total_armor_defense();
+        DrawText(TextFormat("Armadura: %d/20", total_def), top_x + top_w - 108, top_y + 7, 11,
+                 total_def > 0 ? Color{ 145, 214, 255, 255 } : Color{ 152, 166, 184, 215 });
+
+        int slot_size = 40;
+        int slot_pad = 4;
+        int slot_total = slot_size + slot_pad;
+
+        std::vector<int> basic_recipes;
+        for (size_t i = 0; i < Config::RECIPES.size(); i++) {
+            if (!Config::RECIPES[i].requires_table) {
+                basic_recipes.push_back(i);
+            }
         }
-        
-        if (hover) {
-            std::string ttip;
+
+        int max_cols = 9;
+        int row_items = std::min((int)basic_recipes.size(), max_cols);
+        int total_craft_w = row_items * slot_total - slot_pad;
+        int c_start_x = top_x + (top_w - total_craft_w) / 2;
+        int craft_y0 = top_y + 24;
+
+        for (size_t k = 0; k < basic_recipes.size() && k < 18; k++) {
+            int r_idx = basic_recipes[k];
+            const auto& rec = Config::RECIPES[r_idx];
+            int col = (int)k % max_cols;
+            int row = (int)k / max_cols;
+            int sx = c_start_x + col * slot_total;
+            int sy = craft_y0 + row * slot_total;
+
+            bool craftable = can_craft(r_idx);
+            bool hover = (m.x >= sx && m.x <= sx + slot_size && m.y >= sy && m.y <= sy + slot_size);
+
+            draw_kenney_slot(sx, sy, slot_size, hover, craftable && hover, Color{ 98, 212, 112, 255 }, craftable, false);
+
             if (rec.result_is_tool) {
-                int max_dur = 100;
-                for (const auto& t : Config::TOOLS) {
-                    if (t.type == rec.result_tool_type && t.tier == rec.result_tool_tier) {
-                        max_dur = t.durability;
-                        break;
+                draw_tool_icon(rec.result_tool_type, rec.result_tool_tier, sx + 4, sy + 4, slot_size - 8);
+            } else if (rec.result_is_block) {
+                draw_block_icon(rec.result_id, sx + 4, sy + 4, slot_size - 8);
+            } else {
+                draw_item_icon(rec.result_id, sx + 4, sy + 4, slot_size - 8);
+            }
+
+            if (rec.result_count > 1) {
+                DrawText(TextFormat("%d", rec.result_count), sx + slot_size - 16, sy + slot_size - 13, 11, WHITE);
+            }
+
+            if (hover) {
+                std::string ttip;
+                if (rec.result_is_tool) {
+                    int max_dur = 100;
+                    for (const auto& t : Config::TOOLS) {
+                        if (t.type == rec.result_tool_type && t.tier == rec.result_tool_tier) {
+                            max_dur = t.durability;
+                            break;
+                        }
+                    }
+                    ttip = build_tool_tooltip(rec.result_tool_type, rec.result_tool_tier, max_dur, max_dur);
+                } else {
+                    ttip = rec.result_name;
+                    if (rec.result_count > 1) ttip += " (x" + std::to_string(rec.result_count) + ")";
+                    InventorySlot tmp = { rec.result_is_block ? rec.result_id : (uint8_t)254, rec.result_name, 1 };
+                    if (!rec.result_is_block) {
+                        if (const auto* ainfo = Config::get_armor_info_by_item(rec.result_id)) {
+                            ttip += TextFormat("\nDefensa: +%d  |  Durabilidad: %d", ainfo->defense, ainfo->durability);
+                        }
+                    }
+                    int heal = get_slot_heal_amount(tmp);
+                    if (heal > 0) {
+                        ttip += TextFormat("\nRestaura: +%d Vida", heal);
                     }
                 }
-                ttip = build_tool_tooltip(rec.result_tool_type, rec.result_tool_tier, max_dur, max_dur);
-            } else {
-                ttip = rec.result_name;
-                if (rec.result_count > 1) ttip += " (x" + std::to_string(rec.result_count) + ")";
-                InventorySlot tmp = { rec.result_is_block ? rec.result_id : (uint8_t)254, rec.result_name, 1 };
-                int heal = get_slot_heal_amount(tmp);
-                if (heal > 0) {
-                    ttip += TextFormat("\nRestaura: +%d Vida", heal);
+                ttip += "\nMateriales: ";
+                for (size_t j = 0; j < rec.ingredients.size(); j++) {
+                    if (j > 0) ttip += ", ";
+                    const auto& ing = rec.ingredients[j];
+                    std::string iname = ing.is_item
+                        ? Config::ITEMS.at(ing.id).name
+                        : (ing.any_planks ? std::string("Tablas de Madera/Abedul") : Config::BLOCKS.at(ing.id).name);
+                    int player_has = ing.is_item
+                        ? count_item(ing.id)
+                        : (ing.any_planks ? (count_block(Config::PLANKS_CUBE) + count_block(Config::BIRCH_PLANKS)) : count_block(ing.id));
+                    ttip += std::to_string(ing.count) + " " + iname + " (" + std::to_string(player_has) + "/" + std::to_string(ing.count) + ")";
                 }
-            }
-            ttip += "\nMateriales: ";
-            for (size_t j = 0; j < rec.ingredients.size(); j++) {
-                if (j > 0) ttip += ", ";
-                const auto& ing = rec.ingredients[j];
-                std::string iname = ing.is_item
-                    ? Config::ITEMS.at(ing.id).name
-                    : (ing.any_planks ? std::string("Tablas de Madera/Abedul") : Config::BLOCKS.at(ing.id).name);
-                int player_has = ing.is_item
-                    ? count_item(ing.id)
-                    : (ing.any_planks ? (count_block(Config::PLANKS_CUBE) + count_block(Config::BIRCH_PLANKS)) : count_block(ing.id));
-                ttip += std::to_string(ing.count) + " " + iname + " (" + std::to_string(player_has) + "/" + std::to_string(ing.count) + ")";
-            }
-            if (craftable) ttip += "\n[Clic: Craftear x1 | Shift+Clic: Craftear x5]";
-            tooltip_text = ttip;
-            
-            if (is_l_click && craftable && !is_dragging) {
-                craft(r_idx, is_shift ? 5 : 1);
+                if (craftable) ttip += "\n[Clic: Craftear x1 | Shift+Clic: Craftear x5]";
+                tooltip_text = ttip;
+
+                if (is_l_click && craftable && !is_dragging) {
+                    craft(r_idx, is_shift ? 5 : 1);
+                }
             }
         }
     }
-    
-    DrawLine(px + 20, py + 90, px + panel_w - 20, py + 90, Color{60, 75, 95, 255});
-    draw_player_inventory_section(px + 20, py + 98, (int)m.x, (int)m.y, is_l_click, is_r_click, is_shift, true /* show_tools */);
+
+    // Fila de herramientas + papelera alineada en inv_x = px + 42, y = py + 174 (storage cae en py + 230 -> hotbar en py + 374!)
+    draw_player_inventory_section(inv_x, py + 178, (int)m.x, (int)m.y, is_l_click, is_r_click, is_shift, true /* show_tools */);
 }
 
 void UI::draw_crafting_table_panel() {
@@ -1732,7 +2097,7 @@ void UI::draw_crafting_table_panel() {
     int craft_w = panel_w - 465;
     int craft_h = panel_h - 102;
     
-    static const char* CAT_NAMES[] = { "Todos", "Herramientas", "Bloques", "Listos" };
+    static const char* CAT_NAMES[] = { "Todos", "Equipo", "Bloques", "Listos" };
     for (int t = 0; t < 4; t++) {
         int tx = craft_x + t * 110;
         int ty = py + 45;
@@ -1753,8 +2118,9 @@ void UI::draw_crafting_table_panel() {
     std::vector<int> visible_recipes;
     for (size_t i = 0; i < Config::RECIPES.size(); i++) {
         const auto& rec = Config::RECIPES[i];
-        if (craft_category == 1 && !rec.result_is_tool) continue;
-        if (craft_category == 2 && rec.result_is_tool) continue;
+        bool is_equip = rec.result_is_tool || (!rec.result_is_block && Config::is_armor_item(rec.result_id));
+        if (craft_category == 1 && !is_equip) continue;
+        if (craft_category == 2 && is_equip) continue;
         if (craft_category == 3 && !can_craft(i)) continue;
         visible_recipes.push_back(i);
     }
@@ -1839,6 +2205,11 @@ void UI::draw_crafting_table_panel() {
                 ttip = rec.result_name;
                 if (rec.result_count > 1) ttip += " (x" + std::to_string(rec.result_count) + ")";
                 InventorySlot tmp = { rec.result_is_block ? rec.result_id : (uint8_t)254, rec.result_name, 1 };
+                if (!rec.result_is_block) {
+                    if (const auto* ainfo = Config::get_armor_info_by_item(rec.result_id)) {
+                        ttip += TextFormat("\nDefensa: +%d  |  Durabilidad: %d", ainfo->defense, ainfo->durability);
+                    }
+                }
                 int heal = get_slot_heal_amount(tmp);
                 if (heal > 0) {
                     ttip += TextFormat("\nRestaura: +%d Vida", heal);
@@ -1955,7 +2326,7 @@ void UI::draw() {
         auto pick_line_color = [](const std::string& ln, int idx) -> Color {
             if (idx == 0) return Color{ 255, 232, 135, 255 };
             if (ln.rfind("Daño:", 0) == 0 || ln.rfind("Restaura:", 0) == 0) return Color{ 135, 235, 155, 255 };
-            if (ln.rfind("Eficiencia", 0) == 0 || ln.rfind("Luz emitida:", 0) == 0) return Color{ 140, 210, 255, 255 };
+            if (ln.rfind("Defensa:", 0) == 0 || ln.rfind("Eficiencia", 0) == 0 || ln.rfind("Luz emitida:", 0) == 0) return Color{ 140, 210, 255, 255 };
             if (ln.rfind("Durabilidad:", 0) == 0) {
                 size_t p_open = ln.rfind('(');
                 if (p_open != std::string::npos) {

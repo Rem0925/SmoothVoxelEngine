@@ -1,0 +1,16 @@
+{
+  "name": "Botas de Oro",
+  "requires_crafting_table": true,
+  "result": {
+    "type": "item",
+    "id": 34,
+    "count": 1
+  },
+  "ingredients": [
+    {
+      "type": "item",
+      "id": 6,
+      "count": 4
+    }
+  ]
+}

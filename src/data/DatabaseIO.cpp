@@ -6,7 +6,6 @@
 #ifdef _WIN32
 extern "C" __declspec(dllimport) int __stdcall MoveFileExW(const wchar_t*, const wchar_t*, unsigned long);
 static constexpr unsigned long kMoveFileReplaceExisting = 0x00000001UL;
-static constexpr unsigned long kMoveFileWriteThrough    = 0x00000008UL;
 #endif
 
 DatabaseIO::DatabaseIO() {
@@ -192,7 +191,7 @@ bool DatabaseIO::atomic_write_file(const std::string& path, const std::string& c
             }
         }
 #ifdef _WIN32
-        if (!MoveFileExW(tmp_path.c_str(), dst_path.c_str(), kMoveFileReplaceExisting | kMoveFileWriteThrough)) {
+        if (!MoveFileExW(tmp_path.c_str(), dst_path.c_str(), kMoveFileReplaceExisting)) {
             std::error_code ec;
             fs::remove(tmp_path, ec);
             return false;

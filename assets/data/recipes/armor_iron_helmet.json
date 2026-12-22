@@ -1,0 +1,16 @@
+{
+  "name": "Casco de Hierro",
+  "requires_crafting_table": true,
+  "result": {
+    "type": "item",
+    "id": 23,
+    "count": 1
+  },
+  "ingredients": [
+    {
+      "type": "item",
+      "id": 4,
+      "count": 5
+    }
+  ]
+}

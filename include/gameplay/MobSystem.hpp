@@ -104,6 +104,7 @@ public:
 
     bool spawn_mob(const std::string& id_or_alias, Vector3 feet_pos, int size_override = 0);
     void spawn_mob_idx(int def_idx, Vector3 feet_pos, int size_override = 0);
+    bool restore_mob(const std::string& type_id, Vector3 feet_pos, float yaw, int health, int slime_size);
     void on_definitions_reloaded();
 
     void spawn_arrow(Vector3 origin, Vector3 velocity, int damage, bool from_player, bool crit = false, int shooter_id = -1);

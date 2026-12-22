@@ -1322,6 +1322,31 @@ void MobSystem::spawn_mob_idx(int def_idx, Vector3 feet_pos, int size_override) 
     mobs.push_back(std::move(m));
 }
 
+bool MobSystem::restore_mob(const std::string& type_id, Vector3 feet_pos, float yaw, int health, int slime_size) {
+    int def_idx = MobRegistry::find(type_id);
+    if (def_idx < 0) return false;
+    const MobDefinition& def = MobRegistry::get(def_idx);
+    if (def.id.empty()) return false;
+
+    MobEntity m;
+    m.id = next_id++;
+    m.def_idx = def_idx;
+    m.pos = feet_pos;
+    m.prev_pos = feet_pos;
+    m.yaw = yaw;
+    m.prev_yaw = yaw;
+    m.wander_yaw = yaw;
+    m.wander_timer = Config::rand_float(0.8f, 3.0f);
+    m.jump_timer = Config::rand_float(0.3f, 1.4f);
+    m.strafe_dir = (m.id & 1) ? 1.0f : -1.0f;
+    m.strafe_timer = Config::rand_float(1.2f, 2.8f);
+
+    apply_definition_stats(m, def, slime_size, false);
+    m.health = std::clamp(health, 1, m.max_health);
+    mobs.push_back(std::move(m));
+    return true;
+}
+
 void MobSystem::on_definitions_reloaded() {
     for (auto& m : mobs) {
         int new_idx = MobRegistry::find(m.type_id);
