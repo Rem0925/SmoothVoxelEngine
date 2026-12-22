@@ -1,0 +1,16 @@
+{
+  "name": "Ladrillos de Arenisca",
+  "requires_crafting_table": true,
+  "result": {
+    "type": "block",
+    "id": 45,
+    "count": 4
+  },
+  "ingredients": [
+    {
+      "type": "block",
+      "id": 44,
+      "count": 4
+    }
+  ]
+}

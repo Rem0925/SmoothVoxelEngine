@@ -363,6 +363,14 @@ MaterialCategory AudioManager::get_block_material(uint8_t block_id) const {
         case STONE:
         case COBBLESTONE:
         case STONE_BRICK:
+        case MOSSY_STONE_BRICK:
+        case CRACKED_STONE_BRICK:
+        case CHISELED_STONE_BRICK:
+        case SANDSTONE:
+        case SANDSTONE_BRICK:
+        case CARVED_SANDSTONE:
+        case DARK_BASALT:
+        case STAIRS_SANDSTONE:
         case COAL_ORE:
         case IRON_ORE:
         case SILVER_ORE:

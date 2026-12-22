@@ -1,0 +1,16 @@
+{
+  "name": "Piedra Cincelada",
+  "requires_crafting_table": true,
+  "result": {
+    "type": "block",
+    "id": 43,
+    "count": 2
+  },
+  "ingredients": [
+    {
+      "type": "block",
+      "id": 23,
+      "count": 2
+    }
+  ]
+}

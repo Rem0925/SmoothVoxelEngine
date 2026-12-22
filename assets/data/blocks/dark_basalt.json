@@ -1,0 +1,20 @@
+{
+  "id": 47,
+  "name": "Basalto Oscuro",
+  "shape": "terrain",
+  "hardness": 2.0,
+  "transparent": false,
+  "is_waving": false,
+  "tool": {
+    "ideal": "pickaxe",
+    "required_tool": "pickaxe",
+    "required_tier": 0
+  },
+  "drop": {
+    "id": 47,
+    "is_item": false
+  },
+  "textures": {
+    "default": "block/dark_basalt"
+  }
+}

@@ -3,6 +3,7 @@
 #include "world/MarchingCubes.hpp"
 #include "generation/Biome.hpp"
 #include "generation/Caves.hpp"
+#include "generation/StructureSystem.hpp"
 #include "world/VoxelLighting.hpp"
 #include "gpu/GpuMarchingCubes.hpp"
 #include <rlgl.h>
@@ -378,6 +379,9 @@ void Chunk::generate_thread() {
 
         Caves::CaveMap cave_map;
         cave_map.generate(cx, cz, (uint32_t)Config::WORLD_SEED);
+        auto struct_placements = StructureSystem::get().query_chunk_placements(cx, cz, Config::WORLD_SEED, EXT_PAD);
+        std::array<float, GRID_Y> col_densities{};
+        std::array<bool, GRID_Y> col_cave_air{};
 
         for (int lx = -EXT_PAD; lx <= CHUNK_SIZE + EXT_PAD; ++lx) {
             for (int lz = -EXT_PAD; lz <= CHUNK_SIZE + EXT_PAD; ++lz) {
@@ -385,64 +389,18 @@ void Chunk::generate_thread() {
                 const int eidx = ext_idx(lx, lz);
                 double wx = cx * CHUNK_SIZE + lx;
                 double wz = cz * CHUNK_SIZE + lz;
-                
-                BiomeConfig biome = Biome::get_biome_at(wx, wz, seed_offset);
+
+                TerrainColumnSample col_sample = StructureSystem::sample_terrain_column(wx, wz, seed_offset);
+                const BiomeConfig& biome = col_sample.biome;
                 ext_biomes[eidx] = biome;
+                float base_h = col_sample.base_h;
+                float river_w = col_sample.river_w;
+                bool is_alpine = col_sample.is_alpine;
+                ext_river[eidx] = river_w;
+                ext_alpine[eidx] = is_alpine;
 
                 double sx = wx + seed_offset;
                 double sz = wz + seed_offset;
-                
-                // Relieve base
-                double n_base = pnoise3(sx * 0.005, 0.0, sz * 0.005, 4, 0.5);
-                double n_detail = pnoise3(sx * 0.02, 0.0, sz * 0.02, 4, 0.5);
-                
-                // Mascara de macizos montanosos circulares y suaves
-                double n_mount_mask = pnoise3(sx * 0.0011, 750.0, sz * 0.0011, 3, 0.5);
-                float mount_t = std::clamp((float)((n_mount_mask - 0.15) / 0.35), 0.0f, 1.0f);
-                float smooth_mount = mount_t * mount_t * (3.0f - 2.0f * mount_t); // Smoothstep
-                
-                // Perfilado de crestas afiladas
-                double n_mount_raw = std::abs(pnoise3(sx * 0.007, 0.0, sz * 0.007, 4, 0.5));
-                double n_mount_sharp = std::pow(n_mount_raw, 1.3) * 1.7;
-                
-                double valley_base = (n_base < 0) ? (n_base * biome.valley_neg_scale) : (n_base * biome.valley_pos_scale);
-                
-                // La montaña nace desde el nivel base del valle y asciende de forma continua y suave
-                double mountain_elevation = smooth_mount * n_mount_sharp * biome.mountain_scale;
-                
-                double raw_h = biome.base_height + valley_base + (n_detail * biome.detail_scale) + mountain_elevation;
-                float base_h = (float)raw_h; // 100% suave, sin saltos de redondeo
-
-                // --- Rios conectados: el contorno n==0 de un ruido 2D forma cauces continuos y sinuosos ---
-                float river_w = 0.0f;
-                {
-                    double n_river = std::abs(pnoise3(sx * 0.0016, 910.0, sz * 0.0016, 2, 0.5));
-                    float rt = 1.0f - std::clamp((float)((n_river - 0.010) / 0.040), 0.0f, 1.0f);
-                    rt = rt * rt * (3.0f - 2.0f * rt);
-                    bool river_biome = (biome.type != BIOME_OCEAN && biome.type != BIOME_MOUNTAINS);
-                    float lowland = 1.0f - std::clamp((base_h - (WATER_LEVEL + 5.0f)) / 9.0f, 0.0f, 1.0f);
-                    river_w = river_biome ? rt * lowland : 0.0f;
-                    if (river_w > 0.0f) {
-                        float bed = WATER_LEVEL - 2.6f;
-                        if (base_h > bed) base_h = base_h + (bed - base_h) * river_w;
-                    }
-                    ext_river[eidx] = river_w;
-                }
-
-                // --- Lagos alpinos: cuencas suaves en macizos altos rellenas hasta ALPINE_LAKE_Y ---
-                bool is_alpine = false;
-                {
-                    double n_alp = pnoise3(sx * 0.0065, 1300.0, sz * 0.0065, 2, 0.5);
-                    float at = std::clamp((float)((n_alp - 0.22) / 0.22), 0.0f, 1.0f);
-                    at = at * at * (3.0f - 2.0f * at);
-                    float high = std::clamp((base_h - (ALPINE_LAKE_Y + 2.0f)) / 8.0f, 0.0f, 1.0f);
-                    float aw = (biome.type == BIOME_MOUNTAINS) ? at * high : 0.0f;
-                    if (aw > 0.0f) {
-                        base_h = base_h + ((ALPINE_LAKE_Y - 3.0f) - base_h) * aw;
-                        if (aw > 0.45f) is_alpine = true;
-                    }
-                    ext_alpine[eidx] = is_alpine;
-                }
 
                 int highest_y = 0;
                 bool found_solid = false;
@@ -478,15 +436,28 @@ void Chunk::generate_thread() {
 
                         if (in_cave) {
                             d = -1.0f;
-                            cave_air[get_idx(lx, y, lz)] = true;
+                            col_cave_air[y] = true;
                         } else {
-                            cave_air[get_idx(lx, y, lz)] = false;
+                            col_cave_air[y] = false;
                         }
-                        voxels[get_idx(lx, y, lz)].density = d;
+                        col_densities[y] = d;
+                    }
+                    bool top_caved_in = found_solid ? col_cave_air[highest_y] : false;
+                    if (!struct_placements.empty()) {
+                        StructureSystem::get().terraform_column(
+                            static_cast<int>(wx), static_cast<int>(wz), struct_placements,
+                            col_densities.data(), col_cave_air.data(),
+                            highest_y, found_solid, top_caved_in
+                        );
+                    }
+                    for (int y = 0; y < GRID_Y; ++y) {
+                        int vidx = get_idx(lx, y, lz);
+                        voxels[vidx].density = col_densities[y];
+                        cave_air[vidx] = col_cave_air[y];
                     }
                     top_solid_y[inner_idx] = highest_y;
                     has_solid[inner_idx] = found_solid;
-                    ext_top_caved[eidx] = cave_air[get_idx(lx, highest_y, lz)];
+                    ext_top_caved[eidx] = top_caved_in;
                 } else {
                     int y_scan_top = std::min(GRID_Y - 2, (int)std::ceil(base_h) + 4);
                     for (int y = y_scan_top; y >= 0; --y) {
@@ -506,6 +477,12 @@ void Chunk::generate_thread() {
                     if (highest_y <= 4) {
                         float bedrock_noise = pnoise3(sx * 0.3f, highest_y * 0.3f, sz * 0.3f, 1, 0.5f);
                         if (highest_y <= 1 || bedrock_noise > -0.2f) top_caved = false;
+                    }
+                    if (!struct_placements.empty()) {
+                        StructureSystem::get().terraform_ext_top(
+                            static_cast<int>(wx), static_cast<int>(wz), struct_placements,
+                            base_h, seed_offset, highest_y, found_solid, top_caved
+                        );
                     }
                     ext_top_caved[eidx] = top_caved;
 
@@ -776,6 +753,9 @@ void Chunk::generate_thread() {
                     if (can_tree || can_cactus) {
                         int g_wx = cx * CHUNK_SIZE + lx;
                         int g_wz = cz * CHUNK_SIZE + lz;
+                        if (!struct_placements.empty() && StructureSystem::get().is_tree_or_decor_blocked(g_wx, g_wz, struct_placements)) {
+                            continue;
+                        }
                         
                         // Hash 2D de alta entropia para distribucion organica uniforme
                         uint32_t th = (static_cast<uint32_t>(g_wx) * 374761393U) ^ 
@@ -921,6 +901,9 @@ void Chunk::generate_thread() {
 
                 int g_wx = cx * CHUNK_SIZE + lx;
                 int g_wz = cz * CHUNK_SIZE + lz;
+                if (!struct_placements.empty() && StructureSystem::get().is_tree_or_decor_blocked(g_wx, g_wz, struct_placements)) {
+                    continue;
+                }
                 uint32_t dh = (static_cast<uint32_t>(g_wx) * 2246822519U) ^
                               (static_cast<uint32_t>(g_wz) * 3266489917U) ^
                               (static_cast<uint32_t>(seed_offset) * 668265263U);
@@ -1093,6 +1076,11 @@ void Chunk::generate_thread() {
                     }
                 }
             }
+        }
+
+        // --- Estructuras (superficie y subsuelo) ---
+        if (!struct_placements.empty()) {
+            StructureSystem::get().stamp_chunk(cx, cz, struct_placements, voxels);
         }
 
         // Save to DB
@@ -1928,13 +1916,66 @@ void Chunk::build_construction_mesh(const Config::VoxelData* voxels_ptr, const u
         return 0.78f + 0.0733f * (float)level;
     };
 
+    auto is_solid_terrain_at = [&](int x, int y, int z) -> bool {
+        if (y < 0 || y >= Config::GRID_Y) return false;
+        const Config::VoxelData* ptr = nullptr;
+        int lx = x, lz = z;
+        if (x >= 0 && x <= Config::CHUNK_SIZE && z >= 0 && z <= Config::CHUNK_SIZE) {
+            ptr = voxels_ptr;
+        } else {
+            if (x < 0) { ptr = n_west; lx = x + Config::CHUNK_SIZE; }
+            else if (x > Config::CHUNK_SIZE) { ptr = n_east; lx = x - Config::CHUNK_SIZE; }
+            if (z < 0) { ptr = n_north; lz = z + Config::CHUNK_SIZE; }
+            else if (z > Config::CHUNK_SIZE) { ptr = n_south; lz = z - Config::CHUNK_SIZE; }
+            if (!ptr || lx < 0 || lx > Config::CHUNK_SIZE || lz < 0 || lz > Config::CHUNK_SIZE) return false;
+        }
+        const auto& v = ptr[y * (Config::CHUNK_SIZE + 1) * (Config::CHUNK_SIZE + 1) + lz * (Config::CHUNK_SIZE + 1) + lx];
+        if (v.block == Config::AIR || Config::is_fluid_block(v.block) || v.density < Config::ISO_SURFACE) return false;
+        auto it = Config::BLOCKS.find(v.block);
+        return (it != Config::BLOCKS.end() && it->second.shape == Config::SHAPE_TERRAIN);
+    };
+
     auto sample_face_light = [&](int lx, int ly, int lz, int nx, int ny, int nz) -> VoxelLighting::LightSample {
         auto self_ls = VoxelLighting::sample_block_face_light(light_grid, CHUNK_SIZE + 1, GRID_Y, CHUNK_SIZE + 1, lx, ly, lz);
         if (is_opaque_cube(nx, ny, nz)) {
             return self_ls;
         }
         auto n_ls = VoxelLighting::sample_block_face_light(light_grid, CHUNK_SIZE + 1, GRID_Y, CHUNK_SIZE + 1, nx, ny, nz);
-        return { std::max(self_ls.sunlight, n_ls.sunlight), std::max(self_ls.blocklight, n_ls.blocklight) };
+        float sun = std::max(self_ls.sunlight, n_ls.sunlight);
+        float blk = std::max(self_ls.blocklight, n_ls.blocklight);
+
+        // Bloques de terreno suave (Marching Cubes) tienen light_filter=15 pero no cubren
+        // toda la celda; muestrear aire tangente evita el cuadro negro bajo troncos/bordes.
+        if (is_solid_terrain_at(nx, ny, nz)) {
+            int t1x = 0, t1y = 0, t1z = 0;
+            int t2x = 0, t2y = 0, t2z = 0;
+            if (ny != ly)      { t1x = 1; t2z = 1; }
+            else if (nx != lx) { t1y = 1; t2z = 1; }
+            else               { t1x = 1; t2y = 1; }
+
+            auto try_tangent = [&](int tx, int ty, int tz, float scale, float& out_sun, float& out_blk) {
+                if (ty < 0 || ty >= GRID_Y || tx < 0 || tx > CHUNK_SIZE || tz < 0 || tz > CHUNK_SIZE) return;
+                if (is_opaque_cube(tx, ty, tz) || is_solid_terrain_at(tx, ty, tz)) return;
+                auto tls = VoxelLighting::sample_block_face_light(light_grid, CHUNK_SIZE + 1, GRID_Y, CHUNK_SIZE + 1, tx, ty, tz);
+                out_sun = std::max(out_sun, tls.sunlight * scale);
+                out_blk = std::max(out_blk, tls.blocklight * scale);
+            };
+
+            float t_sun = 0.0f, t_blk = 0.0f;
+            try_tangent(nx + t1x, ny + t1y, nz + t1z, 0.90f, t_sun, t_blk);
+            try_tangent(nx - t1x, ny - t1y, nz - t1z, 0.90f, t_sun, t_blk);
+            try_tangent(nx + t2x, ny + t2y, nz + t2z, 0.90f, t_sun, t_blk);
+            try_tangent(nx - t2x, ny - t2y, nz - t2z, 0.90f, t_sun, t_blk);
+            if (t_sun == 0.0f && t_blk == 0.0f) {
+                try_tangent(nx + t1x + t2x, ny + t1y + t2y, nz + t1z + t2z, 0.85f, t_sun, t_blk);
+                try_tangent(nx + t1x - t2x, ny + t1y - t2y, nz + t1z - t2z, 0.85f, t_sun, t_blk);
+                try_tangent(nx - t1x + t2x, ny - t1y + t2y, nz - t1z + t2z, 0.85f, t_sun, t_blk);
+                try_tangent(nx - t1x - t2x, ny - t1y - t2y, nz - t1z - t2z, 0.85f, t_sun, t_blk);
+            }
+            sun = std::max(sun, t_sun);
+            blk = std::max(blk, t_blk);
+        }
+        return { sun, blk };
     };
 
     auto add_quad = [&](Vector3 v0, Vector3 v1, Vector3 v2, Vector3 v3, float ao0, float ao1, float ao2, float ao3, float sun, float block, int tx, int ty, bool is_trans = false) {

@@ -28,6 +28,7 @@
 #include "gameplay/PlayerSaveData.hpp"
 #include "generation/Biome.hpp"
 #include "generation/Noise.hpp"
+#include "generation/StructureSystem.hpp"
 #include "gpu/GpuContext.hpp"
 #include "gpu/GpuMarchingCubes.hpp"
 #include "rendering/BlockHighlight.hpp"
@@ -78,6 +79,8 @@ CliOptions parse_args(int argc, char** argv) {
             opts.verify_mobs = true;
         } else if (arg == "--verify-trees") {
             opts.verify_trees = true;
+        } else if (arg == "--verify-structures") {
+            opts.verify_structures = true;
         } else if (arg == "--capture-panorama") {
             opts.capture_panorama = true;
         } else if (arg.rfind("--capture-panorama=", 0) == 0) {
@@ -105,6 +108,11 @@ CliOptions parse_args(int argc, char** argv) {
         } else if (arg.rfind("--capture-armor=", 0) == 0) {
             opts.capture_armor = true;
             opts.capture_armor_dir = arg.substr(16);
+        } else if (arg == "--capture-structures") {
+            opts.capture_structures = true;
+        } else if (arg.rfind("--capture-structures=", 0) == 0) {
+            opts.capture_structures = true;
+            opts.capture_structures_dir = arg.substr(21);
         } else if (arg.rfind("--backend=", 0) == 0) {
             opts.backend_pref = GpuContext::parse_backend_pref(arg.substr(10));
         }
@@ -469,6 +477,7 @@ int run_headless(const CliOptions& opts, GpuContext& gpu_ctx, bool& gpu_ok) {
     }
     if (opts.verify_trees) {
         BlockRegistry::load_all("assets/data");
+        StructureSystem::get().load_all("assets/data/structures");
         Config::WORLD_SEED = Config::DEFAULT_WORLD_SEED;
         reseed_global_noise(Config::WORLD_SEED);
         const int gx0 = -2, gx1 = 3, gz0 = -2, gz1 = 3;
@@ -540,6 +549,131 @@ int run_headless(const CliOptions& opts, GpuContext& gpu_ctx, bool& gpu_ok) {
                   << " | ore_only_diffs=" << ore_only_diffs
                   << " | Status: " << (tree_or_density_mismatches == 0 ? "PASS" : "FAIL") << std::endl;
         return tree_or_density_mismatches == 0 ? 0 : 1;
+    }
+
+    if (opts.verify_structures) {
+        BlockRegistry::load_all("assets/data");
+        bool loaded_ok = StructureSystem::get().load_all("assets/data/structures");
+        if (!loaded_ok || StructureSystem::get().blueprints().size() < 6 || StructureSystem::get().loot_tables().size() < 6) {
+            std::cerr << "[VERIFY-STRUCTURES] FAIL: expected >=6 blueprints and >=6 loot tables, got "
+                      << StructureSystem::get().blueprints().size() << " / "
+                      << StructureSystem::get().loot_tables().size() << std::endl;
+            return 1;
+        }
+
+        Config::WORLD_SEED = Config::DEFAULT_WORLD_SEED;
+        reseed_global_noise(Config::WORLD_SEED);
+
+        // Localizar las 6 estructuras (superficie, hibridas con sotano/piramide y subsuelo)
+        const char* targets[] = { "abandoned_camp", "echo_monolith", "ruined_watchtower", "desert_shrine", "desert_pyramid", "underground_vault" };
+        int found_count = 0;
+        int seam_mismatches = 0;
+        int chest_checks = 0;
+        bool loot_ok = true;
+
+        for (const char* tid : targets) {
+            StructurePlacement p;
+            if (!StructureSystem::get().find_nearest_structure(0, 0, Config::WORLD_SEED, tid, p, 14)) {
+                std::cout << "  [WARN] Not found within 14 regions: " << tid << "\n";
+                continue;
+            }
+            ++found_count;
+            std::cout << "  [FOUND] " << p.bp->id << " at (" << p.origin_x << "," << p.origin_y << "," << p.origin_z
+                      << ") size=(" << p.size_x << "," << p.size_y << "," << p.size_z << ") rot=" << (int)p.rot << "\n";
+
+            // Verificar determinismo de bordes en todos los chunks que toca la estructura
+            int cx0 = static_cast<int>(std::floor(static_cast<float>(p.min_x - 2) / Config::CHUNK_SIZE));
+            int cx1 = static_cast<int>(std::floor(static_cast<float>(p.max_x + 2) / Config::CHUNK_SIZE));
+            int cz0 = static_cast<int>(std::floor(static_cast<float>(p.min_z - 2) / Config::CHUNK_SIZE));
+            int cz1 = static_cast<int>(std::floor(static_cast<float>(p.max_z + 2) / Config::CHUNK_SIZE));
+            int gw = cx1 - cx0 + 1;
+            int gh = cz1 - cz0 + 1;
+            std::vector<std::shared_ptr<Chunk>> grid(gw * gh);
+            for (int cz = cz0; cz <= cz1; ++cz) {
+                for (int cx = cx0; cx <= cx1; ++cx) {
+                    auto ch = std::make_shared<Chunk>(cx, cz);
+                    ch->start_generation();
+                    grid[(cz - cz0) * gw + (cx - cx0)] = ch;
+                }
+            }
+            global_thread_pool.wait_idle();
+
+            auto is_ore_or_stone = [](uint8_t b) {
+                return b == Config::STONE || b == Config::COAL_ORE || b == Config::IRON_ORE ||
+                       b == Config::SILVER_ORE || b == Config::GOLD_ORE || b == Config::DIAMOND_ORE;
+            };
+            auto chk = [&](const Config::VoxelData& va, const Config::VoxelData& vb, const char* ax, int cx, int cz, int c, int y) {
+                bool dd = std::abs(va.density - vb.density) > 1e-5f;
+                bool bd = (va.block != vb.block);
+                bool rd = (va.rotation != vb.rotation);
+                if (!dd && !bd && !rd) return;
+                if (!dd && !rd && is_ore_or_stone(va.block) && is_ore_or_stone(vb.block)) return;
+                if (seam_mismatches < 10) {
+                    std::cout << "  [STRUCT SEAM " << tid << " " << ax << "] c(" << cx << "," << cz << ") c=" << c << " y=" << y
+                              << " A=(" << (int)va.block << "," << va.density << "," << (int)va.rotation
+                              << ") B=(" << (int)vb.block << "," << vb.density << "," << (int)vb.rotation << ")\n";
+                }
+                ++seam_mismatches;
+            };
+            for (int cz = cz0; cz <= cz1; ++cz) {
+                for (int cx = cx0; cx <= cx1; ++cx) {
+                    const auto& a = grid[(cz - cz0) * gw + (cx - cx0)];
+                    if (cx < cx1) {
+                        const auto& b = grid[(cz - cz0) * gw + (cx + 1 - cx0)];
+                        for (int z = 0; z <= Config::CHUNK_SIZE; ++z) {
+                            for (int y = 0; y < Config::GRID_Y; ++y) {
+                                chk(a->voxels[a->get_idx(Config::CHUNK_SIZE, y, z)],
+                                    b->voxels[b->get_idx(0, y, z)], "X", cx, cz, z, y);
+                            }
+                        }
+                    }
+                    if (cz < cz1) {
+                        const auto& b = grid[(cz + 1 - cz0) * gw + (cx - cx0)];
+                        for (int x = 0; x <= Config::CHUNK_SIZE; ++x) {
+                            for (int y = 0; y < Config::GRID_Y; ++y) {
+                                chk(a->voxels[a->get_idx(x, y, Config::CHUNK_SIZE)],
+                                    b->voxels[b->get_idx(x, y, 0)], "Z", cx, cz, x, y);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Verificar cofre y determinismo del botín
+            int cwx = 0, cwy = 0, cwz = 0;
+            std::string lt;
+            if (StructureSystem::get().find_chest_world_pos(p, cwx, cwy, cwz, lt)) {
+                ++chest_checks;
+                ChestData c1, c2;
+                bool ok1 = StructureSystem::get().populate_chest_loot(cwx, cwy, cwz, Config::WORLD_SEED, c1);
+                bool ok2 = StructureSystem::get().populate_chest_loot(cwx, cwy, cwz, Config::WORLD_SEED, c2);
+                int filled = 0;
+                bool same = (ok1 && ok2);
+                for (size_t s = 0; s < c1.slots.size(); ++s) {
+                    if (c1.slots[s].is_tool != c2.slots[s].is_tool ||
+                        c1.slots[s].item.id != c2.slots[s].item.id ||
+                        c1.slots[s].item.count != c2.slots[s].item.count ||
+                        c1.slots[s].item.name != c2.slots[s].item.name) {
+                        same = false;
+                    }
+                    if (c1.slots[s].is_tool || c1.slots[s].item.count > 0) ++filled;
+                }
+                if (!same || filled == 0) {
+                    std::cout << "  [LOOT FAIL] " << tid << " ok=" << ok1 << "/" << ok2 << " filled=" << filled << "\n";
+                    loot_ok = false;
+                } else {
+                    std::cout << "  [LOOT OK] " << tid << " table=" << lt << " filled_slots=" << filled << "\n";
+                }
+            }
+        }
+
+        bool pass = (found_count >= 5 && seam_mismatches == 0 && chest_checks >= 5 && loot_ok);
+        std::cout << "[VERIFY-STRUCTURES] found=" << found_count << "/6"
+                  << " | seam_mismatches=" << seam_mismatches
+                  << " | chest_checks=" << chest_checks
+                  << " | loot_ok=" << (loot_ok ? "true" : "false")
+                  << " | Status: " << (pass ? "PASS" : "FAIL") << std::endl;
+        return pass ? 0 : 1;
     }
 
 
@@ -795,7 +929,7 @@ int run_headless(const CliOptions& opts, GpuContext& gpu_ctx, bool& gpu_ok) {
 }
 
 int run_captures(const CliOptions& opts, const CaptureContext& ctx) {
-    if (!opts.capture_panorama && !opts.capture_mobs && !opts.capture_pixelart && !opts.capture_armor) return -1;
+    if (!opts.capture_panorama && !opts.capture_mobs && !opts.capture_pixelart && !opts.capture_armor && !opts.capture_structures) return -1;
 
     TextureAtlasManager& texture_atlas = ctx.texture_atlas;
     Texture2D spritesheet = texture_atlas.get_tiles_atlas();
@@ -2533,6 +2667,192 @@ int run_captures(const CliOptions& opts, const CaptureContext& ctx) {
         // Limpieza
         armor_pa.shutdown();
         UnloadRenderTexture(final_rt);
+        unload_scene_rt();
+        g_gpu_mc = nullptr;
+        gpu_mc.shutdown();
+        MobRegistry::unload_textures();
+        ReloadPlayerSkinTexture();
+        texture_atlas.cleanup();
+        g_cozy_system.cleanup();
+        KenneyUI::cleanup();
+        AudioManager::get().cleanup();
+        gpu_ctx.shutdown();
+        Chunk::flush_gl_delete_queue(0);
+        CloseWindow();
+        return 0;
+    }
+
+    if (opts.capture_structures) {
+        std::filesystem::create_directories(opts.capture_structures_dir);
+        db = nullptr;
+        Config::WORLD_SEED = Config::DEFAULT_WORLD_SEED;
+        reseed_global_noise(Config::WORLD_SEED);
+        Config::set_render_distance(6);
+        const int sw_rt = GetScreenWidth();
+        const int sh_rt = GetScreenHeight();
+        RenderTexture2D cap_rt = LoadRenderTexture(sw_rt, sh_rt);
+
+        auto save_cap = [&](const char* fname) {
+            Image img = LoadImageFromTexture(cap_rt.texture);
+            ImageFlipVertical(&img);
+            std::string full = opts.capture_structures_dir + "/" + fname;
+            ExportImage(img, full.c_str());
+            UnloadImage(img);
+            std::cout << "[CaptureStructures] Saved " << full << std::endl;
+        };
+
+        auto render_structure_shot = [&](const char* struct_id, const char* fname, int shot_mode) {
+            // shot_mode: 0 = exterior (mejor diagonal sin arboles), 1 = interior subterraneo/cripta
+            StructurePlacement p;
+            if (!StructureSystem::get().find_nearest_structure(0, 0, Config::WORLD_SEED, struct_id, p, 18)) {
+                std::cout << "[CaptureStructures] Not found: " << struct_id << std::endl;
+                return;
+            }
+            const bool is_interior = (shot_mode == 1);
+            const float center_x = (p.min_x + p.max_x + 1) * 0.5f;
+            const float center_z = (p.min_z + p.max_z + 1) * 0.5f;
+            const float focus_y = is_interior ? (p.origin_y + 1.8f) : (p.ground_y + (p.origin_y + p.size_y - p.ground_y) * 0.42f);
+
+            World sworld(mat_solid, mat_plants, mat_water);
+            sworld.mat_water_depth = mat_water_depth;
+            g_world = &sworld;
+
+            Vector3 load_pos = { center_x, focus_y, center_z };
+            int pcx = static_cast<int>(std::floor(load_pos.x / Config::CHUNK_SIZE));
+            int pcz = static_cast<int>(std::floor(load_pos.z / Config::CHUNK_SIZE));
+            const int check_r = 4;
+            for (int it = 0; it < 600; ++it) {
+                sworld.update(load_pos);
+                Chunk::flush_gl_delete_queue(0);
+                bool all_done = true;
+                for (int dx = -check_r; dx <= check_r && all_done; ++dx) {
+                    for (int dz = -check_r; dz <= check_r; ++dz) {
+                        if (dx * dx + dz * dz > check_r * check_r) continue;
+                        Chunk* c = sworld.get_chunk(pcx + dx, pcz + dz);
+                        if (!c || !c->is_ready.load() || c->needs_upload.load() || c->is_dirty.load()) {
+                            all_done = false;
+                            break;
+                        }
+                    }
+                }
+                if (all_done) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            }
+            for (int k = 0; k < 20; ++k) {
+                sworld.update(load_pos);
+                Chunk::flush_gl_delete_queue(0);
+            }
+
+            Camera3D cam{};
+            cam.up = { 0.0f, 1.0f, 0.0f };
+            cam.projection = CAMERA_PERSPECTIVE;
+            if (is_interior) {
+                if (std::string(struct_id) == "underground_vault") {
+                    cam.position = { center_x, p.origin_y + 3.4f, center_z + 3.4f };
+                    cam.target   = { center_x, p.origin_y + 1.8f, center_z - 0.5f };
+                    cam.fovy     = 78.0f;
+                } else if (std::string(struct_id) == "desert_pyramid") {
+                    cam.position = { center_x + 2.4f, p.origin_y + 3.2f, center_z + 2.8f };
+                    cam.target   = { center_x - 0.3f, p.origin_y + 1.8f, center_z - 0.2f };
+                    cam.fovy     = 78.0f;
+                } else {
+                    cam.position = { center_x - 1.6f, p.origin_y + 2.45f, center_z + 2.2f };
+                    cam.target   = { center_x, p.origin_y + 1.1f, center_z - 0.4f };
+                    cam.fovy     = 78.0f;
+                }
+            } else {
+                const float above_h = static_cast<float>(std::max(4, p.origin_y + p.size_y - p.ground_y));
+                const float dist = std::max(p.size_x, p.size_z) * 1.40f + 5.0f;
+                const float elev = above_h * 0.65f + 4.0f;
+                const Vector2 diags[4] = { { 1, 1 }, { -1, 1 }, { 1, -1 }, { -1, -1 } };
+                int best_d = 0;
+                int best_hits = 999999;
+                for (int d = 0; d < 4; ++d) {
+                    Vector3 cp = { center_x + diags[d].x * dist * 0.72f, p.ground_y + elev, center_z + diags[d].y * dist * 0.72f };
+                    int hits = 0;
+                    for (int s = 1; s <= 12; ++s) {
+                        float t = s / 13.0f;
+                        int sx = (int)std::floor(cp.x + (center_x - cp.x) * t);
+                        int sy = (int)std::floor(cp.y + (focus_y - cp.y) * t);
+                        int sz = (int)std::floor(cp.z + (center_z - cp.z) * t);
+                        uint8_t b = sworld.get_block(sx, sy, sz);
+                        if (b == Config::LEAVES || b == Config::WOOD || b == Config::BIRCH_WOOD) ++hits;
+                    }
+                    if (hits < best_hits) { best_hits = hits; best_d = d; }
+                }
+                cam.position = { center_x + diags[best_d].x * dist * 0.72f, p.ground_y + elev, center_z + diags[best_d].y * dist * 0.72f };
+                cam.target   = { center_x, p.ground_y + above_h * 0.35f, center_z };
+                cam.fovy     = 60.0f;
+            }
+
+            float day_time = 1.35f;
+            float light_intensity = is_interior ? 0.25f : 1.0f;
+            Vector3 sun_dir = Vector3Normalize({ std::cos(day_time), std::sin(day_time), 0.25f });
+            float zero_rain = 0.0f;
+            float shader_time = 1.0f;
+            float fog_start = is_interior ? 14.0f : 70.0f;
+            float fog_end = is_interior ? 42.0f : 160.0f;
+            float fog_col[3] = {
+                is_interior ? 0.05f : 0.53f,
+                is_interior ? 0.06f : 0.75f,
+                is_interior ? 0.08f : 0.93f
+            };
+            if (skyboxRainLoc >= 0) SetShaderValue(skyboxShader, skyboxRainLoc, &zero_rain, SHADER_UNIFORM_FLOAT);
+            if (terrainSolidRainLoc >= 0) SetShaderValue(sworld.mat_solid.shader, terrainSolidRainLoc, &zero_rain, SHADER_UNIFORM_FLOAT);
+            if (terrainPlantsRainLoc >= 0) SetShaderValue(sworld.mat_plants.shader, terrainPlantsRainLoc, &zero_rain, SHADER_UNIFORM_FLOAT);
+            if (waterRainLoc >= 0) SetShaderValue(sworld.mat_water.shader, waterRainLoc, &zero_rain, SHADER_UNIFORM_FLOAT);
+
+            SetShaderValue(sworld.mat_solid.shader, timeLocSolid, &shader_time, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(sworld.mat_solid.shader, camPosLocSolid, &cam.position, SHADER_UNIFORM_VEC3);
+            SetShaderValue(sworld.mat_solid.shader, fogLocSolid, fog_col, SHADER_UNIFORM_VEC3);
+            SetShaderValue(sworld.mat_solid.shader, fogStartLocSolid, &fog_start, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(sworld.mat_solid.shader, fogEndLocSolid, &fog_end, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(sworld.mat_plants.shader, timeLocPlants, &shader_time, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(sworld.mat_plants.shader, camPosLocPlants, &cam.position, SHADER_UNIFORM_VEC3);
+            SetShaderValue(sworld.mat_plants.shader, fogLocPlants, fog_col, SHADER_UNIFORM_VEC3);
+            SetShaderValue(sworld.mat_plants.shader, fogStartLocPlants, &fog_start, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(sworld.mat_plants.shader, fogEndLocPlants, &fog_end, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(sworld.mat_water.shader, timeLocWater, &shader_time, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(sworld.mat_water.shader, camPosLocWater, &cam.position, SHADER_UNIFORM_VEC3);
+            SetShaderValue(sworld.mat_water.shader, fogLocWater, fog_col, SHADER_UNIFORM_VEC3);
+            SetShaderValue(sworld.mat_water.shader, fogStartLocWater, &fog_start, SHADER_UNIFORM_FLOAT);
+            SetShaderValue(sworld.mat_water.shader, fogEndLocWater, &fog_end, SHADER_UNIFORM_FLOAT);
+            sworld.mat_solid.maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
+            sworld.mat_plants.maps[MATERIAL_MAP_DIFFUSE].color = WHITE;
+            sworld.mat_water.maps[MATERIAL_MAP_DIFFUSE].color = { 255, 255, 255, 200 };
+
+            BeginTextureMode(cap_rt);
+                ClearBackground(is_interior ? Color{ 12, 14, 20, 255 } : Color{ 135, 192, 238, 255 });
+                if (!is_interior) {
+                    DrawCelestialScene(cam, day_time, light_intensity, tex_sun, tex_moon, tex_clouds,
+                                       sky_side, sky_top, sky_bottom, skyboxShader, skyboxSunDirLoc, skyboxViewRotLoc, skyboxCamPosLoc,
+                                       sworld.mat_solid, terrainSolidSunDirLoc, sworld.mat_plants, terrainPlantsSunDirLoc,
+                                       sworld.mat_water, waterSunDirLoc);
+                } else {
+                    if (terrainSolidSunDirLoc >= 0) SetShaderValue(sworld.mat_solid.shader, terrainSolidSunDirLoc, &sun_dir, SHADER_UNIFORM_VEC3);
+                }
+                BeginMode3D(cam);
+                    sworld.draw(cam, false, false, (float)sw_rt / (float)sh_rt);
+                EndMode3D();
+                DrawText(TextFormat("%s%s  (%d, %d, %d)", p.bp->name.c_str(), is_interior ? " [Interior]" : "",
+                                    p.origin_x, is_interior ? p.origin_y : p.ground_y, p.origin_z),
+                         16, 16, 20, WHITE);
+            EndTextureMode();
+            save_cap(fname);
+            global_thread_pool.wait_idle();
+            g_world = nullptr;
+        };
+
+        render_structure_shot("abandoned_camp", "struct_abandoned_camp.png", 0);
+        render_structure_shot("echo_monolith", "struct_echo_monolith.png", 0);
+        render_structure_shot("echo_monolith", "struct_echo_monolith_crypt.png", 1);
+        render_structure_shot("ruined_watchtower", "struct_ruined_watchtower.png", 0);
+        render_structure_shot("desert_shrine", "struct_desert_shrine.png", 0);
+        render_structure_shot("desert_pyramid", "struct_desert_pyramid.png", 0);
+        render_structure_shot("desert_pyramid", "struct_desert_pyramid_tomb.png", 1);
+        render_structure_shot("underground_vault", "struct_underground_vault.png", 1);
+
+        UnloadRenderTexture(cap_rt);
         unload_scene_rt();
         g_gpu_mc = nullptr;
         gpu_mc.shutdown();

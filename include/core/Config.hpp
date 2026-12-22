@@ -286,6 +286,15 @@ namespace Config {
         FENCE_BIRCH = 38,
         FENCE_GATE_BIRCH = 39,
         DOOR_BIRCH = 40,
+        // Bloques de estructuras y variantes arquitectonicas
+        MOSSY_STONE_BRICK = 41,
+        CRACKED_STONE_BRICK = 42,
+        CHISELED_STONE_BRICK = 43,
+        SANDSTONE = 44,
+        SANDSTONE_BRICK = 45,
+        CARVED_SANDSTONE = 46,
+        DARK_BASALT = 47,
+        STAIRS_SANDSTONE = 48,
         AIR = 255
     };
 
@@ -505,6 +514,8 @@ namespace Config {
         std::string texture_icon_mc = "";
         std::vector<CuboidElement> elements;     // Modelos 3D por cuboides/partes
     };
+
+    constexpr uint8_t ROT_FLAG_UNLOOTED_CHEST = 0x40;
 
     struct VoxelData {
         float density;

@@ -12,6 +12,7 @@
 #include "world/MarchingCubes.hpp"
 #include "generation/Biome.hpp"
 #include "generation/Noise.hpp"
+#include "generation/StructureSystem.hpp"
 #include "world/World.hpp"
 #include "ui/UI.hpp"
 #include "ui/Chat.hpp"
@@ -96,6 +97,9 @@ int main(int argc, char** argv) {
     } else if (cli.capture_armor) {
         SetConfigFlags(FLAG_WINDOW_HIDDEN);
         InitWindow(1280, 720, "Smooth Voxel Engine Armor Capture");
+    } else if (cli.capture_structures) {
+        SetConfigFlags(FLAG_WINDOW_HIDDEN);
+        InitWindow(1280, 720, "Smooth Voxel Engine Structure Capture");
     } else {
         InitWindow(1280, 720, "Smooth Voxel");
     }
@@ -113,6 +117,7 @@ int main(int argc, char** argv) {
     g_cozy_system.init();
 
     BlockRegistry::load_all("assets/data");
+    StructureSystem::get().load_all("assets/data/structures");
     MobRegistry::load_textures();
     MenuOptions::load_settings();
 
@@ -1413,6 +1418,12 @@ int main(int argc, char** argv) {
                     Vector3 bcenter = { (float)bx + 0.5f, (float)by + 0.5f, (float)bz + 0.5f };
                     if (look_b == Config::CHEST) {
                         interacted = true;
+                        uint8_t chest_rot = world.get_rotation(bx, by, bz);
+                        if ((chest_rot & Config::ROT_FLAG_UNLOOTED_CHEST) != 0) {
+                            auto ckey = std::make_tuple(bx, by, bz);
+                            StructureSystem::get().populate_chest_loot(bx, by, bz, Config::WORLD_SEED, ui.world_chests[ckey]);
+                            world.set_block(bx, by, bz, Config::CHEST, chest_rot & static_cast<uint8_t>(~Config::ROT_FLAG_UNLOOTED_CHEST));
+                        }
                         AudioManager::get().play_at(SoundType::CHEST_OPEN, bcenter, 0.85f, 16.0f);
                         ui.open_chest({ (float)bx, (float)by, (float)bz });
                     } else if (look_b == Config::CRAFTING_TABLE) {
@@ -2264,6 +2275,10 @@ int main(int argc, char** argv) {
                                         }
                                     };
                                     if (target_block == Config::CHEST) {
+                                        uint8_t chest_rot = world.get_rotation(mx, my, mz);
+                                        if ((chest_rot & Config::ROT_FLAG_UNLOOTED_CHEST) != 0) {
+                                            StructureSystem::get().populate_chest_loot(mx, my, mz, Config::WORLD_SEED, ui.world_chests[ckey]);
+                                        }
                                         auto it = ui.world_chests.find(ckey);
                                         if (it != ui.world_chests.end()) {
                                             for (const auto& cs : it->second.slots) {

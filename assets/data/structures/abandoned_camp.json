@@ -1,0 +1,100 @@
+{
+  "id": "abandoned_camp",
+  "name": "Campamento Abandonado",
+  "placement": "surface",
+  "biomes": ["plains", "forest", "taiga"],
+  "weight": 18,
+  "min_y": 40,
+  "max_y": 92,
+  "max_slope": 5,
+  "blend_radius": 4,
+  "y_offset": -1,
+  "foundation_block": "cobblestone",
+  "foundation_depth": 6,
+  "clear_above": 6,
+  "allow_rotate": true,
+  "palette": {
+    ".": "air",
+    "C": "cobblestone",
+    "B": { "block": "stone_brick", "chance": 0.55, "fallback": "mossy_stone_bricks" },
+    "P": "oak_planks",
+    "L": "oak_log",
+    "F": "oak_fence",
+    "V": { "block": "leaves", "chance": 0.65, "fallback": "air" },
+    "W": "water",
+    "T": "torch",
+    "K": { "block": "chest", "rot": 0, "loot": "camp_basic" },
+    "M": { "block": "crafting_table", "rot": 0 },
+    "H": { "block": "furnace", "rot": 0 },
+    "b": { "block": "bed_foot", "rot": 0 },
+    "h": { "block": "bed_head", "rot": 0 }
+  },
+  "layers": [
+    [
+      "CCBBBBBCC",
+      "CPPPPPBBC",
+      "CPPPPPBBC",
+      "CPPPPPBBC",
+      "CPPPPPBBC",
+      "CPPPPPBBC",
+      "CPPPPPBBC",
+      "CPPPPPBBC",
+      "CCBBBBBCC"
+    ],
+    [
+      "CBPPPPBBC",
+      "BPPPPPPPB",
+      "BPPPPPBBB",
+      "BPPPPPBBB",
+      "BPPPPBWWB",
+      "BPPPPBWWB",
+      "BPPPPPBBB",
+      "BPPPPPPPB",
+      "CCPPPPPCC"
+    ],
+    [
+      ".L..h..L.",
+      ".F..b.M..",
+      ".F....H..",
+      ".F..T.K..",
+      ".F.......",
+      ".F.......",
+      ".L.T.T.L.",
+      ".........",
+      "........."
+    ],
+    [
+      ".L.....L.",
+      ".........",
+      ".........",
+      ".........",
+      ".........",
+      ".........",
+      ".L.....L.",
+      ".........",
+      "........."
+    ],
+    [
+      ".LPPPPPL.",
+      ".PPPPPPL.",
+      ".PPPPPPP.",
+      ".PPPVPPP.",
+      ".........",
+      ".........",
+      ".........",
+      ".........",
+      "........."
+    ],
+    [
+      "..PPPPP..",
+      "..VPPPV..",
+      ".........",
+      ".........",
+      ".........",
+      ".........",
+      ".........",
+      ".........",
+      "........."
+    ]
+  ]
+}

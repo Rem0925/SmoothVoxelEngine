@@ -3,11 +3,106 @@
 #include "rendering/CozyParticles.hpp"
 #include "data/MobRegistry.hpp"
 #include "ui/MenuOptions.hpp"
+#include "generation/StructureSystem.hpp"
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <sstream>
 
 namespace CommandHandler {
+    static std::string to_lower_copy(const std::string& s) {
+        std::string out = s;
+        std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+        return out;
+    }
+
+    static bool starts_with_ci(const std::string& cand, const std::string& prefix) {
+        if (prefix.size() > cand.size()) return false;
+        for (size_t i = 0; i < prefix.size(); ++i) {
+            if (std::tolower((unsigned char)cand[i]) != std::tolower((unsigned char)prefix[i])) return false;
+        }
+        return true;
+    }
+
+    CompletionResult get_completions(const std::string& input) {
+        CompletionResult res;
+        if (input.empty() || input[0] != '/') return res;
+
+        // Separar tokens recordando si hay espacio al final (nuevo argumento vacio)
+        std::vector<std::string> tokens;
+        size_t i = 0;
+        const size_t n = input.size();
+        size_t last_token_start = 0;
+        while (i < n) {
+            while (i < n && input[i] == ' ') ++i;
+            if (i >= n) break;
+            size_t start = i;
+            while (i < n && input[i] != ' ') ++i;
+            tokens.push_back(input.substr(start, i - start));
+            last_token_start = start;
+        }
+
+        const bool trailing_space = (!input.empty() && input.back() == ' ');
+        size_t token_idx = trailing_space ? tokens.size() : (tokens.empty() ? 0 : tokens.size() - 1);
+        std::string typed = trailing_space ? "" : (tokens.empty() ? "" : tokens.back());
+        res.prefix = trailing_space ? input : input.substr(0, last_token_start);
+
+        std::vector<std::string> pool;
+        if (token_idx == 0) {
+            pool = {
+                "/chunks", "/creative", "/fly", "/gamemode", "/give", "/gm",
+                "/help", "/killmobs", "/locate", "/music", "/rd", "/reloadmobs",
+                "/sim", "/spectator", "/summon", "/survival", "/time", "/tp", "/weather"
+            };
+        } else {
+            const std::string cmd = to_lower_copy(tokens[0]);
+            if (cmd == "/time") {
+                if (token_idx == 1) pool = { "set" };
+                else if (token_idx == 2 && to_lower_copy(tokens[1]) == "set") {
+                    pool = { "day", "night", "sunrise", "sunset" };
+                }
+            } else if (cmd == "/gamemode") {
+                if (token_idx == 1) pool = { "creative", "survival", "1", "0" };
+            } else if (cmd == "/gm") {
+                if (token_idx == 1) pool = { "1", "0" };
+            } else if (cmd == "/weather") {
+                if (token_idx == 1) pool = { "clear", "rain", "toggle" };
+            } else if (cmd == "/music") {
+                if (token_idx == 1) pool = { "skip", "next", "rescan" };
+            } else if (cmd == "/locate") {
+                if (token_idx == 1) {
+                    for (const auto& bp : StructureSystem::get().blueprints()) {
+                        pool.push_back(bp.id);
+                    }
+                    std::sort(pool.begin(), pool.end());
+                }
+            } else if (cmd == "/summon") {
+                if (token_idx == 1) {
+                    for (const auto& d : MobRegistry::all()) {
+                        pool.push_back(d.id);
+                    }
+                    std::sort(pool.begin(), pool.end());
+                }
+            } else if (cmd == "/give") {
+                if (token_idx == 1) pool = { "bow", "arrow", "bone", "tool", "item" };
+                else if (token_idx == 2 && to_lower_copy(tokens[1]) == "tool") {
+                    pool = { "0", "1", "2", "3", "4", "5" };
+                }
+            } else if (cmd == "/rd" || cmd == "/renderdistance") {
+                if (token_idx == 1) pool = { "4", "8", "12", "16", "20", "24" };
+            } else if (cmd == "/sim" || cmd == "/simdistance") {
+                if (token_idx == 1) pool = { "4", "6", "8", "10", "12" };
+            }
+        }
+
+        for (const auto& cand : pool) {
+            if (starts_with_ci(cand, typed)) {
+                res.candidates.push_back(cand);
+            }
+        }
+        return res;
+    }
+
     void process(Chat& chat, float& day_time, Camera3D& camera, bool& spectator_mode, bool& creative_mode, bool& is_flying, float& player_vel_y, UI& ui, bool& show_chunks, MobSystem* mobs, CozySystem* cozy) {
         std::string cmd = chat.get_pending_command();
         if (cmd.empty()) return;
@@ -258,8 +353,28 @@ namespace CommandHandler {
                 }
             }
         }
+        else if (cmd == "/locate" || cmd.find("/locate ") == 0) {
+            std::string filter_id = (cmd.size() > 8) ? cmd.substr(8) : "";
+            while (!filter_id.empty() && filter_id.back() == ' ') filter_id.pop_back();
+            while (!filter_id.empty() && filter_id.front() == ' ') filter_id.erase(filter_id.begin());
+            StructurePlacement found;
+            int px = static_cast<int>(std::floor(camera.position.x));
+            int pz = static_cast<int>(std::floor(camera.position.z));
+            if (StructureSystem::get().find_nearest_structure(px, pz, Config::WORLD_SEED, filter_id, found, 10)) {
+                int tx = (found.min_x + found.max_x) / 2;
+                int ty = (found.bp->placement == StructurePlacementType::Underground) ? found.origin_y : found.ground_y;
+                int tz = (found.min_z + found.max_z) / 2;
+                int dist = static_cast<int>(std::round(std::hypot(static_cast<double>(tx - px), static_cast<double>(tz - pz))));
+                std::string kind = (found.bp->placement == StructurePlacementType::Underground) ? "subsuelo" : "superficie";
+                chat.add_message(found.bp->name + " (" + kind + ") en " + std::to_string(tx) + ", " +
+                                 std::to_string(ty) + ", " + std::to_string(tz) + " (" + std::to_string(dist) + " m)");
+            } else {
+                chat.add_message(filter_id.empty() ? "No se encontro ninguna estructura cercana."
+                                                   : ("Estructura no encontrada: " + filter_id));
+            }
+        }
         else if (cmd == "/help") {
-            chat.add_message("Comandos: /gamemode <creative|survival>, /fly, /time set <day|night>, /weather <clear|rain|toggle>, /tp <x> <y> <z>, /give <id>, /summon <mob> [tam], /killmobs, /spectator, /chunks, /rd <2-24>");
+            chat.add_message("Comandos: /gamemode <creative|survival>, /fly, /time set <day|night>, /weather <clear|rain|toggle>, /locate [id], /tp <x> <y> <z>, /give <id>, /summon <mob> [tam], /killmobs, /spectator, /chunks, /rd <2-24>");
         }
         else {
             chat.add_message("Comando desconocido: " + cmd);

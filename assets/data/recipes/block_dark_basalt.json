@@ -1,0 +1,21 @@
+{
+  "name": "Basalto Oscuro",
+  "requires_crafting_table": true,
+  "result": {
+    "type": "block",
+    "id": 47,
+    "count": 4
+  },
+  "ingredients": [
+    {
+      "type": "block",
+      "id": 21,
+      "count": 4
+    },
+    {
+      "type": "item",
+      "id": 1,
+      "count": 1
+    }
+  ]
+}

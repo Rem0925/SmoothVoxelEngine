@@ -1,0 +1,21 @@
+{
+  "name": "Arenisca Tallada",
+  "requires_crafting_table": true,
+  "result": {
+    "type": "block",
+    "id": 46,
+    "count": 2
+  },
+  "ingredients": [
+    {
+      "type": "block",
+      "id": 45,
+      "count": 2
+    },
+    {
+      "type": "block",
+      "id": 13,
+      "count": 1
+    }
+  ]
+}

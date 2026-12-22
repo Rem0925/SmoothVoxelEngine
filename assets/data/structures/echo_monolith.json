@@ -1,0 +1,152 @@
+{
+  "id": "echo_monolith",
+  "name": "Monolito de Eco",
+  "placement": "surface",
+  "biomes": ["plains", "forest", "taiga", "mountains"],
+  "weight": 15,
+  "min_y": 42,
+  "max_y": 106,
+  "max_slope": 6,
+  "blend_radius": 5,
+  "y_offset": -4,
+  "foundation_block": "dark_basalt",
+  "foundation_depth": 7,
+  "clear_above": 9,
+  "allow_rotate": true,
+  "palette": {
+    ".": "air",
+    "C": "dark_basalt",
+    "B": "stone_brick",
+    "M": { "block": "mossy_stone_bricks", "chance": 0.60, "fallback": "stone_brick" },
+    "H": "chiseled_stone_bricks",
+    "R": { "block": "stone_brick", "chance": 0.55, "fallback": "cracked_stone_bricks" },
+    "D": { "block": "dark_basalt", "chance": 0.55, "fallback": "air" },
+    "S": { "block": "stone_stairs", "rot": 0 },
+    "W": "water",
+    "T": "torch",
+    "K": { "block": "chest", "rot": 0, "loot": "ruin_echo" }
+  },
+  "layers": [
+    [
+      "BBBBBBBBB",
+      "BBBBBBBBB",
+      "BBBBBBBBB",
+      "BBBBBBBBB",
+      "BBBBBBBBB",
+      "BBBBBBBBB",
+      "BBBBBBBBB",
+      "BBBBBBBBB",
+      "BBBBBBBBB"
+    ],
+    [
+      "BBBBBBBBB",
+      "BBT...TBB",
+      "B.H...H.B",
+      "B...K...B",
+      "B.......B",
+      "B...S...B",
+      "B.H...H.B",
+      "BBT...TBB",
+      "BBBBBBBBB"
+    ],
+    [
+      "BBBBBBBBB",
+      "B.......B",
+      "B.B...B.B",
+      "B.......B",
+      "B...S...B",
+      "B.......B",
+      "B.B...B.B",
+      "B.......B",
+      "BBBBBBBBB"
+    ],
+    [
+      "BBBBBBBBB",
+      "BBBBBBBBB",
+      "BBBBBBBBB",
+      "BBBB.BBBB",
+      "BBBB.BBBB",
+      "BBBBBBBBB",
+      "BBBBBBBBB",
+      "BBBBBBBBB",
+      "BBBBBBBBB"
+    ],
+    [
+      "CCMMBMMCC",
+      "CBWWWWWBC",
+      "BWWBBBWWB",
+      "BWB...BWB",
+      "BWB...BWB",
+      "BWWB.BWWB",
+      "BWWB.BWWB",
+      "CBWB.BWBC",
+      "CCMM.MMCC"
+    ],
+    [
+      "C.......C",
+      "..B...B..",
+      "..R...R..",
+      ".........",
+      ".........",
+      ".........",
+      "..T...T..",
+      ".........",
+      "C.......C"
+    ],
+    [
+      "D.......D",
+      "..R...R..",
+      "..B...B..",
+      ".........",
+      ".........",
+      ".........",
+      ".........",
+      ".........",
+      "D.......D"
+    ],
+    [
+      ".........",
+      "..B...B..",
+      "..R...R..",
+      ".........",
+      ".........",
+      ".........",
+      ".........",
+      ".........",
+      "........."
+    ],
+    [
+      ".........",
+      "..BR.RB..",
+      ".........",
+      ".........",
+      ".........",
+      ".........",
+      ".........",
+      ".........",
+      "........."
+    ],
+    [
+      ".........",
+      "...BHB...",
+      ".........",
+      ".........",
+      ".........",
+      ".........",
+      ".........",
+      ".........",
+      "........."
+    ],
+    [
+      ".........",
+      "...BTB...",
+      ".........",
+      ".........",
+      ".........",
+      ".........",
+      ".........",
+      ".........",
+      "........."
+    ]
+  ]
+}

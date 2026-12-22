@@ -1,0 +1,16 @@
+{
+  "name": "Arenisca",
+  "requires_crafting_table": false,
+  "result": {
+    "type": "block",
+    "id": 44,
+    "count": 1
+  },
+  "ingredients": [
+    {
+      "type": "block",
+      "id": 6,
+      "count": 4
+    }
+  ]
+}

@@ -12,6 +12,7 @@ void UI::tick_furnaces() {
         if (in_id == Config::DIAMOND_ORE || name == "Mineral de Diamante") return { Config::ITEM_DIAMOND_INGOT, true };
         if (in_id == Config::SAND || name == "Arena") return { Config::GLASS, false };
         if (in_id == Config::COBBLESTONE || name == "Adoquin" || name == "Cobblestone") return { Config::STONE, false };
+        if (in_id == Config::STONE_BRICK || name == "Ladrillos de Piedra") return { Config::CRACKED_STONE_BRICK, false };
         if (in_id == Config::WOOD || in_id == Config::BIRCH_WOOD || name == "Madera Roble" || name == "Madera Abedul") return { Config::ITEM_COAL, true };
         if ((in_id == 254 && name == "Carne Cruda") || in_id == Config::ITEM_RAW_MEAT) return { Config::ITEM_COOKED_MEAT, true };
         return { 0, false };

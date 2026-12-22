@@ -57,6 +57,7 @@ set(SOURCES
     src/generation/Biome.cpp
     src/generation/Caves.cpp
     src/generation/Noise.cpp
+    src/generation/StructureSystem.cpp
     src/data/BlockRegistry.cpp
     src/data/TextureAtlasManager.cpp
     src/data/DatabaseIO.cpp

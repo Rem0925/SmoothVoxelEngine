@@ -1,0 +1,108 @@
+{
+  "id": "desert_shrine",
+  "name": "Santuario del Desierto",
+  "placement": "surface",
+  "biomes": ["desert"],
+  "weight": 18,
+  "min_y": 40,
+  "max_y": 95,
+  "max_slope": 5,
+  "blend_radius": 5,
+  "y_offset": -1,
+  "foundation_block": "sandstone",
+  "foundation_depth": 7,
+  "clear_above": 9,
+  "allow_rotate": true,
+  "palette": {
+    ".": "air",
+    "C": "red_clay",
+    "A": "sand",
+    "B": "sandstone_bricks",
+    "V": "carved_sandstone",
+    "R": { "block": "red_clay", "chance": 0.78, "fallback": "sandstone_bricks" },
+    "D": { "block": "red_clay", "chance": 0.60, "fallback": "air" },
+    "S": { "block": "sandstone_stairs", "rot": 0 },
+    "W": "water",
+    "T": "torch",
+    "K": { "block": "chest", "rot": 0, "loot": "desert_shrine" }
+  },
+  "layers": [
+    [
+      "CCCCCCCCC",
+      "CBBBBBBBC",
+      "CBAAAAABC",
+      "CBABBBAAC",
+      "CBABBBAAC",
+      "CBABBBAAC",
+      "CBAAAAABC",
+      "CBBBBBBBC",
+      "CCCCSCCCC"
+    ],
+    [
+      "C.C...C.C",
+      "C.BBBBB.C",
+      "..BBKBB..",
+      "..BWWWB..",
+      ".CBWWWBC.",
+      "..BWWWB..",
+      "..BBBBB..",
+      ".........",
+      "C.C...C.C"
+    ],
+    [
+      "C.C...C.C",
+      ".........",
+      ".V.....V.",
+      ".........",
+      ".V.....V.",
+      ".........",
+      ".V.....V.",
+      ".........",
+      "C.C...C.C"
+    ],
+    [
+      "CCCRRRCCC",
+      "CRRRRRRRC",
+      "CR.....RC",
+      "CR.....RC",
+      "CR.....RC",
+      "CR.....RC",
+      "CR.....RC",
+      "CRRRRRRRC",
+      "CCCRRRCCC"
+    ],
+    [
+      ".........",
+      ".CCCCCCC.",
+      ".CAAAAAC.",
+      ".CABBBAC.",
+      ".CABBBAC.",
+      ".CABBBAC.",
+      ".CAAAAAC.",
+      ".CCCCCCC.",
+      "........."
+    ],
+    [
+      ".........",
+      ".........",
+      "..DDDDD..",
+      "..DBBBD..",
+      "..DBTBD..",
+      "..DBBBD..",
+      "..DDDDD..",
+      ".........",
+      "........."
+    ],
+    [
+      ".........",
+      ".........",
+      ".........",
+      "...CCC...",
+      "...CTC...",
+      "...CCC...",
+      ".........",
+      ".........",
+      "........."
+    ]
+  ]
+}

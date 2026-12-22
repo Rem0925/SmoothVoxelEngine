@@ -20,6 +20,7 @@ struct CliOptions {
     bool verify_save = false;
     bool verify_mobs = false;
     bool verify_trees = false;
+    bool verify_structures = false;
     bool capture_panorama = false;
     std::string panorama_dir = "assets/panorama";
     bool panorama_custom_dir = false;
@@ -31,6 +32,8 @@ struct CliOptions {
     std::string capture_pixelart_dir = "capture_pixelart";
     bool capture_armor = false;
     std::string capture_armor_dir = "capture_armor";
+    bool capture_structures = false;
+    std::string capture_structures_dir = "capture_structures";
 };
 
 struct CaptureContext {

@@ -104,11 +104,15 @@ bool load_blocks(const std::string& blocks_dir) {
             bt.is_grass = j.value("is_grass", (id == Config::GRASS || id == Config::TALL_GRASS));
             if (id == Config::LEAVES) bt.is_foliage = true;
             if (id == Config::GRASS || id == Config::TALL_GRASS) bt.is_grass = true;
-            bt.light_emission = (uint8_t)j.value("light_emission", (int)j.value("light", 0));
-            bt.light_filter = (uint8_t)j.value("light_filter", bt.transparent ? 0 : 15);
-            
             std::string shape_str = j.value("shape", "terrain");
             bt.shape = parse_block_shape(shape_str);
+
+            bt.light_emission = (uint8_t)j.value("light_emission", (int)j.value("light", 0));
+            const bool is_full_occluder = (bt.shape == Config::SHAPE_CUBE ||
+                                           bt.shape == Config::SHAPE_TERRAIN ||
+                                           bt.shape == Config::SHAPE_FURNACE ||
+                                           bt.shape == Config::SHAPE_CRAFTING_TABLE);
+            bt.light_filter = (uint8_t)j.value("light_filter", (bt.transparent || !is_full_occluder) ? 0 : 15);
 
             // Tool requirements
             if (j.contains("tool")) {

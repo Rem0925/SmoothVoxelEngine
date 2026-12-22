@@ -1,0 +1,20 @@
+{
+  "id": 44,
+  "name": "Arenisca",
+  "shape": "terrain",
+  "hardness": 0.9,
+  "transparent": false,
+  "is_waving": false,
+  "tool": {
+    "ideal": "pickaxe",
+    "required_tool": "pickaxe",
+    "required_tier": 0
+  },
+  "drop": {
+    "id": 44,
+    "is_item": false
+  },
+  "textures": {
+    "default": "block/sandstone"
+  }
+}

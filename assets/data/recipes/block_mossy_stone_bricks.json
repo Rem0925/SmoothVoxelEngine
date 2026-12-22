@@ -1,0 +1,21 @@
+{
+  "name": "Ladrillos Musgosos",
+  "requires_crafting_table": true,
+  "result": {
+    "type": "block",
+    "id": 41,
+    "count": 1
+  },
+  "ingredients": [
+    {
+      "type": "block",
+      "id": 23,
+      "count": 1
+    },
+    {
+      "type": "block",
+      "id": 5,
+      "count": 1
+    }
+  ]
+}
