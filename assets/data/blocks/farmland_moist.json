@@ -1,0 +1,20 @@
+{
+  "id": 50,
+  "name": "Tierra Arada Humeda",
+  "shape": "terrain",
+  "hardness": 0.6,
+  "transparent": false,
+  "is_waving": false,
+  "tool": {
+    "ideal": "shovel",
+    "required_tool": "none",
+    "required_tier": 0
+  },
+  "drop": {
+    "id": 2,
+    "is_item": false
+  },
+  "textures": {
+    "default": "block/farmland_moist"
+  }
+}

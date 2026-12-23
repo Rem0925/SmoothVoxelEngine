@@ -117,6 +117,7 @@ public:
     std::atomic<bool> rebuild_running{false};
     std::atomic<bool> water_only_rebuild{false};
     std::atomic<bool> fluid_scanned{false}; // true cuando su agua ya fue registrada en el simulador de fluidos
+    std::atomic<bool> farm_scanned{false};  // true cuando su tierra arada/trigo ya fue registrada en el simulador de granja
     std::atomic<int> pending_upload_mask{0};
     std::atomic<uint8_t> dirty_subchunks_mask{0xFF};
     std::atomic<uint8_t> pending_subchunks_upload_mask{0xFF};

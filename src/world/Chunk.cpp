@@ -1604,6 +1604,124 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
                         uint8_t pb = voxels_ptr[get_idx(lx, ly, lz)].block;
                         if (!Config::is_plant_block(pb)) continue;
 
+                        if (Config::is_wheat_crop(pb)) {
+                            const BlockType& bt = Config::BLOCKS.at(pb);
+                            float tw = 1.0f / (float)Config::TILES_ATLAS_COLS;
+                            float th = 1.0f / (float)Config::TILES_ATLAS_ROWS;
+                            float sway = bt.is_waving ? 10.0f : 0.0f;
+                            float u0 = bt.tex_x * tw;
+                            float v0 = ((float)Config::TILES_ATLAS_ROWS - 1.0f - (float)bt.tex_y) * th;
+                            float u1 = u0 + tw;
+                            float v1 = v0 + th;
+                            float u_mid = (u0 + u1) * 0.5f;
+
+                            float p_h = 0.34f;
+                            if (pb == Config::WHEAT_STAGE_1) p_h = 0.54f;
+                            else if (pb == Config::WHEAT_STAGE_2) p_h = 0.76f;
+                            else if (pb == Config::WHEAT_STAGE_3) p_h = 0.94f;
+
+                            auto col_y = [&](int ix, int iz) -> float {
+                                int dx = 0, dz = 0;
+                                if (ix < 0) { dx = -1; ix += Config::CHUNK_SIZE; }
+                                else if (ix > Config::CHUNK_SIZE) { dx = 1; ix -= Config::CHUNK_SIZE; }
+                                if (iz < 0) { dz = -1; iz += Config::CHUNK_SIZE; }
+                                else if (iz > Config::CHUNK_SIZE) { dz = 1; iz -= Config::CHUNK_SIZE; }
+                                const Config::VoxelData* vp = l_cache.chunks[dx + 1][dz + 1];
+                                if (!vp) {
+                                    vp = voxels_ptr;
+                                    ix = std::clamp(ix, 0, Config::CHUNK_SIZE);
+                                    iz = std::clamp(iz, 0, Config::CHUNK_SIZE);
+                                }
+                                int y_top = std::min(GRID_Y - 1, ly + 1);
+                                int y_bot = std::max(1, ly - 2);
+                                for (int y = y_top; y >= y_bot; --y) {
+                                    float d_hi = vp[get_idx(ix, y, iz)].density;
+                                    float d_lo = vp[get_idx(ix, y - 1, iz)].density;
+                                    if (d_lo >= Config::ISO_SURFACE && d_hi < Config::ISO_SURFACE && std::abs(d_hi - d_lo) > 1e-4f) {
+                                        return static_cast<float>(y - 1) + (Config::ISO_SURFACE - d_lo) / (d_hi - d_lo) - 0.03f;
+                                    }
+                                }
+                                return (float)ly - 0.5f;
+                            };
+
+                            auto sample_crop_ground_y = [&](float fx, float fz) -> float {
+                                int ix0 = (int)std::floor(fx);
+                                int iz0 = (int)std::floor(fz);
+                                float tx = fx - (float)ix0;
+                                float tz = fz - (float)iz0;
+                                float y00 = col_y(ix0, iz0);
+                                float y10 = col_y(ix0 + 1, iz0);
+                                float y01 = col_y(ix0, iz0 + 1);
+                                float y11 = col_y(ix0 + 1, iz0 + 1);
+                                float y0 = y00 + (y10 - y00) * tx;
+                                float y1 = y01 + (y11 - y01) * tx;
+                                return y0 + (y1 - y0) * tz;
+                            };
+
+                            float wx0 = static_cast<float>(cx * Config::CHUNK_SIZE);
+                            float wz0 = static_cast<float>(cz * Config::CHUNK_SIZE);
+                            auto plant_light = VoxelLighting::sample_smooth_light(
+                                local_light_grid.data(), CHUNK_SIZE + 1, GRID_Y, CHUNK_SIZE + 1,
+                                (float)lx, (float)ly + 0.35f, (float)lz, { 0, 1, 0 });
+                            Vector3 nor = { 1.0f, plant_light.sunlight, plant_light.blocklight };
+
+                            float min_y = 1e9f;
+                            float max_y = -1e9f;
+                            auto emit_seg = [&](float fx0, float fz0, float fx1, float fz1, float ua, float ub) {
+                                float gy0 = sample_crop_ground_y(fx0, fz0);
+                                float gy1 = sample_crop_ground_y(fx1, fz1);
+                                min_y = std::min(min_y, std::min(gy0, gy1));
+                                max_y = std::max(max_y, std::max(gy0, gy1));
+                                Vector3 v0w = { wx0 + fx0, gy0, wz0 + fz0 };
+                                Vector3 v1w = { wx0 + fx1, gy1, wz0 + fz1 };
+                                Vector3 v2w = { wx0 + fx1, gy1 + p_h, wz0 + fz1 };
+                                Vector3 v3w = { wx0 + fx0, gy0 + p_h, wz0 + fz0 };
+                                Vector2 uv0 = { ua, v1 };
+                                Vector2 uv1 = { ub, v1 };
+                                Vector2 uv2 = { ub + sway, v0 };
+                                Vector2 uv3 = { ua + sway, v0 };
+                                auto& ov = subchunks[s].p_vertices;
+                                auto& on = subchunks[s].p_normals;
+                                auto& ou = subchunks[s].p_uvs;
+                                auto& oc = subchunks[s].p_colors;
+                                ov.push_back(v0w); ov.push_back(v1w); ov.push_back(v2w);
+                                ov.push_back(v0w); ov.push_back(v2w); ov.push_back(v3w);
+                                for (int j = 0; j < 6; ++j) {
+                                    on.push_back(nor);
+                                    oc.push_back(WHITE);
+                                }
+                                ou.push_back(uv0); ou.push_back(uv1); ou.push_back(uv2);
+                                ou.push_back(uv0); ou.push_back(uv2); ou.push_back(uv3);
+                            };
+
+                            auto emit_row = [&](float fx0, float fz0, float fx1, float fz1) {
+                                float fm_x = (fx0 + fx1) * 0.5f;
+                                float fm_z = (fz0 + fz1) * 0.5f;
+                                emit_seg(fx0, fz0, fm_x, fm_z, u0, u_mid);
+                                emit_seg(fm_x, fm_z, fx1, fz1, u_mid, u1);
+                            };
+
+                            // Rejilla "#" de 4 hileras adaptada a la superficie suave de Marching Cubes
+                            const float off = 0.24f;
+                            const float span = 0.44f;
+                            emit_row((float)lx - off, (float)lz - span, (float)lx - off, (float)lz + span);
+                            emit_row((float)lx + off, (float)lz - span, (float)lx + off, (float)lz + span);
+                            emit_row((float)lx - span, (float)lz - off, (float)lx + span, (float)lz - off);
+                            emit_row((float)lx - span, (float)lz + off, (float)lx + span, (float)lz + off);
+
+                            PlantHitbox ph;
+                            ph.base = { wx0 + (float)lx, min_y, wz0 + (float)lz };
+                            ph.half_w = 0.44f;
+                            ph.height = (max_y - min_y) + p_h;
+                            ph.plant_id = pb;
+                            ph.vx = static_cast<int16_t>(cx * Config::CHUNK_SIZE + lx);
+                            ph.vy = static_cast<int16_t>(ly);
+                            ph.vz = static_cast<int16_t>(cz * Config::CHUNK_SIZE + lz);
+                            ph.is_placed = true;
+                            subchunks[s].p_hitboxes.push_back(ph);
+                            continue;
+                        }
+
                         float d_hi = voxels_ptr[get_idx(lx, ly, lz)].density;
                         float d_lo = (ly > 0) ? voxels_ptr[get_idx(lx, ly - 1, lz)].density : 1.0f;
                         float base_y = (float)ly - 0.5f;
@@ -1616,8 +1734,11 @@ void Chunk::build_mesh_data(const Config::VoxelData* voxels_ptr, int lod, uint8_
                             static_cast<float>(cz * Config::CHUNK_SIZE + lz)
                         };
                         Color p_col = (pb == Config::TALL_GRASS || pb == Config::FIREFLY_GRASS) ? grass_tint_cache[lz * CACHE_SIZE + lx] : WHITE;
-                        float p_h = (pb == Config::RED_MUSHROOM || pb == Config::BROWN_MUSHROOM) ? 0.55f : (pb == Config::DEAD_BUSH ? 0.70f : 0.80f);
-                        emit_plant_cross(pb, base_pos, p_col, p_h, 0.4f,
+                        float p_h = 0.80f;
+                        float p_w = 0.40f;
+                        if (pb == Config::RED_MUSHROOM || pb == Config::BROWN_MUSHROOM) p_h = 0.55f;
+                        else if (pb == Config::DEAD_BUSH) p_h = 0.70f;
+                        emit_plant_cross(pb, base_pos, p_col, p_h, p_w,
                                          cx * Config::CHUNK_SIZE + lx, ly, cz * CHUNK_SIZE + lz, true,
                                          subchunks[s].p_vertices, subchunks[s].p_normals,
                                          subchunks[s].p_uvs, subchunks[s].p_colors, subchunks[s].p_hitboxes);
@@ -4219,7 +4340,11 @@ void Chunk::set_block(int x, int y, int z, uint8_t type, uint8_t rotation) {
                 is_terrain = (Config::BLOCKS.at(type).shape == Config::SHAPE_TERRAIN);
             }
             if (is_terrain) {
-                voxels[i].density = 1.0f;
+                bool keep_farm_density = (Config::is_farmland(type) || Config::is_farmland(prev_block)) &&
+                                         voxels[i].density >= Config::ISO_SURFACE;
+                if (!keep_farm_density) {
+                    voxels[i].density = 1.0f;
+                }
             } else {
                 voxels[i].density = -1.0f;
             }

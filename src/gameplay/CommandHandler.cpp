@@ -84,9 +84,9 @@ namespace CommandHandler {
                     std::sort(pool.begin(), pool.end());
                 }
             } else if (cmd == "/give") {
-                if (token_idx == 1) pool = { "bow", "arrow", "bone", "tool", "item" };
+                if (token_idx == 1) pool = { "bow", "arrow", "bone", "bonemeal", "seeds", "wheat", "bread", "tool", "item" };
                 else if (token_idx == 2 && to_lower_copy(tokens[1]) == "tool") {
-                    pool = { "0", "1", "2", "3", "4", "5" };
+                    pool = { "0", "1", "2", "3", "4", "5", "6" };
                 }
             } else if (cmd == "/rd" || cmd == "/renderdistance") {
                 if (token_idx == 1) pool = { "4", "8", "12", "16", "20", "24" };
@@ -160,6 +160,40 @@ namespace CommandHandler {
                 ui.add_item(Config::ITEM_BONE, cnt);
                 chat.add_message("Huesos anadidos x" + std::to_string(cnt));
             }
+            // /give bonemeal|bone_meal|polvo [cantidad]
+            else if (arg == "bonemeal" || arg.find("bonemeal ") == 0 ||
+                     arg == "bone_meal" || arg.find("bone_meal ") == 0 ||
+                     arg == "polvo" || arg.find("polvo ") == 0) {
+                int cnt = 8;
+                if (arg.find(' ') != std::string::npos) sscanf(arg.c_str(), "%*s %d", &cnt);
+                cnt = clamp_count(cnt);
+                ui.add_item(Config::ITEM_BONE_MEAL, cnt);
+                chat.add_message("Polvo de hueso anadido x" + std::to_string(cnt));
+            }
+            // /give seeds [cantidad]
+            else if (arg == "seeds" || arg.find("seeds ") == 0 || arg == "semillas" || arg.find("semillas ") == 0) {
+                int cnt = 8;
+                if (arg.find(' ') != std::string::npos) sscanf(arg.c_str(), "%*s %d", &cnt);
+                cnt = clamp_count(cnt);
+                ui.add_item(Config::ITEM_WHEAT_SEEDS, cnt);
+                chat.add_message("Semillas de trigo anadidas x" + std::to_string(cnt));
+            }
+            // /give wheat [cantidad]
+            else if (arg == "wheat" || arg.find("wheat ") == 0 || arg == "trigo" || arg.find("trigo ") == 0) {
+                int cnt = 8;
+                if (arg.find(' ') != std::string::npos) sscanf(arg.c_str(), "%*s %d", &cnt);
+                cnt = clamp_count(cnt);
+                ui.add_item(Config::ITEM_WHEAT, cnt);
+                chat.add_message("Trigo anadido x" + std::to_string(cnt));
+            }
+            // /give bread [cantidad]
+            else if (arg == "bread" || arg.find("bread ") == 0 || arg == "pan" || arg.find("pan ") == 0) {
+                int cnt = 4;
+                if (arg.find(' ') != std::string::npos) sscanf(arg.c_str(), "%*s %d", &cnt);
+                cnt = clamp_count(cnt);
+                ui.add_item(Config::ITEM_BREAD, cnt);
+                chat.add_message("Pan anadido x" + std::to_string(cnt));
+            }
             // /give tool <type> <tier> — dar herramienta
             else if (arg.find("tool ") == 0) {
                 int ttype, ttier;
@@ -171,7 +205,7 @@ namespace CommandHandler {
                         chat.add_message("Valores fuera de rango");
                     }
                 } else {
-                    chat.add_message("Uso: /give tool <tipo> <tier>  (0=Pico 1=Hacha 2=Pala 3=Martillo 4=Espada 5=Arco)");
+                    chat.add_message("Uso: /give tool <tipo> <tier>  (0=Pico 1=Hacha 2=Pala 3=Martillo 4=Espada 5=Arco 6=Azada)");
                 }
             }
             // /give item <id> [cantidad] — dar item (stick=0, coal=1, planks=2, etc.)

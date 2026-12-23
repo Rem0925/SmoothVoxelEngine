@@ -1,4 +1,5 @@
 #include "world/World.hpp"
+#include "world/VoxelLighting.hpp"
 #include "ui/UI.hpp"
 #include "gameplay/ItemDrop.hpp"
 #include <cmath>
@@ -916,6 +917,16 @@ void World::set_block(int wx, int wy, int wz, uint8_t type, uint8_t rotation) {
     } else if (prev_block == Config::LEAVES && type != Config::LEAVES) {
         schedule_leaf_decay_around(wx, wy, wz, 1);
     }
+
+    if (Config::is_farmland(type) || Config::is_wheat_crop(type)) {
+        register_farm_cell(wx, wy, wz);
+    }
+    if (wy + 1 < Config::GRID_Y && Config::is_wheat_crop(get_block(wx, wy + 1, wz))) {
+        register_farm_cell(wx, wy + 1, wz);
+    }
+    if (wy > 0 && Config::is_farmland(get_block(wx, wy - 1, wz))) {
+        register_farm_cell(wx, wy - 1, wz);
+    }
 }
 
 HammerArea get_hammer_area(int tier, Vector3 hit, int bx, int bz) {
@@ -1467,5 +1478,150 @@ void World::tick_leaf_decay(float dt, Vector3 player_pos, ItemDropManager& item_
         } else {
             ++i;
         }
+    }
+}
+
+bool World::has_water_near_farmland(int wx, int wy, int wz) {
+    for (int dy = -1; dy <= 0; ++dy) {
+        int y = wy + dy;
+        if (y < 0 || y >= Config::GRID_Y) continue;
+        for (int dx = -4; dx <= 4; ++dx) {
+            for (int dz = -4; dz <= 4; ++dz) {
+                if (get_block(wx + dx, y, wz + dz) == Config::WATER) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+void World::register_farm_cell(int wx, int wy, int wz) {
+    if (wy < 1 || wy >= Config::GRID_Y - 1) return;
+    uint64_t key = pack_leaf_key(wx, wy, wz);
+    if (active_farm_set_.count(key)) return;
+    uint8_t b = get_block(wx, wy, wz);
+    if (!Config::is_farmland(b) && !Config::is_wheat_crop(b)) return;
+    float init_timer = Config::is_wheat_crop(b) ? 75.0f : 2.0f;
+    active_farm_set_.insert(key);
+    active_farm_cells_.push_back({ wx, wy, wz, init_timer });
+}
+
+void World::tick_farming(float dt, Vector3 player_pos, bool is_raining, ItemDropManager& item_drops) {
+    int p_cx = static_cast<int>(std::floor(player_pos.x / static_cast<float>(Config::CHUNK_SIZE)));
+    int p_cz = static_cast<int>(std::floor(player_pos.z / static_cast<float>(Config::CHUNK_SIZE)));
+    int sim_chunks = Config::get_simulation_distance();
+
+    // Escanear una sola vez los chunks simulados ya cargados para recuperar cultivos guardados
+    for (int dcx = -sim_chunks; dcx <= sim_chunks; ++dcx) {
+        for (int dcz = -sim_chunks; dcz <= sim_chunks; ++dcz) {
+            Chunk* ch = get_chunk(p_cx + dcx, p_cz + dcz);
+            if (!ch || !ch->is_ready.load() || ch->farm_scanned.load()) continue;
+            ch->farm_scanned.store(true);
+            int base_x = (p_cx + dcx) * Config::CHUNK_SIZE;
+            int base_z = (p_cz + dcz) * Config::CHUNK_SIZE;
+            constexpr int stride = Config::CHUNK_SIZE + 1;
+            const auto& vox = ch->voxels;
+            if (vox.size() < (size_t)(Config::GRID_Y * stride * stride)) continue;
+            for (int ly = 1; ly < Config::GRID_Y - 1; ++ly) {
+                int y_off = ly * stride * stride;
+                for (int lz = 0; lz < Config::CHUNK_SIZE; ++lz) {
+                    int z_off = y_off + lz * stride;
+                    for (int lx = 0; lx < Config::CHUNK_SIZE; ++lx) {
+                        uint8_t b = vox[z_off + lx].block;
+                        if (Config::is_farmland(b) || Config::is_wheat_crop(b)) {
+                            register_farm_cell(base_x + lx, ly, base_z + lz);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    farm_tick_accum_ += dt;
+    constexpr float kFarmStep = 0.25f;
+    if (farm_tick_accum_ < kFarmStep) return;
+    float step = farm_tick_accum_;
+    farm_tick_accum_ = 0.0f;
+
+    for (size_t i = 0; i < active_farm_cells_.size();) {
+        FarmCell& fc = active_farm_cells_[i];
+        int cx = static_cast<int>(std::floor((float)fc.x / (float)Config::CHUNK_SIZE));
+        int cz = static_cast<int>(std::floor((float)fc.z / (float)Config::CHUNK_SIZE));
+        Chunk* ch = get_chunk(cx, cz);
+        if (!ch || !ch->is_ready.load()) {
+            ++i;
+            continue;
+        }
+        uint8_t b = get_block(fc.x, fc.y, fc.z);
+        if (!Config::is_farmland(b) && !Config::is_wheat_crop(b)) {
+            active_farm_set_.erase(pack_leaf_key(fc.x, fc.y, fc.z));
+            active_farm_cells_[i] = active_farm_cells_.back();
+            active_farm_cells_.pop_back();
+            continue;
+        }
+
+        if (Config::is_farmland(b)) {
+            bool wet = is_raining || has_water_near_farmland(fc.x, fc.y, fc.z);
+            bool is_moist = (b == Config::FARMLAND_MOIST);
+            uint8_t above = (fc.y + 1 < Config::GRID_Y) ? get_block(fc.x, fc.y + 1, fc.z) : Config::AIR;
+            bool has_crop = Config::is_wheat_crop(above);
+
+            if (wet != is_moist) {
+                fc.timer -= step;
+                if (fc.timer <= 0.0f) {
+                    int fx = fc.x, fy = fc.y, fz = fc.z;
+                    uint8_t next_b = wet ? Config::FARMLAND_MOIST : Config::FARMLAND;
+                    fc.timer = 45.0f;
+                    set_block(fx, fy, fz, next_b);
+                }
+            } else if (!wet && !has_crop && above == Config::AIR) {
+                fc.timer -= step;
+                if (fc.timer <= 0.0f) {
+                    int fx = fc.x, fy = fc.y, fz = fc.z;
+                    active_farm_set_.erase(pack_leaf_key(fx, fy, fz));
+                    active_farm_cells_[i] = active_farm_cells_.back();
+                    active_farm_cells_.pop_back();
+                    set_block(fx, fy, fz, Config::DIRT);
+                    continue;
+                }
+            } else {
+                fc.timer = has_crop ? 2.0f : std::min(fc.timer, 45.0f);
+            }
+        } else {
+            // Cultivo de trigo (WHEAT_STAGE_0..3)
+            uint8_t below = (fc.y > 0) ? get_block(fc.x, fc.y - 1, fc.z) : Config::AIR;
+            if (!Config::is_farmland(below)) {
+                int fx = fc.x, fy = fc.y, fz = fc.z;
+                active_farm_set_.erase(pack_leaf_key(fx, fy, fz));
+                active_farm_cells_[i] = active_farm_cells_.back();
+                active_farm_cells_.pop_back();
+                set_block(fx, fy, fz, Config::AIR, 0x80);
+                Vector3 dpos = { (float)fx + 0.5f, (float)fy + 0.25f, (float)fz + 0.5f };
+                if (b == Config::WHEAT_STAGE_3) {
+                    item_drops.spawn(dpos, Config::ITEM_WHEAT, true, 1, { 0.0f, 2.2f, 0.0f }, 0.1f);
+                    item_drops.spawn(dpos, Config::ITEM_WHEAT_SEEDS, true, 2, { 0.3f, 2.4f, -0.2f }, 0.1f);
+                } else {
+                    item_drops.spawn(dpos, Config::ITEM_WHEAT_SEEDS, true, 1, { 0.0f, 2.2f, 0.0f }, 0.1f);
+                }
+                continue;
+            }
+            if (b < Config::WHEAT_STAGE_3) {
+                uint8_t raw_l = get_light(fc.x, fc.y, fc.z);
+                uint8_t best_l = std::max(VoxelLighting::get_sunlight(raw_l), VoxelLighting::get_blocklight(raw_l));
+                if (best_l >= 8) {
+                    bool moist = (below == Config::FARMLAND_MOIST);
+                    float rate = (moist ? 2.5f : 1.0f) * (is_raining ? 1.3f : 1.0f);
+                    fc.timer -= step * rate;
+                    if (fc.timer <= 0.0f) {
+                        int fx = fc.x, fy = fc.y, fz = fc.z;
+                        uint8_t next_stage = static_cast<uint8_t>(b + 1);
+                        fc.timer = 75.0f;
+                        set_block(fx, fy, fz, next_stage);
+                    }
+                }
+            }
+        }
+        ++i;
     }
 }

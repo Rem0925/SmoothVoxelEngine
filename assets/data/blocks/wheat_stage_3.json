@@ -1,0 +1,21 @@
+{
+  "id": 54,
+  "name": "Trigo Maduro",
+  "shape": "plant",
+  "hardness": 0.0,
+  "transparent": true,
+  "is_waving": true,
+  "light_filter": 0,
+  "tool": {
+    "ideal": "none",
+    "required_tool": "none",
+    "required_tier": 0
+  },
+  "drop": {
+    "id": 40,
+    "is_item": true
+  },
+  "textures": {
+    "default": "block/wheat_stage_3"
+  }
+}

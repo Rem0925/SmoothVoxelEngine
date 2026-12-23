@@ -1,0 +1,8 @@
+{
+  "type": "hoe",
+  "tier": "gold",
+  "name": "Azada de Oro",
+  "durability": 96,
+  "mining_speed": 1.0,
+  "texture": "item/hoe_gold"
+}

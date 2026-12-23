@@ -1,0 +1,8 @@
+{
+  "name": "Azada de Madera",
+  "result": { "type": "tool", "tool_type": "hoe", "tool_tier": "wood", "count": 1 },
+  "ingredients": [
+    { "type": "block", "id": 22, "count": 2, "any_planks": true },
+    { "type": "item", "id": 0, "count": 2 }
+  ]
+}

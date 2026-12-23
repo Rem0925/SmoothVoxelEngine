@@ -1,0 +1,8 @@
+{
+  "name": "Polvo de Hueso",
+  "requires_crafting_table": false,
+  "result": { "type": "item", "id": 42, "count": 3 },
+  "ingredients": [
+    { "type": "item", "id": 17, "count": 1 }
+  ]
+}

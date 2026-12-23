@@ -123,6 +123,10 @@ bool parse_item_name(const std::string& name, uint8_t& out_id) {
     if (name == "gold_ingot") { out_id = Config::ITEM_GOLD_INGOT; return true; }
     if (name == "diamond_ingot" || name == "diamond") { out_id = Config::ITEM_DIAMOND_INGOT; return true; }
     if (name == "apple") { out_id = Config::ITEM_APPLE; return true; }
+    if (name == "wheat_seeds") { out_id = Config::ITEM_WHEAT_SEEDS; return true; }
+    if (name == "wheat") { out_id = Config::ITEM_WHEAT; return true; }
+    if (name == "bread") { out_id = Config::ITEM_BREAD; return true; }
+    if (name == "bone_meal") { out_id = Config::ITEM_BONE_MEAL; return true; }
     if (name == "bucket_empty") { out_id = Config::ITEM_BUCKET_EMPTY; return true; }
     if (name == "bucket_water") { out_id = Config::ITEM_BUCKET_WATER; return true; }
     if (name == "bucket_lava") { out_id = Config::ITEM_BUCKET_LAVA; return true; }
@@ -163,6 +167,7 @@ bool parse_tool_type(const std::string& name, Config::ToolType& out_type) {
     if (name == "hammer") { out_type = Config::TOOL_HAMMER; return true; }
     if (name == "sword") { out_type = Config::TOOL_SWORD; return true; }
     if (name == "bow") { out_type = Config::TOOL_BOW; return true; }
+    if (name == "hoe") { out_type = Config::TOOL_HOE; return true; }
     return false;
 }
 

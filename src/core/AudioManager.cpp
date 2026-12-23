@@ -352,9 +352,15 @@ MaterialCategory AudioManager::get_block_material(uint8_t block_id) const {
         case BROWN_MUSHROOM:
         case DEAD_BUSH:
         case CACTUS:
+        case WHEAT_STAGE_0:
+        case WHEAT_STAGE_1:
+        case WHEAT_STAGE_2:
+        case WHEAT_STAGE_3:
             return MaterialCategory::PLANT;
 
         case DIRT:
+        case FARMLAND:
+        case FARMLAND_MOIST:
         case SAND:
         case GRAVEL:
         case RED_CLAY:

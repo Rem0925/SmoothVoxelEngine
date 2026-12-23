@@ -1481,7 +1481,8 @@ void MobSystem::update(float dt,
                        const std::function<void(int, const std::string&)>& damage_player_cb,
                        std::vector<Vector3>* out_death_poofs,
                        UI* player_ui,
-                       const std::function<void(Vector3, Color, bool)>& on_player_arrow_hit_cb) {
+                       const std::function<void(Vector3, Color, bool)>& on_player_arrow_hit_cb,
+                       bool player_holding_wheat) {
     const auto& defs = MobRegistry::all();
     if (defs.empty()) return;
 
@@ -1681,6 +1682,41 @@ void MobSystem::update(float dt,
     Vector3 player_feet = { player_eye_pos.x, player_eye_pos.y - Config::PLAYER_EYE_HEIGHT, player_eye_pos.z };
 
     // 2. Actualizacion de animacion de muerte, IA, movimiento suave y combate por mob
+    // Emparejar mobs pasivos en celo antes de iterar (evita invalidar indices al spawnear cria)
+    {
+        int passive_total = 0;
+        for (const auto& pm : mobs) {
+            if (!pm.is_dying && pm.def_idx >= 0 && pm.def_idx < (int)defs.size() && !defs[pm.def_idx].hostile) {
+                ++passive_total;
+            }
+        }
+        std::vector<std::pair<int, Vector3>> pending_births;
+        for (size_t a = 0; a < mobs.size() && passive_total + (int)pending_births.size() < 24; ++a) {
+            auto& ma = mobs[a];
+            if (ma.is_dying || ma.love_timer <= 0.0f || ma.def_idx < 0 || ma.def_idx >= (int)defs.size()) continue;
+            if (defs[ma.def_idx].hostile) continue;
+            for (size_t b = a + 1; b < mobs.size(); ++b) {
+                auto& mb = mobs[b];
+                if (mb.is_dying || mb.love_timer <= 0.0f || mb.def_idx != ma.def_idx) continue;
+                float dx = ma.pos.x - mb.pos.x;
+                float dy = ma.pos.y - mb.pos.y;
+                float dz = ma.pos.z - mb.pos.z;
+                if (dx * dx + dz * dz <= 4.5f * 4.5f && std::abs(dy) < 2.5f) {
+                    Vector3 mid = { (ma.pos.x + mb.pos.x) * 0.5f, std::max(ma.pos.y, mb.pos.y) + 0.12f, (ma.pos.z + mb.pos.z) * 0.5f };
+                    pending_births.push_back({ ma.def_idx, mid });
+                    ma.love_timer = 0.0f;
+                    mb.love_timer = 0.0f;
+                    ma.breed_cooldown = 60.0f;
+                    mb.breed_cooldown = 60.0f;
+                    break;
+                }
+            }
+        }
+        for (const auto& [didx, pos] : pending_births) {
+            spawn_mob_idx(didx, pos, 0);
+        }
+    }
+
     for (size_t i = 0; i < mobs.size();) {
         MobEntity& m = mobs[i];
         const MobDefinition& def = MobRegistry::get(m.def_idx);
@@ -1759,6 +1795,8 @@ void MobSystem::update(float dt,
         if (m.attack_cooldown > 0.0f) m.attack_cooldown = std::max(0.0f, m.attack_cooldown - dt);
         if (m.jump_cooldown > 0.0f)   m.jump_cooldown = std::max(0.0f, m.jump_cooldown - dt);
         if (m.flee_timer > 0.0f)      m.flee_timer = std::max(0.0f, m.flee_timer - dt);
+        if (m.love_timer > 0.0f)      m.love_timer = std::max(0.0f, m.love_timer - dt);
+        if (m.breed_cooldown > 0.0f)  m.breed_cooldown = std::max(0.0f, m.breed_cooldown - dt);
 
         bool feet_w = false, body_w = false, head_w = false;
         Vector3 m_eye = { m.pos.x, m.pos.y + m.height * 0.82f, m.pos.z };
@@ -1946,6 +1984,10 @@ void MobSystem::update(float dt,
             if (m.flee_timer > 0.0f) {
                 target_yaw = m.flee_yaw + std::sin(m.flee_timer * 2.5f) * 18.0f;
                 move_speed = def.active_speed;
+            } else if (player_holding_wheat && player_alive && dist_xz <= 10.0f && std::abs(dy_p) < 5.0f) {
+                target_yaw = std::atan2(dx_p, dz_p) * RAD2DEG;
+                m.wander_paused = false;
+                move_speed = (dist_xz > 2.2f) ? (def.idle_speed * 1.35f) : 0.0f;
             } else {
                 m.wander_timer -= dt;
                 if (m.wander_timer <= 0.0f) {
@@ -2401,6 +2443,21 @@ void MobSystem::update(float dt,
             }
         }
     }
+}
+
+bool MobSystem::try_feed_mob(int mob_id, Vector3& out_fx_pos) {
+    for (auto& m : mobs) {
+        if (m.id != mob_id || m.is_dying) continue;
+        if (m.def_idx < 0 || m.def_idx >= (int)MobRegistry::all().size()) return false;
+        const MobDefinition& def = MobRegistry::get(m.def_idx);
+        if (def.hostile) return false;
+        if (m.breed_cooldown > 0.0f || m.love_timer > 0.0f) return false;
+        m.love_timer = 20.0f;
+        m.health = std::min(m.max_health, m.health + 2);
+        out_fx_pos = { m.pos.x, m.pos.y + m.height * 0.85f, m.pos.z };
+        return true;
+    }
+    return false;
 }
 
 bool MobSystem::has_nearby_hostile(Vector3 pos, float radius) const {

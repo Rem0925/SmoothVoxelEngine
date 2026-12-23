@@ -17,6 +17,7 @@ static Config::ToolType parse_tool_type(const std::string& str) {
     if (str == "hammer" || str == "martillo") return Config::TOOL_HAMMER;
     if (str == "sword" || str == "espada") return Config::TOOL_SWORD;
     if (str == "bow" || str == "arco") return Config::TOOL_BOW;
+    if (str == "hoe" || str == "azada") return Config::TOOL_HOE;
     return Config::TOOL_COUNT;
 }
 

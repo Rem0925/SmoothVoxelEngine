@@ -1,0 +1,8 @@
+{
+  "type": "hoe",
+  "tier": "stone",
+  "name": "Azada de Piedra",
+  "durability": 132,
+  "mining_speed": 1.0,
+  "texture": "item/hoe_stone"
+}

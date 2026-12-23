@@ -1,0 +1,8 @@
+{
+  "type": "hoe",
+  "tier": "iron",
+  "name": "Azada de Hierro",
+  "durability": 251,
+  "mining_speed": 1.0,
+  "texture": "item/hoe_iron"
+}

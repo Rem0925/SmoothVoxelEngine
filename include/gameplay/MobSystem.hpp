@@ -49,6 +49,9 @@ struct MobEntity {
     float flee_timer = 0.0f;
     float flee_yaw = 0.0f;
 
+    float love_timer = 0.0f;
+    float breed_cooldown = 0.0f;
+
     float squash_y = 1.0f;
     float prev_squash_y = 1.0f;
 
@@ -121,6 +124,8 @@ public:
                     Vector3& out_hit_pos,
                     Color& out_hit_color);
 
+    bool try_feed_mob(int mob_id, Vector3& out_fx_pos);
+
     void update(float dt,
                 World& world,
                 Vector3 player_eye_pos,
@@ -131,7 +136,8 @@ public:
                 const std::function<void(int, const std::string&)>& damage_player_cb,
                 std::vector<Vector3>* out_death_poofs = nullptr,
                 UI* player_ui = nullptr,
-                const std::function<void(Vector3, Color, bool)>& on_player_arrow_hit_cb = nullptr);
+                const std::function<void(Vector3, Color, bool)>& on_player_arrow_hit_cb = nullptr,
+                bool player_holding_wheat = false);
 
     bool has_nearby_hostile(Vector3 pos, float radius) const;
 

@@ -1,0 +1,8 @@
+{
+  "name": "Pan",
+  "requires_crafting_table": true,
+  "result": { "type": "item", "id": 41, "count": 1 },
+  "ingredients": [
+    { "type": "item", "id": 40, "count": 3 }
+  ]
+}

@@ -68,6 +68,9 @@ public:
     void query_lava_state(Vector3 eye_pos, float feet_y, bool& out_in_lava, bool& out_head_in_lava);
     void set_block(int wx, int wy, int wz, uint8_t type, uint8_t rotation = 0);
     void tick_leaf_decay(float dt, Vector3 player_pos, class ItemDropManager& item_drops, std::vector<Vector3>* out_leaf_particles = nullptr);
+    bool has_water_near_farmland(int wx, int wy, int wz);
+    void register_farm_cell(int wx, int wy, int wz);
+    void tick_farming(float dt, Vector3 player_pos, bool is_raining, class ItemDropManager& item_drops);
     int flatten_terrain(int wx, int wy, int wz, const HammerArea& area, int tool_tier, class ItemDropManager* item_drops = nullptr);
     int smooth_terrain_density(int wx, int wy, int wz, const HammerArea& area, int tool_tier, class ItemDropManager* item_drops = nullptr);
     bool set_density(int wx, int wy, int wz, float density, uint8_t new_solid_block);
@@ -115,6 +118,14 @@ private:
     };
     std::vector<LeafDecayEntry> leaf_decay_queue_;
     std::unordered_set<uint64_t> leaf_decay_set_;
+
+    struct FarmCell {
+        int x, y, z;
+        float timer;
+    };
+    std::vector<FarmCell> active_farm_cells_;
+    std::unordered_set<uint64_t> active_farm_set_;
+    float farm_tick_accum_ = 0.0f;
 
     struct VisChunk {
         Chunk* c;

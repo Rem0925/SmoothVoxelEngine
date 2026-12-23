@@ -21,6 +21,7 @@ struct CliOptions {
     bool verify_mobs = false;
     bool verify_trees = false;
     bool verify_structures = false;
+    bool verify_farming = false;
     bool capture_panorama = false;
     std::string panorama_dir = "assets/panorama";
     bool panorama_custom_dir = false;

@@ -81,6 +81,8 @@ CliOptions parse_args(int argc, char** argv) {
             opts.verify_trees = true;
         } else if (arg == "--verify-structures") {
             opts.verify_structures = true;
+        } else if (arg == "--verify-farming") {
+            opts.verify_farming = true;
         } else if (arg == "--capture-panorama") {
             opts.capture_panorama = true;
         } else if (arg.rfind("--capture-panorama=", 0) == 0) {
@@ -674,6 +676,85 @@ int run_headless(const CliOptions& opts, GpuContext& gpu_ctx, bool& gpu_ok) {
                   << " | loot_ok=" << (loot_ok ? "true" : "false")
                   << " | Status: " << (pass ? "PASS" : "FAIL") << std::endl;
         return pass ? 0 : 1;
+    }
+
+    if (opts.verify_farming) {
+        BlockRegistry::load_all("assets/data");
+        MobRegistry::load_all("assets/data/mobs");
+        StructureSystem::get().load_all("assets/data/structures");
+
+        auto check = [](bool cond, const char* msg) {
+            std::cout << "  [" << (cond ? "OK" : "FAIL") << "] " << msg << "\n";
+            return cond;
+        };
+
+        bool ok = true;
+        ok &= check(Config::BLOCKS.size() == 55, "BLOCKS.size() == 55 (incl. farmland + 4 wheat stages)");
+        ok &= check(Config::ITEMS.size() == 41, "ITEMS.size() == 41 (incl. seeds, wheat, bread, bone meal)");
+        ok &= check(Config::TOOLS.size() == 37, "TOOLS.size() == 37 (incl. 6 hoes)");
+        ok &= check(Config::RECIPES.size() == 86, "RECIPES.size() == 86 (incl. 6 hoes, bread, bone meal)");
+        ok &= check(Config::BLOCKS.at(Config::WHEAT_STAGE_3).drop_id == Config::ITEM_WHEAT, "WHEAT_STAGE_3 drops ITEM_WHEAT");
+
+        Texture2D dummy_tex = { 0 };
+        UI tui(dummy_tex, dummy_tex);
+        tui.add_item(Config::ITEM_BREAD, 1);
+        int bread_slot = -1;
+        for (int s = 1; s < (int)tui.slots.size(); ++s) {
+            if (tui.slots[s].count > 0 && tui.resolve_item_id(tui.slots[s]) == Config::ITEM_BREAD) {
+                bread_slot = s;
+                break;
+            }
+        }
+        ok &= check(bread_slot >= 1 && tui.get_slot_heal_amount(tui.slots[bread_slot]) == 5, "ITEM_BREAD heals 5");
+        ok &= check(UI::get_tool_melee_damage(Config::TOOL_HOE, Config::TIER_DIAMOND) == 1, "diamond hoe melee damage == 1");
+        ok &= check(tui.get_tool_mining_speed(Config::TOOL_HOE, Config::TIER_DIAMOND) == 1.0f, "diamond hoe mining speed == 1.0f");
+
+        // Headless World con 1 chunk listo lleno de luz solar para simular hidratacion, crecimiento, pop y secado
+        Material empty_mat = { 0 };
+        World fw(empty_mat, empty_mat, empty_mat);
+        auto ch = std::make_shared<Chunk>(0, 0);
+        ch->is_ready.store(true);
+        ch->farm_scanned.store(true);
+        ch->voxels.assign(Config::GRID_Y * (Config::CHUNK_SIZE + 1) * (Config::CHUNK_SIZE + 1), { -1.0f, Config::AIR, 0, 0 });
+        ch->light_grid.assign(Config::GRID_Y * (Config::CHUNK_SIZE + 1) * (Config::CHUNK_SIZE + 1), VoxelLighting::pack_light(15, 0));
+        fw.insert_chunk_for_test(0, 0, ch);
+
+        ItemDropManager drops;
+        Vector3 ppos = { 4.0f, 41.0f, 4.0f };
+
+        // 1. Hidratacion cerca de agua
+        fw.set_block(4, 40, 4, Config::WATER, 8);
+        fw.set_block(6, 40, 4, Config::FARMLAND, 0);
+        fw.set_block(6, 41, 4, Config::WHEAT_STAGE_0, 0);
+        ok &= check(fw.has_water_near_farmland(6, 40, 4), "water detected within 4 blocks of farmland");
+        for (int k = 0; k < 20; ++k) fw.tick_farming(0.25f, ppos, false, drops);
+        ok &= check(fw.get_block(6, 40, 4) == Config::FARMLAND_MOIST, "dry farmland hydrates to FARMLAND_MOIST");
+
+        // 2. Crecimiento 0 -> 1 -> 2 -> 3 con agua + luz
+        for (int k = 0; k < 600; ++k) fw.tick_farming(0.25f, ppos, false, drops);
+        ok &= check(fw.get_block(6, 41, 4) == Config::WHEAT_STAGE_3, "hydrated lit wheat grows 0 -> 3");
+
+        // 3. Pop si desaparece la tierra arada debajo
+        fw.set_block(6, 40, 4, Config::AIR, 0);
+        fw.tick_farming(0.30f, ppos, false, drops);
+        ok &= check(fw.get_block(6, 41, 4) == Config::AIR, "wheat pops when farmland below is removed");
+
+        // 4. Tierra arada seca sin cultivo vuelve a DIRT tras ~45s
+        fw.set_block(4, 40, 4, Config::AIR, 0);
+        fw.set_block(10, 40, 10, Config::FARMLAND, 0);
+        for (int k = 0; k < 220; ++k) fw.tick_farming(0.25f, ppos, false, drops);
+        ok &= check(fw.get_block(10, 40, 10) == Config::DIRT, "dry bare farmland reverts to DIRT");
+
+        // 5. Try feed passive mob (cow)
+        MobSystem ms;
+        ms.spawn_mob("cow", { 5.0f, 40.5f, 5.0f });
+        Vector3 fx{};
+        bool fed = !ms.mobs.empty() && ms.try_feed_mob(ms.mobs[0].id, fx);
+        bool fed_again = !ms.mobs.empty() && ms.try_feed_mob(ms.mobs[0].id, fx);
+        ok &= check(fed && !fed_again, "passive mob accepts wheat once and enters love mode");
+
+        std::cout << "[VERIFY-FARMING] Status: " << (ok ? "PASS" : "FAIL") << std::endl;
+        return ok ? 0 : 1;
     }
 
 

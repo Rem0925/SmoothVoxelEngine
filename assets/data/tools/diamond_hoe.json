@@ -1,0 +1,8 @@
+{
+  "type": "hoe",
+  "tier": "diamond",
+  "name": "Azada de Diamante",
+  "durability": 1561,
+  "mining_speed": 1.0,
+  "texture": "item/hoe_diamond"
+}

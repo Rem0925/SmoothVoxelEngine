@@ -1629,7 +1629,9 @@ void UI::draw_creative_catalog_panel(int cat_x, int cat_y, int cat_w, int cat_h,
         std::vector<uint8_t> ids;
         ids.reserve(Config::BLOCKS.size());
         for (const auto& [bid, bt] : Config::BLOCKS) {
-            if (bid != Config::AIR) ids.push_back(bid);
+            if (bid != Config::AIR && bid != Config::FARMLAND_MOIST && !Config::is_wheat_crop(bid)) {
+                ids.push_back(bid);
+            }
         }
         std::sort(ids.begin(), ids.end());
         for (uint8_t bid : ids) {

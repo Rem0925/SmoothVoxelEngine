@@ -454,7 +454,13 @@ int main(int argc, char** argv) {
             case Config::GRASS:
             case Config::TALL_GRASS:     return Color{76, 158, 52, 255};
             case Config::LEAVES:         return Color{52, 126, 44, 255};
-            case Config::DIRT:           return Color{134, 96, 67, 255};
+            case Config::DIRT:
+            case Config::FARMLAND:       return Color{134, 96, 67, 255};
+            case Config::FARMLAND_MOIST: return Color{72, 52, 36, 255};
+            case Config::WHEAT_STAGE_0:
+            case Config::WHEAT_STAGE_1:  return Color{62, 168, 72, 255};
+            case Config::WHEAT_STAGE_2:  return Color{186, 178, 74, 255};
+            case Config::WHEAT_STAGE_3:  return Color{225, 192, 90, 255};
             case Config::SAND:           return Color{219, 207, 163, 255};
             case Config::GRAVEL:         return Color{136, 130, 127, 255};
             case Config::RED_CLAY:       return Color{162, 92, 66, 255};
@@ -1119,7 +1125,9 @@ int main(int argc, char** argv) {
                     int melee_dmg = 1;
                     ToolSlot* held_tool = (ui.selected_slot == 0) ? ui.get_active_tool() : nullptr;
                     if (held_tool) {
-                        if (held_tool->type == TOOL_SWORD) {
+                        if (held_tool->type == TOOL_HOE || held_tool->type == TOOL_BOW) {
+                            melee_dmg = 1;
+                        } else if (held_tool->type == TOOL_SWORD) {
                             melee_dmg = (held_tool->tier == TIER_WOOD) ? 4 :
                                         (held_tool->tier == TIER_STONE) ? 5 :
                                         (held_tool->tier == TIER_IRON || held_tool->tier == TIER_SILVER) ? 6 :
@@ -1181,29 +1189,51 @@ int main(int argc, char** argv) {
             }
             bool harvested_plant = false;
             if (plant_aim.hit && !aiming_at_mob) {
-                bool is_mushroom = (plant_aim.plant_id == Config::RED_MUSHROOM || plant_aim.plant_id == Config::BROWN_MUSHROOM);
-                bool left_break = (ui.selected_slot == 0 && IsMouseButtonPressed(MOUSE_LEFT_BUTTON));
-                bool right_pick = (is_mushroom && IsMouseButtonPressed(MOUSE_RIGHT_BUTTON));
+                uint8_t live_plant = world.get_block(plant_aim.vx, plant_aim.vy, plant_aim.vz);
+                if (live_plant == Config::AIR) live_plant = plant_aim.plant_id;
+                bool is_mushroom = (live_plant == Config::RED_MUSHROOM || live_plant == Config::BROWN_MUSHROOM);
+                bool is_wheat = Config::is_wheat_crop(live_plant) || Config::is_wheat_crop(plant_aim.plant_id);
+                bool is_mature_wheat = (live_plant == Config::WHEAT_STAGE_3 || plant_aim.plant_id == Config::WHEAT_STAGE_3);
+                bool can_left_break = (ui.selected_slot == 0) ||
+                                      (is_wheat && ui.selected_slot > 0 && ui.selected_slot < (int)ui.slots.size() &&
+                                       (ui.slots[ui.selected_slot].count <= 0 || ui.slots[ui.selected_slot].id == 254));
+                bool left_break = (can_left_break && IsMouseButtonPressed(MOUSE_LEFT_BUTTON));
+                bool right_pick = ((is_mushroom || is_mature_wheat) && IsMouseButtonPressed(MOUSE_RIGHT_BUTTON));
                 if (left_break || right_pick) {
                     harvested_plant = true;
                     gs.mining_progress = 0.0f;
                     gs.is_mining = false;
                     g_viewmodel_state.swing_timer = 0.01f;
-                    AudioManager::get().play_break_at(plant_aim.plant_id, plant_aim.base);
+                    AudioManager::get().play_break_at(live_plant, plant_aim.base);
                     Vector3 p_center = { plant_aim.base.x, plant_aim.base.y + plant_aim.height * 0.45f, plant_aim.base.z };
-                    spawn_mining_chips(p_center, plant_aim.plant_id, 12, 0.95f, true);
-                    if (!gs.creative_mode && Config::BLOCKS.count(plant_aim.plant_id)) {
-                        const auto& pbt = Config::BLOCKS.at(plant_aim.plant_id);
-                        if (pbt.drop_id != 255) {
-                            item_drops.spawn(
-                                { plant_aim.base.x, plant_aim.base.y + 0.25f, plant_aim.base.z },
-                                pbt.drop_id, pbt.drop_is_item, 1,
-                                { Config::rand_float(-0.8f, 0.8f), 2.4f, Config::rand_float(-0.8f, 0.8f) },
-                                0.08f
-                            );
+                    spawn_mining_chips(p_center, live_plant, 12, 0.95f, true);
+                    Vector3 p_drop = { plant_aim.base.x, plant_aim.base.y + 0.25f, plant_aim.base.z };
+                    if (!gs.creative_mode) {
+                        if (is_mature_wheat) {
+                            item_drops.spawn(p_drop, Config::ITEM_WHEAT, true, 1,
+                                             { Config::rand_float(-0.7f, 0.7f), 2.5f, Config::rand_float(-0.7f, 0.7f) }, 0.08f);
+                            int extra_seeds = right_pick ? ((Config::rand_float(0.0f, 1.0f) < 0.65f) ? 1 : 2)
+                                                         : (1 + (Config::rand_float(0.0f, 1.0f) < 0.5f ? 1 : 0) + (Config::rand_float(0.0f, 1.0f) < 0.25f ? 1 : 0));
+                            item_drops.spawn(p_drop, Config::ITEM_WHEAT_SEEDS, true, extra_seeds,
+                                             { Config::rand_float(-0.9f, 0.9f), 2.3f, Config::rand_float(-0.9f, 0.9f) }, 0.08f);
+                        } else if (live_plant == Config::TALL_GRASS || live_plant == Config::FIREFLY_GRASS) {
+                            if (Config::rand_float(0.0f, 1.0f) < 0.28f) {
+                                item_drops.spawn(p_drop, Config::ITEM_WHEAT_SEEDS, true, 1,
+                                                 { Config::rand_float(-0.8f, 0.8f), 2.4f, Config::rand_float(-0.8f, 0.8f) }, 0.08f);
+                            }
+                        } else if (Config::BLOCKS.count(live_plant)) {
+                            const auto& pbt = Config::BLOCKS.at(live_plant);
+                            if (pbt.drop_id != 255) {
+                                item_drops.spawn(p_drop, pbt.drop_id, pbt.drop_is_item, 1,
+                                                 { Config::rand_float(-0.8f, 0.8f), 2.4f, Config::rand_float(-0.8f, 0.8f) }, 0.08f);
+                            }
                         }
                     }
-                    world.set_block(plant_aim.vx, plant_aim.vy, plant_aim.vz, Config::AIR, 0x80);
+                    if (is_mature_wheat && right_pick) {
+                        world.set_block(plant_aim.vx, plant_aim.vy, plant_aim.vz, Config::WHEAT_STAGE_0, 0);
+                    } else {
+                        world.set_block(plant_aim.vx, plant_aim.vy, plant_aim.vz, Config::AIR, 0x80);
+                    }
                     gs.cam_trauma = std::min(1.0f, gs.cam_trauma + 0.035f);
                     plant_aim.hit = false;
                     ray_hit_valid = false;
@@ -1211,6 +1241,160 @@ int main(int argc, char** argv) {
             }
 
             bool rclick_interacted = false;
+
+            // === GRANJA: alimentar/criar mobs pasivos con Trigo (clic derecho) ===
+            if (aiming_at_mob && IsMouseButtonPressed(MOUSE_RIGHT_BUTTON) &&
+                ui.selected_slot > 0 && ui.selected_slot < (int)ui.slots.size() &&
+                ui.slots[ui.selected_slot].id == 254 && ui.slots[ui.selected_slot].count > 0 &&
+                ui.resolve_item_id(ui.slots[ui.selected_slot]) == Config::ITEM_WHEAT) {
+                Vector3 fx_pos{};
+                if (mob_system.try_feed_mob(mob_aim.mob_id, fx_pos)) {
+                    if (!gs.creative_mode) ui.consume_held_item();
+                    g_cozy_system.spawn_hit_sparks(fx_pos, Color{ 250, 213, 96, 255 }, true);
+                    AudioManager::get().play_at(SoundType::STEP_GRASS, fx_pos, 0.85f, 16.0f, 0.08f, 1.15f);
+                    g_viewmodel_state.swing_timer = 0.01f;
+                    rclick_interacted = true;
+                }
+            }
+
+            // === GRANJA: Polvo de Hueso (acelerar trigo o hacer brotar pasto en 5x5) ===
+            if (!rclick_interacted && !aiming_at_mob && IsMouseButtonPressed(MOUSE_RIGHT_BUTTON) &&
+                ui.selected_slot > 0 && ui.selected_slot < (int)ui.slots.size() &&
+                ui.slots[ui.selected_slot].id == 254 && ui.slots[ui.selected_slot].count > 0 &&
+                ui.resolve_item_id(ui.slots[ui.selected_slot]) == Config::ITEM_BONE_MEAL) {
+                bool found_wheat = false;
+                int wx = 0, wy = 0, wz = 0;
+                uint8_t wb = Config::AIR;
+                if (plant_aim.hit) {
+                    uint8_t lp = world.get_block(plant_aim.vx, plant_aim.vy, plant_aim.vz);
+                    if (lp == Config::WHEAT_STAGE_0 || lp == Config::WHEAT_STAGE_1 || lp == Config::WHEAT_STAGE_2) {
+                        found_wheat = true;
+                        wx = plant_aim.vx; wy = plant_aim.vy; wz = plant_aim.vz; wb = lp;
+                    }
+                }
+                if (!found_wheat && ray_hit_valid) {
+                    int bx = (int)target_solid.x;
+                    int by = (int)target_solid.y;
+                    int bz = (int)target_solid.z;
+                    if (Config::is_farmland(world.get_block(bx, by, bz)) && by + 1 < Config::GRID_Y) {
+                        uint8_t ab = world.get_block(bx, by + 1, bz);
+                        if (ab == Config::WHEAT_STAGE_0 || ab == Config::WHEAT_STAGE_1 || ab == Config::WHEAT_STAGE_2) {
+                            found_wheat = true;
+                            wx = bx; wy = by + 1; wz = bz; wb = ab;
+                        }
+                    }
+                }
+                if (found_wheat) {
+                    int step = (Config::rand_float(0.0f, 1.0f) < 0.65f) ? 2 : 1;
+                    uint8_t next_b = (uint8_t)std::min((int)Config::WHEAT_STAGE_3, (int)wb + step);
+                    world.set_block(wx, wy, wz, next_b, 0);
+                    if (!gs.creative_mode) ui.consume_held_item();
+                    Vector3 fx_pos = { (float)wx, (float)wy + 0.45f, (float)wz };
+                    g_cozy_system.spawn_hit_sparks(fx_pos, Color{ 92, 198, 74, 255 }, true);
+                    AudioManager::get().play_at(SoundType::STEP_GRASS, fx_pos, 0.85f, 16.0f, 0.08f, 1.2f);
+                    g_viewmodel_state.swing_timer = 0.01f;
+                    rclick_interacted = true;
+                    harvested_plant = true;
+                } else if (ray_hit_valid) {
+                    int bx = (int)target_solid.x;
+                    int by = (int)target_solid.y;
+                    int bz = (int)target_solid.z;
+                    if (world.get_block(bx, by, bz) == Config::GRASS) {
+                        struct Spot { int x, y, z; };
+                        std::vector<Spot> spots;
+                        for (int dx = -2; dx <= 2; ++dx) {
+                            for (int dz = -2; dz <= 2; ++dz) {
+                                for (int dy = 1; dy >= -1; --dy) {
+                                    int gx = bx + dx, gy = by + dy, gz = bz + dz;
+                                    if (gy < 1 || gy + 1 >= Config::GRID_Y) continue;
+                                    if (world.get_block(gx, gy, gz) == Config::GRASS &&
+                                        world.get_block(gx, gy + 1, gz) == Config::AIR &&
+                                        world.get_density(gx, gy + 1, gz) < Config::ISO_SURFACE) {
+                                        spots.push_back({ gx, gy + 1, gz });
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (!spots.empty()) {
+                            int target_n = 3 + (int)(Config::rand_float(0.0f, 3.99f));
+                            int sprouted = 0;
+                            while (sprouted < target_n && !spots.empty()) {
+                                int idx = (int)(Config::rand_float(0.0f, (float)spots.size() - 0.01f));
+                                Spot sp = spots[idx];
+                                spots[idx] = spots.back();
+                                spots.pop_back();
+                                float r = Config::rand_float(0.0f, 1.0f);
+                                uint8_t pb = Config::TALL_GRASS;
+                                if (r < 0.07f) pb = Config::FIREFLY_GRASS;
+                                else if (r < 0.11f) pb = Config::RED_MUSHROOM;
+                                else if (r < 0.15f) pb = Config::BROWN_MUSHROOM;
+                                world.set_block(sp.x, sp.y, sp.z, pb, 0);
+                                g_cozy_system.spawn_hit_sparks({ (float)sp.x, (float)sp.y + 0.35f, (float)sp.z }, Color{ 92, 198, 74, 255 }, false);
+                                ++sprouted;
+                            }
+                            if (sprouted > 0) {
+                                if (!gs.creative_mode) ui.consume_held_item();
+                                Vector3 fx_pos = { (float)bx, (float)by + 0.85f, (float)bz };
+                                g_cozy_system.spawn_hit_sparks(fx_pos, Color{ 92, 198, 74, 255 }, true);
+                                AudioManager::get().play_at(SoundType::STEP_GRASS, fx_pos, 0.85f, 16.0f, 0.08f, 1.15f);
+                                g_viewmodel_state.swing_timer = 0.01f;
+                                rclick_interacted = true;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // === GRANJA: arar tierra/pasto con Azada (clic derecho) ===
+            if (!rclick_interacted && ray_hit_valid && !aiming_at_mob && ui.selected_slot == 0 &&
+                IsMouseButtonPressed(MOUSE_RIGHT_BUTTON)) {
+                ToolSlot* hoe = ui.get_active_tool();
+                if (hoe && hoe->type == Config::TOOL_HOE) {
+                    int bx = (int)target_solid.x;
+                    int by = (int)target_solid.y;
+                    int bz = (int)target_solid.z;
+                    uint8_t tb = world.get_block(bx, by, bz);
+                    if (tb == Config::GRASS || tb == Config::DIRT) {
+                        uint8_t above = (by + 1 < Config::GRID_Y) ? world.get_block(bx, by + 1, bz) : Config::AIR;
+                        bool clear_above = (above == Config::AIR || above == Config::TALL_GRASS || above == Config::FIREFLY_GRASS);
+                        if (clear_above && by + 1 < Config::GRID_Y &&
+                            world.get_density(bx, by + 1, bz) < Config::ISO_SURFACE) {
+                            if (above != Config::AIR) world.set_block(bx, by + 1, bz, Config::AIR, 0x80);
+                            uint8_t farm_b = world.has_water_near_farmland(bx, by, bz) ? Config::FARMLAND_MOIST : Config::FARMLAND;
+                            world.set_block(bx, by, bz, farm_b, 0);
+                            AudioManager::get().play_place_at(Config::DIRT, { (float)bx + 0.5f, (float)by + 0.5f, (float)bz + 0.5f });
+                            spawn_mining_chips({ (float)bx + 0.5f, (float)by + 1.0f, (float)bz + 0.5f }, Config::DIRT, 6, 0.85f);
+                            g_viewmodel_state.swing_timer = 0.01f;
+                            if (!gs.creative_mode) {
+                                hoe->durability_current--;
+                                if (hoe->durability_current <= 0) ui.remove_active_tool();
+                            }
+                            rclick_interacted = true;
+                        }
+                    }
+                }
+            }
+
+            // === GRANJA: plantar Semillas de Trigo sobre Tierra Arada (clic izq o der) ===
+            if (!rclick_interacted && ray_hit_valid && !aiming_at_mob &&
+                ui.selected_slot > 0 && ui.selected_slot < (int)ui.slots.size() &&
+                ui.slots[ui.selected_slot].id == 254 && ui.slots[ui.selected_slot].count > 0 &&
+                ui.resolve_item_id(ui.slots[ui.selected_slot]) == Config::ITEM_WHEAT_SEEDS &&
+                (IsMouseButtonPressed(MOUSE_LEFT_BUTTON) || IsMouseButtonPressed(MOUSE_RIGHT_BUTTON))) {
+                int bx = (int)target_solid.x;
+                int by = (int)target_solid.y;
+                int bz = (int)target_solid.z;
+                if (Config::is_farmland(world.get_block(bx, by, bz)) && by + 1 < Config::GRID_Y &&
+                    world.get_block(bx, by + 1, bz) == Config::AIR &&
+                    world.get_density(bx, by + 1, bz) < Config::ISO_SURFACE) {
+                    world.set_block(bx, by + 1, bz, Config::WHEAT_STAGE_0, 0);
+                    if (!gs.creative_mode) ui.consume_held_item();
+                    AudioManager::get().play_place_at(Config::TALL_GRASS, { (float)bx + 0.5f, (float)by + 1.1f, (float)bz + 0.5f });
+                    g_viewmodel_state.swing_timer = 0.01f;
+                    rclick_interacted = true;
+                }
+            }
             constexpr float EAT_DURATION = 1.6f;
 
             // === HUEVO GENERADOR DE MOBS (slots 1-9, id == 253) funciona incluso apuntando al aire ===
@@ -2058,8 +2242,11 @@ int main(int argc, char** argv) {
                     AudioManager::get().play(SoundType::HIT_STONE, 0.30f, 0.08f, 1.90f);
                 }
             };
+            bool holding_wheat_item = (ui.selected_slot > 0 && ui.selected_slot < (int)ui.slots.size() &&
+                                       ui.slots[ui.selected_slot].id == 254 && ui.slots[ui.selected_slot].count > 0 &&
+                                       ui.resolve_item_id(ui.slots[ui.selected_slot]) == Config::ITEM_WHEAT);
             mob_system.update(TICK_TIME, world, camera.position, !gs.is_dead, gs.spectator_mode || gs.creative_mode, gs.day_time,
-                              item_drops, apply_damage, &death_poofs, &ui, on_arrow_hit_mob);
+                              item_drops, apply_damage, &death_poofs, &ui, on_arrow_hit_mob, holding_wheat_item);
             for (const Vector3& poof : death_poofs) {
                 for (int pi = 0; pi < 10; ++pi) {
                     MiningChip chip;
@@ -2090,6 +2277,7 @@ int main(int argc, char** argv) {
 
             std::vector<Vector3> decayed_leaves;
             world.tick_leaf_decay(TICK_TIME, camera.position, item_drops, &decayed_leaves);
+            world.tick_farming(TICK_TIME, camera.position, g_cozy_system.get_is_raining(), item_drops);
             if (!decayed_leaves.empty()) {
                 Color lcol = block_chip_color(Config::LEAVES);
                 for (const Vector3& lp : decayed_leaves) {
@@ -2179,7 +2367,7 @@ int main(int argc, char** argv) {
 
                     if (can_break) {
                         float tool_speed = 1.0f;
-                        if (tool) {
+                        if (tool && tool->type != TOOL_HOE) {
                             float tier_speed = (tool->tier == TIER_WOOD)    ? 2.0f :
                                                (tool->tier == TIER_STONE)   ? 4.0f :
                                                (tool->tier == TIER_IRON)    ? 6.0f :
@@ -2255,6 +2443,13 @@ int main(int argc, char** argv) {
                                         item_drops.spawn(apple_pos, Config::ITEM_APPLE, true, 1, apple_vel, 0.1f);
                                     }
                                 }
+                                if (!gs.creative_mode && (target_block == Config::TALL_GRASS || target_block == Config::FIREFLY_GRASS)) {
+                                    if (Config::rand_float(0.0f, 1.0f) < 0.28f) {
+                                        Vector3 seed_pos = { (float)gs.mining_block.x + 0.5f, (float)gs.mining_block.y + 0.35f, (float)gs.mining_block.z + 0.5f };
+                                        Vector3 seed_vel = { Config::rand_float(-0.6f, 0.6f), 2.4f, Config::rand_float(-0.6f, 0.6f) };
+                                        item_drops.spawn(seed_pos, Config::ITEM_WHEAT_SEEDS, true, 1, seed_vel, 0.1f);
+                                    }
+                                }
                                 if (target_block == Config::CHEST || target_block == Config::FURNACE) {
                                     int mx = (int)gs.mining_block.x;
                                     int my = (int)gs.mining_block.y;
@@ -2328,9 +2523,23 @@ int main(int argc, char** argv) {
                                     uint8_t above_b = world.get_block(mx, my + 1, mz);
                                     if (Config::is_plant_block(above_b) && Config::BLOCKS.count(above_b)) {
                                         const auto& abt = Config::BLOCKS.at(above_b);
-                                        if (!gs.creative_mode && abt.drop_id != 255) {
-                                            item_drops.spawn({ (float)mx, (float)my + 0.75f, (float)mz }, abt.drop_id, abt.drop_is_item, 1,
-                                                             { Config::rand_float(-0.6f, 0.6f), 2.1f, Config::rand_float(-0.6f, 0.6f) }, 0.08f);
+                                        if (!gs.creative_mode) {
+                                            Vector3 pd = { (float)mx, (float)my + 0.75f, (float)mz };
+                                            if (above_b == Config::WHEAT_STAGE_3) {
+                                                item_drops.spawn(pd, Config::ITEM_WHEAT, true, 1,
+                                                                 { Config::rand_float(-0.6f, 0.6f), 2.3f, Config::rand_float(-0.6f, 0.6f) }, 0.08f);
+                                                int extra_seeds = (Config::rand_float(0.0f, 1.0f) < 0.65f) ? 2 : 1;
+                                                item_drops.spawn(pd, Config::ITEM_WHEAT_SEEDS, true, extra_seeds,
+                                                                 { Config::rand_float(-0.8f, 0.8f), 2.1f, Config::rand_float(-0.8f, 0.8f) }, 0.08f);
+                                            } else if (above_b == Config::TALL_GRASS || above_b == Config::FIREFLY_GRASS) {
+                                                if (Config::rand_float(0.0f, 1.0f) < 0.28f) {
+                                                    item_drops.spawn(pd, Config::ITEM_WHEAT_SEEDS, true, 1,
+                                                                     { Config::rand_float(-0.6f, 0.6f), 2.1f, Config::rand_float(-0.6f, 0.6f) }, 0.08f);
+                                                }
+                                            } else if (abt.drop_id != 255) {
+                                                item_drops.spawn(pd, abt.drop_id, abt.drop_is_item, 1,
+                                                                 { Config::rand_float(-0.6f, 0.6f), 2.1f, Config::rand_float(-0.6f, 0.6f) }, 0.08f);
+                                            }
                                         }
                                         spawn_mining_chips({ (float)mx, (float)my + 0.85f, (float)mz }, above_b, 8, 0.85f, true);
                                         world.set_block(mx, my + 1, mz, Config::AIR, 0x80);

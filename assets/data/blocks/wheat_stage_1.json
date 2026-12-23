@@ -1,0 +1,21 @@
+{
+  "id": 52,
+  "name": "Trigo (Creciendo)",
+  "shape": "plant",
+  "hardness": 0.0,
+  "transparent": true,
+  "is_waving": true,
+  "light_filter": 0,
+  "tool": {
+    "ideal": "none",
+    "required_tool": "none",
+    "required_tier": 0
+  },
+  "drop": {
+    "id": 39,
+    "is_item": true
+  },
+  "textures": {
+    "default": "block/wheat_stage_1"
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "type": "hoe",
+  "tier": "silver",
+  "name": "Azada de Plata",
+  "durability": 310,
+  "mining_speed": 1.0,
+  "texture": "item/hoe_silver"
+}

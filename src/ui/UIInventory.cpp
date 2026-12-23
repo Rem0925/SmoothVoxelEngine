@@ -546,13 +546,14 @@ int UI::get_slot_heal_amount(const InventorySlot& s) const {
     }
     int iid = resolve_item_id(s);
     if (iid == Config::ITEM_APPLE || s.name == "Manzana" || s.name == "Apple") return 4;
+    if (iid == Config::ITEM_BREAD || s.name == "Pan") return 5;
     if (iid == Config::ITEM_RAW_MEAT || s.name == "Carne Cruda") return 2;
     if (iid == Config::ITEM_COOKED_MEAT || s.name == "Carne Asada") return 6;
     return 0;
 }
 
 int UI::get_tool_melee_damage(Config::ToolType type, Config::ToolTier tier) {
-    if (type == TOOL_BOW) return 1;
+    if (type == TOOL_BOW || type == TOOL_HOE) return 1;
     if (type == TOOL_SWORD) {
         if (tier == TIER_WOOD) return 4;
         if (tier == TIER_STONE) return 5;
@@ -571,7 +572,7 @@ int UI::get_tool_melee_damage(Config::ToolType type, Config::ToolTier tier) {
 float UI::get_tool_attack_speed(Config::ToolType type, Config::ToolTier tier) {
     if (type == TOOL_BOW) return 1.60f;
     if (type == TOOL_SWORD) return 1.60f;
-    if (type == TOOL_PICKAXE) return 1.20f;
+    if (type == TOOL_PICKAXE || type == TOOL_HOE) return 1.20f;
     if (type == TOOL_SHOVEL) return 1.00f;
     if (type == TOOL_AXE) {
         if (tier == TIER_WOOD || tier == TIER_STONE) return 0.85f;

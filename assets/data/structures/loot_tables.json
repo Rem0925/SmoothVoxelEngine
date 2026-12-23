@@ -4,6 +4,8 @@
     "max_rolls": 6,
     "entries": [
       { "kind": "item", "id": "apple", "min": 2, "max": 5, "weight": 20 },
+      { "kind": "item", "id": "wheat_seeds", "min": 2, "max": 5, "weight": 14 },
+      { "kind": "item", "id": "bread", "min": 1, "max": 3, "weight": 12 },
       { "kind": "item", "id": "cooked_meat", "min": 1, "max": 3, "weight": 14 },
       { "kind": "item", "id": "coal", "min": 3, "max": 8, "weight": 18 },
       { "kind": "item", "id": "stick", "min": 4, "max": 10, "weight": 16 },

@@ -221,6 +221,11 @@ namespace Config {
         ITEM_DIAMOND_CHESTPLATE = 36,
         ITEM_DIAMOND_LEGGINGS = 37,
         ITEM_DIAMOND_BOOTS = 38,
+        // Granja / cultivos (39..42)
+        ITEM_WHEAT_SEEDS = 39,
+        ITEM_WHEAT = 40,
+        ITEM_BREAD = 41,
+        ITEM_BONE_MEAL = 42,
         ITEM_COUNT
     };
 
@@ -295,6 +300,13 @@ namespace Config {
         CARVED_SANDSTONE = 46,
         DARK_BASALT = 47,
         STAIRS_SANDSTONE = 48,
+        // Granja / cultivos (49..54)
+        FARMLAND = 49,
+        FARMLAND_MOIST = 50,
+        WHEAT_STAGE_0 = 51,
+        WHEAT_STAGE_1 = 52,
+        WHEAT_STAGE_2 = 53,
+        WHEAT_STAGE_3 = 54,
         AIR = 255
     };
 
@@ -319,8 +331,16 @@ namespace Config {
         return b == WATER || b == LAVA;
     }
 
+    inline bool is_farmland(uint8_t b) {
+        return b == FARMLAND || b == FARMLAND_MOIST;
+    }
+
+    inline bool is_wheat_crop(uint8_t b) {
+        return b >= WHEAT_STAGE_0 && b <= WHEAT_STAGE_3;
+    }
+
     inline bool is_plant_block(uint8_t b) {
-        return b == TALL_GRASS || b == FIREFLY_GRASS || b == RED_MUSHROOM || b == BROWN_MUSHROOM || b == DEAD_BUSH;
+        return b == TALL_GRASS || b == FIREFLY_GRASS || b == RED_MUSHROOM || b == BROWN_MUSHROOM || b == DEAD_BUSH || is_wheat_crop(b);
     }
 
     // ===================== HERRAMIENTAS (enums antes de BLOCKS) =====================
@@ -332,6 +352,7 @@ namespace Config {
         TOOL_HAMMER,
         TOOL_SWORD,
         TOOL_BOW,
+        TOOL_HOE,
         TOOL_COUNT
     };
 
